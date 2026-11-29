@@ -1353,7 +1353,7 @@ class MainActivity : Activity() {
     private var pendingShelves: List<CatalogApi.HomeShelf>? = null
     /** Saved rows belong to one catalog setup: changing the TMDB key, country or theme starts fresh. */
     private fun shelfRevision() = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), homeRows.revision).joinToString("\u0000").toByteArray())
+        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), store.get(MdbListLists.LISTS_KEY), store.get(MdbListRatings.KEY).isNotBlank(), homeRows.revision).joinToString("\u0000").toByteArray())
         .joinToString("") { "%02x".format(it.toInt() and 255) }
 
     private fun cachedContinueWatching(): List<Pair<PlaybackIdentity, Double>>? = try {
@@ -1378,12 +1378,18 @@ class MainActivity : Activity() {
             // The viewer's catalog add-ons load alongside; each is someone else's service, so a failure only marks its row.
             val addonTasks = if (publicPreview) emptyList() else catalogAddons.load().flatMap { addon -> addon.catalogs.map { catalog ->
                 Triple(addon, catalog, pool.submit(java.util.concurrent.Callable { runCatching { catalogAddons.items(addon, catalog) } })) } }
+            // MDBList lists the viewer picked (Settings → Home rows): one cached request each.
+            val mdbTasks = if (publicPreview) emptyList() else mdbLists().map { list ->
+                list to pool.submit(java.util.concurrent.Callable { runCatching { mdbListApi.items(list.id) } }) }
             // A slow Queued Up must not hold Home back; past this wait its rows use the fallbacks.
             fun answer(task: java.util.concurrent.Future<List<MediaItemData>?>?) =
                 try { task?.get(6, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) { null }?.takeIf { it.isNotEmpty() }
             fun addonRows() = addonTasks.map { (addon, catalog, task) ->
                 val result = try { task.get(8, java.util.concurrent.TimeUnit.SECONDS) } catch (failure: Exception) { Result.failure(failure) }
                 CatalogApi.HomeShelf(catalog.name, catalog.type, result.getOrDefault(emptyList()), result.isFailure, CatalogAddons.rowId(addon, catalog))
+            } + mdbTasks.map { (list, task) ->
+                val result = try { task.get(8, java.util.concurrent.TimeUnit.SECONDS) } catch (failure: Exception) { Result.failure(failure) }
+                CatalogApi.HomeShelf(list.name, "mixed", result.getOrDefault(emptyList()), result.isFailure, MdbListLists.rowId(list))
             }
             fun row(id: String, title: String, type: String, items: List<MediaItemData>) = CatalogApi.HomeShelf(title, type, items, id = id)
             fun CatalogApi.HomeShelf?.named(id: String) = this?.copy(id = id)
@@ -1418,6 +1424,8 @@ class MainActivity : Activity() {
         HomeRows({ preferences.getString(it, null) }, { key, value -> preferences.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply() })
     }
     private val catalogAddons get() = CatalogAddons(store)
+    private val mdbListApi by lazy { MdbListLists(this, store) }
+    private fun mdbLists(): List<MdbList> = MdbListLists.load(store.get(MdbListLists.LISTS_KEY))
 
     /** Every row the viewer can place on Home right now, in default order: built-in rows for this setup, then add-on rows. */
     private fun editableHomeRows(): List<HomeRow> {
@@ -1427,7 +1435,8 @@ class MainActivity : Activity() {
         else listOf(HomeRow(ROW_LATEST_MOVIES, LATEST_MOVIES), HomeRow(ROW_LATEST_SHOWS, LATEST_SHOWS),
             HomeRow(ROW_FEATURED_MOVIES, getString(R.string.t_featured_movies)), HomeRow(ROW_FEATURED_SHOWS, getString(R.string.t_featured_shows)),
             HomeRow(ROW_POPULAR_MOVIES, getString(R.string.t_popular_movies)), HomeRow(ROW_POPULAR_SHOWS, getString(R.string.t_popular_shows)))
-        val addons = catalogAddons.load().flatMap { addon -> addon.catalogs.map { HomeRow(CatalogAddons.rowId(addon, it), "${it.name} (${addon.name})") } }
+        val addons = catalogAddons.load().flatMap { addon -> addon.catalogs.map { HomeRow(CatalogAddons.rowId(addon, it), "${it.name} (${addon.name})") } } +
+            mdbLists().map { HomeRow(MdbListLists.rowId(it), "${it.name} (MDBList)") }
         // Liked lists on Home (Trakt and the other trackers) can be moved and switched off like any other row.
         val liked = if (likedOnHome()) likedRowsCache().map { HomeRow(it.id, "${it.title} (${it.trackerName})") } else emptyList()
         return builtIn + addons + liked
@@ -1449,6 +1458,10 @@ class MainActivity : Activity() {
                 ?: if (skip == 0) catalog.newReleases(type) else emptyList()
             id.startsWith("popular:") -> tmdb?.discover(type, "", TmdbCatalog.SORT_POPULAR, page) ?: catalog.popular(type, skip)
             id.startsWith("featured:") -> catalog.discover(type, "", CatalogApi.SORT_FEATURED, skip)
+            id.startsWith(MdbListLists.ROW) -> {
+                val list = MdbListLists.listId(id)?.takeIf { wanted -> mdbLists().any { it.id == wanted } } ?: throw IllegalStateException(getString(R.string.mdbl_removed))
+                mdbListApi.items(list, offset = skip)
+            }
             id.startsWith("addon:") -> {
                 val parts = id.split(":", limit = 4)
                 val addon = catalogAddons.load().firstOrNull { it.id == parts.getOrNull(1) } ?: throw IllegalStateException(getString(R.string.t_this_catalog_add_on_was_removed))
@@ -1517,8 +1530,74 @@ class MainActivity : Activity() {
             settingsRow(addons, addon.name, "${addon.catalogs.size} ${if (addon.catalogs.size == 1) "row" else "rows"}", getString(R.string.t_select_to_choose_its_rows_or)) { catalogAddonActions(addon) }
         }
         settingsRow(addons, getString(R.string.t_add_catalog_add_on), "", getString(R.string.t_paste_a_stremio_catalog_add_on)) { addCatalogAddon() }
+
+        val mdb = settingsGroup(getString(R.string.mdbl_group), "library")
+        val mdbConnected = store.get(MdbListRatings.KEY).isNotBlank()
+        mdbLists().forEach { list ->
+            settingsRow(mdb, list.name, list.owner, getString(R.string.mdbl_row_remove_detail)) {
+                confirm(getString(R.string.mdbl_remove_confirm, list.name)) {
+                    store.put(MdbListLists.LISTS_KEY, MdbListLists.save(mdbLists().filterNot { it.id == list.id }))
+                    homeRows.forget(MdbListLists.rowId(list)); homeRowsPage()
+                }
+            }
+        }
+        settingsRow(mdb, getString(R.string.mdbl_add), if (mdbConnected) "" else getString(R.string.t_not_set),
+            getString(if (mdbConnected) R.string.mdbl_add_detail else R.string.mdbl_needs_key)) { if (mdbConnected) addMdbLists() else addMdbKeyThenLists() }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
+    /** No MDBList key yet: ask for it (it also turns on the extra ratings), then go on to the lists. */
+    private fun addMdbKeyThenLists() {
+        inputSetting(getString(R.string.mdb_key_title), getString(R.string.mdb_key_hint), "", secret = true) { key ->
+            load(generation, { MdbListRatings().validate(key) }) {
+                store.put(MdbListRatings.KEY, key.trim()); mdbRatings.evictAll(); toast(getString(R.string.mdb_connected)); addMdbLists()
+            }
+        }
+    }
+
+    /** Settings → Home rows → Add MDBList list: the viewer's own, liked or top lists, or a pasted link. */
+    private fun addMdbLists() {
+        val sources = arrayOf(getString(R.string.mdbl_source_mine), getString(R.string.mdbl_source_liked),
+            getString(R.string.mdbl_source_top), getString(R.string.mdbl_source_link))
+        AlertDialog.Builder(this).setTitle(getString(R.string.mdbl_add))
+            .setItems(sources) { _, index ->
+                when (index) {
+                    0 -> load(generation, { mdbListApi.mine() }) { pickMdbLists(it) }
+                    1 -> load(generation, { mdbListApi.liked() }) { pickMdbLists(it) }
+                    2 -> load(generation, { mdbListApi.top() }) { pickMdbLists(it) }
+                    else -> inputSetting(getString(R.string.mdbl_source_link), getString(R.string.mdbl_link_hint), "") { link ->
+                        load(generation, { mdbListApi.resolve(link) }) { saveMdbLists(listOf(it)) }
+                    }
+                }
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    private fun pickMdbLists(found: List<MdbList>) {
+        if (found.isEmpty()) { toast(getString(R.string.mdbl_none_found)); return }
+        val shown = mdbLists().map { it.id }.toSet()
+        val ticked = BooleanArray(found.size) { found[it].id in shown }
+        val labels = found.map { list -> listOfNotNull(list.name, list.owner.takeIf { it.isNotBlank() }, list.items.takeIf { it > 0 }?.let { getString(R.string.mdbl_titles, it) }).joinToString(" · ") }
+        AlertDialog.Builder(this).setTitle(getString(R.string.mdbl_pick))
+            .setMultiChoiceItems(labels.toTypedArray(), ticked) { _, index, checked -> ticked[index] = checked }
+            .setPositiveButton(getString(R.string.t_save)) { _, _ ->
+                // Unticking a list that was on Home takes it off; saved lists not offered here stay.
+                val saved = mdbLists()
+                val kept = saved.filter { old -> found.indexOfFirst { it.id == old.id }.let { at -> at < 0 || ticked[at] } }
+                val added = found.filterIndexed { index, list -> ticked[index] && list.id !in shown }
+                saved.filterNot { old -> kept.any { it.id == old.id } }.forEach { homeRows.forget(MdbListLists.rowId(it)) }
+                saveMdbLists(added, kept)
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    private fun saveMdbLists(added: List<MdbList>, base: List<MdbList> = mdbLists()) {
+        try {
+            val fresh = added.filter { list -> base.none { it.id == list.id } }
+            if (added.isNotEmpty() && fresh.isEmpty() && base.size == mdbLists().size) { toast(getString(R.string.mdbl_already)); return }
+            store.put(MdbListLists.LISTS_KEY, MdbListLists.save(base + fresh))
+            if (fresh.isNotEmpty()) toast(getString(R.string.mdbl_added, fresh.size))
+            homeRowsPage()
+        } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
 
     private fun addCatalogAddon() {
@@ -1611,6 +1690,8 @@ class MainActivity : Activity() {
             if (row.unavailable) return@mapNotNull row
             // An add-on row that came back with nothing playable stays, saying so, instead of silently vanishing.
             if (row.items.isEmpty() && row.id.startsWith("addon:")) return@mapNotNull row
+            // An MDBList list is the viewer's own pick: shown whole, in its own order, even titles in a Top 10.
+            if (row.id.startsWith(MdbListLists.ROW)) return@mapNotNull row
             row.copy(items = row.items.filter { it.imdbId !in ranked[row.type].orEmpty() }).takeIf { it.items.isNotEmpty() }
         }
         return listOf(CatalogApi.HomeShelf(TOP10_MOVIES, "movie", movies), CatalogApi.HomeShelf(TOP10_SHOWS, "series", shows)) + others
@@ -2427,9 +2508,11 @@ class MainActivity : Activity() {
             } else {
                 rowGlides.remove(strip)?.cancel()
                 strip.scrollTo(place, 0)
+                // Neighbours ignore removed (GONE) cards between them, so stepping over one still slides.
+                fun hiddenBetween(from: Int, to: Int) = (from + 1 until to).all { row.getChildAt(it)?.visibility == View.GONE }
                 val offset = when {
-                    previous == index - 1 -> shelfSlot(row.getChildAt(previous))
-                    previous == index + 1 -> -shelfSlot(card)
+                    previous != null && previous < index && hiddenBetween(previous, index) -> shelfSlot(row.getChildAt(previous))
+                    previous != null && previous > index && hiddenBetween(index, previous) -> -shelfSlot(card)
                     else -> 0
                 }
                 slideShelf(row, index, offset)
@@ -2511,7 +2594,9 @@ class MainActivity : Activity() {
 
     /** A shelf card's resting width with its margins: a poster (or Top 10 number + poster) even while it is wide. */
     private fun shelfSlot(child: View?): Int {
-        child ?: return 0
+        // A card removed from Continue Watching stays in the row as GONE: it takes no room, so it adds nothing to
+        // the place of the cards after it (counting it left every later card one slot off-screen to the left).
+        if (child == null || child.visibility == View.GONE) return 0
         val params = child.layoutParams as? ViewGroup.MarginLayoutParams ?: return child.width
         val width = (child.getTag(R.id.pov_expand_base) as? Int)
             ?: if (child.getTag(R.id.pov_expands) == true) dp(theme.layout.cardWidthDp) else params.width.takeIf { it > 0 } ?: child.width

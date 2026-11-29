@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mdbl_group">Listas de MDBList</string>
+    <string name="mdbl_add">Añadir lista de MDBList</string>
+    <string name="mdbl_add_detail">Tus listas, listas que te gustan, listas top o un enlace pegado se convierten en filas de Inicio.</string>
+    <string name="mdbl_needs_key">Necesita tu clave gratuita de MDBList (mdblist.com → Preferences).</string>
+    <string name="mdbl_row_remove_detail">Selecciona para quitar esta lista de Inicio.</string>
+    <string name="mdbl_remove_confirm">¿Quitar %1$s de Inicio?</string>
+    <string name="mdbl_removed">Esta lista de MDBList se quitó.</string>
+    <string name="mdbl_source_mine">Tus listas</string>
+    <string name="mdbl_source_liked">Listas que te gustan</string>
+    <string name="mdbl_source_top">Listas top</string>
+    <string name="mdbl_source_link">Pegar enlace de lista</string>
+    <string name="mdbl_link_hint">mdblist.com/lists/usuario/nombre-lista</string>
+    <string name="mdbl_none_found">No se encontraron listas.</string>
+    <string name="mdbl_titles">%1$d títulos</string>
+    <string name="mdbl_pick">Listas para Inicio</string>
+    <string name="mdbl_already">Esta lista ya está en Inicio.</string>
+    <string name="mdbl_added">%1$d añadidas a Inicio</string>
+</resources>

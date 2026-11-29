@@ -52,11 +52,31 @@ internal class SlidingFocusPill(
         }
     }
 
+    /**
+     * The focused child can move after focus arrives without a new focus change: an endless shelf moves the titles
+     * scrolled off the left to its end (every card shifts a slot left), or a removed Continue Watching card closes up
+     * the row. The outline then follows the child; it used to stay on the old place, one slot to the right.
+     */
+    private var followed: View? = null
+    private val follow = View.OnLayoutChangeListener { view, l, t, r, b, ol, ot, or, ob ->
+        if (!view.isFocused || (l == ol && t == ot && r == or && b == ob)) return@OnLayoutChangeListener
+        // Shift with it at once (the row's scroll already hides the jump), then settle on its real bounds.
+        motion?.cancel()
+        pill.rect.offset((l - ol).toFloat(), (t - ot).toFloat()); pill.invalidateSelf()
+        moveTo(view)
+    }
+
     /** Call from each child's focus listener. */
     fun focusChanged(child: View, focused: Boolean) {
         if (fadeText) fade(child, if (focused) Color.BLACK else Color.WHITE)
-        if (focused) moveTo(child)
-        else row.post { if (!row.hasFocus()) animateTo(pill.rect, 0) }
+        if (focused) {
+            followed?.removeOnLayoutChangeListener(follow)
+            followed = child; child.addOnLayoutChangeListener(follow)
+            moveTo(child)
+        } else {
+            if (followed === child) { child.removeOnLayoutChangeListener(follow); followed = null }
+            row.post { if (!row.hasFocus()) animateTo(pill.rect, 0) }
+        }
     }
 
     private fun moveTo(child: View) {

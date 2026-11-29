@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mdbl_group">Liste MDBList</string>
+    <string name="mdbl_add">Aggiungi lista MDBList</string>
+    <string name="mdbl_add_detail">Le tue liste, le liste che ti piacciono, le liste top o un link incollato diventano righe della Home.</string>
+    <string name="mdbl_needs_key">Serve la tua chiave MDBList gratuita (mdblist.com → Preferences).</string>
+    <string name="mdbl_row_remove_detail">Seleziona per togliere questa lista dalla Home.</string>
+    <string name="mdbl_remove_confirm">Togliere %1$s dalla Home?</string>
+    <string name="mdbl_removed">Questa lista MDBList è stata rimossa.</string>
+    <string name="mdbl_source_mine">Le tue liste</string>
+    <string name="mdbl_source_liked">Liste che ti piacciono</string>
+    <string name="mdbl_source_top">Liste top</string>
+    <string name="mdbl_source_link">Incolla link della lista</string>
+    <string name="mdbl_link_hint">mdblist.com/lists/utente/nome-lista</string>
+    <string name="mdbl_none_found">Nessuna lista trovata.</string>
+    <string name="mdbl_titles">%1$d titoli</string>
+    <string name="mdbl_pick">Liste per la Home</string>
+    <string name="mdbl_already">Questa lista è già nella Home.</string>
+    <string name="mdbl_added">%1$d aggiunte alla Home</string>
+</resources>

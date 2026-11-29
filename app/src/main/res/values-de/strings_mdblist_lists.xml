@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mdbl_group">MDBList-Listen</string>
+    <string name="mdbl_add">MDBList-Liste hinzufügen</string>
+    <string name="mdbl_add_detail">Deine Listen, gelikte Listen, Top-Listen oder ein eingefügter Link werden zu Zeilen auf der Startseite.</string>
+    <string name="mdbl_needs_key">Braucht deinen kostenlosen MDBList-Schlüssel (mdblist.com → Preferences).</string>
+    <string name="mdbl_row_remove_detail">Auswählen, um diese Liste von der Startseite zu entfernen.</string>
+    <string name="mdbl_remove_confirm">%1$s von der Startseite entfernen?</string>
+    <string name="mdbl_removed">Diese MDBList-Liste wurde entfernt.</string>
+    <string name="mdbl_source_mine">Deine Listen</string>
+    <string name="mdbl_source_liked">Gelikte Listen</string>
+    <string name="mdbl_source_top">Top-Listen</string>
+    <string name="mdbl_source_link">Listen-Link einfügen</string>
+    <string name="mdbl_link_hint">mdblist.com/lists/nutzer/listen-name</string>
+    <string name="mdbl_none_found">Keine Listen gefunden.</string>
+    <string name="mdbl_titles">%1$d Titel</string>
+    <string name="mdbl_pick">Listen für die Startseite</string>
+    <string name="mdbl_already">Diese Liste ist schon auf der Startseite.</string>
+    <string name="mdbl_added">%1$d zur Startseite hinzugefügt</string>
+</resources>

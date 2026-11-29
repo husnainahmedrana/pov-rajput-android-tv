@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mdbl_group">Listes MDBList</string>
+    <string name="mdbl_add">Ajouter une liste MDBList</string>
+    <string name="mdbl_add_detail">Vos listes, listes aimées, listes populaires ou un lien collé deviennent des rangées de l’accueil.</string>
+    <string name="mdbl_needs_key">Nécessite votre clé MDBList gratuite (mdblist.com → Preferences).</string>
+    <string name="mdbl_row_remove_detail">Sélectionnez pour retirer cette liste de l’accueil.</string>
+    <string name="mdbl_remove_confirm">Retirer %1$s de l’accueil ?</string>
+    <string name="mdbl_removed">Cette liste MDBList a été retirée.</string>
+    <string name="mdbl_source_mine">Vos listes</string>
+    <string name="mdbl_source_liked">Listes aimées</string>
+    <string name="mdbl_source_top">Listes populaires</string>
+    <string name="mdbl_source_link">Coller un lien de liste</string>
+    <string name="mdbl_link_hint">mdblist.com/lists/utilisateur/nom-liste</string>
+    <string name="mdbl_none_found">Aucune liste trouvée.</string>
+    <string name="mdbl_titles">%1$d titres</string>
+    <string name="mdbl_pick">Listes pour l’accueil</string>
+    <string name="mdbl_already">Cette liste est déjà sur l’accueil.</string>
+    <string name="mdbl_added">%1$d ajoutée(s) à l’accueil</string>
+</resources>

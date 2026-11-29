@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mdbl_group">MDBList lists</string>
+    <string name="mdbl_add">Add MDBList list</string>
+    <string name="mdbl_add_detail">Your lists, liked lists, top lists or a pasted link become Home rows.</string>
+    <string name="mdbl_needs_key">Needs your free MDBList key (mdblist.com → Preferences).</string>
+    <string name="mdbl_row_remove_detail">Select to remove this list from Home.</string>
+    <string name="mdbl_remove_confirm">Remove %1$s from Home?</string>
+    <string name="mdbl_removed">This MDBList list was removed.</string>
+    <string name="mdbl_source_mine">Your lists</string>
+    <string name="mdbl_source_liked">Liked lists</string>
+    <string name="mdbl_source_top">Top lists</string>
+    <string name="mdbl_source_link">Paste a list link</string>
+    <string name="mdbl_link_hint">mdblist.com/lists/user/list-name</string>
+    <string name="mdbl_none_found">No lists found.</string>
+    <string name="mdbl_titles">%1$d titles</string>
+    <string name="mdbl_pick">Lists for Home</string>
+    <string name="mdbl_already">This list is already on Home.</string>
+    <string name="mdbl_added">%1$d added to Home</string>
+</resources>

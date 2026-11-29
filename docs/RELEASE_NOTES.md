@@ -1,19 +1,12 @@
-# Nabrio 0.4.22
+# Nabrio 0.4.23
 
-**Cast from your phone, Usenet season packs, optimized Usenet streaming, and Trakt scrobbling fixes.**
+**MDBList lists on Home, and smoother sideways rows.**
 
 ## New
 
-- **Cast from the phone app**, with a remote for seeking, subtitles and audio.
-- **Usenet season packs**, with a **SEASON PACK** badge. A season pack you played is remembered for the next episodes. Debrid season packs show the badge too.
-- **The loading card shows the release format**, for example **7z 🔒 · 29 parts**.
-
-## Improved
-
-- **Optimized Usenet streaming:** faster starts, seeks and resumes, including encrypted 7z releases.
-- The loading bar shows only when a video starts; seeks and buffering show the pulsing logo.
+- **MDBList lists as Home rows.** Go to Settings → Home rows → MDBList lists and add your own lists, lists you liked, MDBList's top lists, or any list by pasting its link. Each list becomes a Home row you can move or hide, and See all shows the whole list. It uses your free MDBList key (the same one as the ratings).
 
 ## Fixed
 
-- **Trakt scrobbling.** Nabrio now asks you to sign in again when Trakt, Simkl or WeTrakr no longer accepts your sign-in, instead of failing silently.
-- The first poster in search results is no longer cut off when selected.
+- After removing a title from Continue Watching, scrolling right no longer pushes the selected card off the screen.
+- The white outline now stays on the selected poster when a row loops around past See all.

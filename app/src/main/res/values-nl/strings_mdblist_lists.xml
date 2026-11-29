@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mdbl_group">MDBList-lijsten</string>
+    <string name="mdbl_add">MDBList-lijst toevoegen</string>
+    <string name="mdbl_add_detail">Je eigen lijsten, gelikete lijsten, toplijsten of een geplakte link worden rijen op Home.</string>
+    <string name="mdbl_needs_key">Vereist je gratis MDBList-sleutel (mdblist.com → Preferences).</string>
+    <string name="mdbl_row_remove_detail">Selecteer om deze lijst van Home te halen.</string>
+    <string name="mdbl_remove_confirm">%1$s van Home halen?</string>
+    <string name="mdbl_removed">Deze MDBList-lijst is verwijderd.</string>
+    <string name="mdbl_source_mine">Je lijsten</string>
+    <string name="mdbl_source_liked">Gelikete lijsten</string>
+    <string name="mdbl_source_top">Toplijsten</string>
+    <string name="mdbl_source_link">Lijstlink plakken</string>
+    <string name="mdbl_link_hint">mdblist.com/lists/gebruiker/lijst-naam</string>
+    <string name="mdbl_none_found">Geen lijsten gevonden.</string>
+    <string name="mdbl_titles">%1$d titels</string>
+    <string name="mdbl_pick">Lijsten voor Home</string>
+    <string name="mdbl_already">Deze lijst staat al op Home.</string>
+    <string name="mdbl_added">%1$d toegevoegd aan Home</string>
+</resources>
