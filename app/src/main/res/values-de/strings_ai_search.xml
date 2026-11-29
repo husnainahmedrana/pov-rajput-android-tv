@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_title">KI-Suche</string>
+    <string name="ai_row_detail">Beschreibe in eigenen Worten, was du sehen willst. Nutzt deinen eigenen Gemini-, Claude-, ChatGPT- oder anderen KI-Schlüssel.</string>
+    <string name="ai_chip">✨ KI</string>
+    <string name="ai_type_first">Tippe zuerst, wonach du suchst, z. B. „der Film, in dem sie Träume stehlen“.</string>
+    <string name="ai_results_for">KI-Ergebnisse für „%1$s“</string>
+    <string name="ai_results_sub">Ausgewählt von %1$s, mit deinem Katalog abgeglichen</string>
+    <string name="ai_none">Die KI hat nichts gefunden, was zum Katalog passt. Beschreibe es anders.</string>
+    <string name="ai_choose">KI auswählen</string>
+    <string name="ai_model">Modell</string>
+    <string name="ai_model_hint">Modellname, z. B. %1$s</string>
+    <string name="ai_address">Serveradresse</string>
+    <string name="ai_address_hint">OpenAI-kompatible Adresse, z. B. https://openrouter.ai/api/v1</string>
+    <string name="ai_key_optional">API-Schlüssel (leer lassen, wenn dein Server keinen braucht)</string>
+    <string name="ai_ready">Die KI-Suche ist bereit. Wähle ✨ KI auf der Suchseite.</string>
+    <string name="ai_remove">KI-Suche ausschalten</string>
+    <string name="ai_remove_confirm">Deinen KI-Schlüssel von diesem Gerät entfernen?</string>
+    <string name="ai_custom">Andere (OpenAI-kompatibel)</string>
+    <string name="ai_thinking">Frage %1$s…</string>
+    <string name="ai_more">Mehr Ergebnisse</string>
+    <string name="ai_no_more">Keine neuen Titel für diese Suche gefunden.</string>
+    <string name="ai_hint">Beschreibe einen Film oder eine Serie…</string>
+</resources>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_title">Recherche IA</string>
+    <string name="ai_row_detail">Décris avec tes mots ce que tu veux regarder. Utilise ta propre clé Gemini, Claude, ChatGPT ou autre IA.</string>
+    <string name="ai_chip">✨ IA</string>
+    <string name="ai_type_first">Tape d’abord ce que tu cherches, par ex. « le film où ils volent des rêves ».</string>
+    <string name="ai_results_for">Résultats IA pour « %1$s »</string>
+    <string name="ai_results_sub">Choisis par %1$s, retrouvés dans ton catalogue</string>
+    <string name="ai_none">L’IA n’a rien trouvé qui corresponde au catalogue. Décris-le autrement.</string>
+    <string name="ai_choose">Choisis ton IA</string>
+    <string name="ai_model">Modèle</string>
+    <string name="ai_model_hint">Nom du modèle, par ex. %1$s</string>
+    <string name="ai_address">Adresse du serveur</string>
+    <string name="ai_address_hint">Adresse compatible OpenAI, par ex. https://openrouter.ai/api/v1</string>
+    <string name="ai_key_optional">Clé API (laisse vide si ton serveur n’en demande pas)</string>
+    <string name="ai_ready">La recherche IA est prête. Choisis ✨ IA sur la page Recherche.</string>
+    <string name="ai_remove">Désactiver la recherche IA</string>
+    <string name="ai_remove_confirm">Retirer ta clé IA de cet appareil ?</string>
+    <string name="ai_custom">Autre (compatible OpenAI)</string>
+    <string name="ai_thinking">%1$s réfléchit…</string>
+    <string name="ai_more">Plus de résultats</string>
+    <string name="ai_no_more">Aucun nouveau titre trouvé pour cette recherche.</string>
+    <string name="ai_hint">Décris un film ou une série…</string>
+</resources>

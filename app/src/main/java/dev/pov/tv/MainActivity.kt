@@ -3371,6 +3371,8 @@ class MainActivity : Activity() {
 
     /** The search page's Usenet chip is on: the typed name goes to the indexers instead of the catalogs (this session). */
     private var searchUsenet = false
+    /** The search page's ✨ AI chip is on: the typed words go to the viewer's own AI, which names titles (this session). */
+    private var searchAi = false
 
     /** What the search page's grid showed for each category this session, so moving through the list is instant. */
     private val searchBrowseCache = HashMap<String, List<MediaItemData>>()
@@ -3427,21 +3429,32 @@ class MainActivity : Activity() {
         // and Easynews, for things no catalog lists, like sports events). The choice stays for this session.
         val usenetReady = UsenetSearch.canSearchByName(store)
         if (!usenetReady) searchUsenet = false
+        // A third chip, ✨ AI, when the viewer has set up their own AI key: the words describe a title instead of naming it.
+        val aiReady = aiSetup() != null
+        if (!aiReady) searchAi = false
         var runUsenet: () -> Unit = {}
+        var runAi: () -> Unit = {}
         var refreshLive: () -> Unit = {}
-        if (usenetReady) {
-            val titlesChip = button("") {}; val usenetChip = button("") {}
+        if (usenetReady || aiReady) {
+            val titlesChip = button("") {}
+            val usenetChip = if (usenetReady) button("") {} else null
+            val aiChip = if (aiReady) button("") {} else null
             fun paintModes() {
-                titlesChip.text = (if (searchUsenet) "" else "✓ ") + getString(R.string.uns_titles)
-                usenetChip.text = (if (searchUsenet) "✓ " else "") + getString(R.string.uns_button)
+                titlesChip.text = (if (searchUsenet || searchAi) "" else "✓ ") + getString(R.string.uns_titles)
+                usenetChip?.text = (if (searchUsenet) "✓ " else "") + getString(R.string.uns_button)
+                aiChip?.text = (if (searchAi) "✓ " else "") + getString(R.string.ai_chip)
             }
-            titlesChip.setOnClickListener { if (searchUsenet) { searchUsenet = false; paintModes(); refreshLive() } }
-            usenetChip.setOnClickListener {
-                if (!searchUsenet) { searchUsenet = true; paintModes(); refreshLive() }
+            titlesChip.setOnClickListener { if (searchUsenet || searchAi) { searchUsenet = false; searchAi = false; paintModes(); refreshLive() } }
+            usenetChip?.setOnClickListener {
+                if (!searchUsenet) { searchUsenet = true; searchAi = false; paintModes(); refreshLive() }
                 runUsenet()
             }
+            aiChip?.setOnClickListener {
+                if (!searchAi) { searchAi = true; searchUsenet = false; paintModes(); refreshLive() }
+                runAi()
+            }
             paintModes()
-            listOf(titlesChip, usenetChip).forEach { chip ->
+            listOfNotNull(titlesChip, usenetChip, aiChip).forEach { chip ->
                 chip.gravity = Gravity.CENTER; chip.setPadding(dp(18), 0, dp(18), 0); chip.maxLines = 1
                 top.addView(chip, LinearLayout.LayoutParams(-2, dp(46)).apply { leftMargin = dp(10) })
             }
@@ -3569,7 +3582,8 @@ class MainActivity : Activity() {
         var liveFor = ""
         val live = Runnable {
             val typed = input.text.toString().trim()
-            if (typed.length < 2 || searchUsenet) { liveFor = ""; completions = emptyList(); renderChips(); browse(selected); return@Runnable }
+            // No live AI requests while typing: each costs the viewer a call, so AI runs only on Search or the chip.
+            if (typed.length < 2 || searchUsenet || searchAi) { liveFor = ""; completions = emptyList(); renderChips(); browse(selected); return@Runnable }
             liveFor = typed
             loading()
             worker.execute {
@@ -3597,11 +3611,17 @@ class MainActivity : Activity() {
             val query = input.text.toString().trim().take(200)
             if (query.isEmpty()) return
             hideKeyboard(input)
-            if (searchUsenet) navigate { usenetNameSearch(query) } else navigate { searchResults(query) }
+            if (searchAi) navigate { aiSearchResults(query) }
+            else if (searchUsenet) navigate { usenetNameSearch(query) } else navigate { searchResults(query) }
         }
         runUsenet = {
             val query = input.text.toString().trim().take(200)
             if (query.isEmpty()) input.requestFocus() else { hideKeyboard(input); navigate { usenetNameSearch(query) } }
+        }
+        runAi = {
+            val query = input.text.toString().trim().take(dev.pov.tv.data.AiSearch.MAX_QUERY)
+            if (query.isEmpty()) { toast(getString(R.string.ai_type_first)); input.requestFocus() }
+            else { hideKeyboard(input); navigate { aiSearchResults(query) } }
         }
         refreshLive = { input.removeCallbacks(live); input.post(live) }
         input.onBack = { hideKeyboard(input) }
@@ -3642,7 +3662,12 @@ class MainActivity : Activity() {
             val query = input.text.toString().trim().take(200)
             if (query.isEmpty()) return
             (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
-            dialog.dismiss(); navigate { searchResults(query) }
+            dialog.dismiss()
+            when {
+                searchAi && aiSetup() != null -> navigate { aiSearchResults(query.take(dev.pov.tv.data.AiSearch.MAX_QUERY)) }
+                searchUsenet && UsenetSearch.canSearchByName(store) -> navigate { usenetNameSearch(query) }
+                else -> navigate { searchResults(query) }
+            }
         }
         val root = FrameLayout(this).apply { setBackgroundColor(withAlpha(bg, 242)) }
         val card = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
@@ -3658,20 +3683,45 @@ class MainActivity : Activity() {
             field.background = rounded(withAlpha(Color.WHITE, if (focused) 38 else 26), 28, if (focused) Color.WHITE else withAlpha(Color.WHITE, 40))
         }
         card.addView(field, margin(-1, 56))
+        // What to search (Titles · Usenet · ✨ AI, each only when set up) on one row, and Search · Voice · Cancel on the
+        // next, every button sharing the row's width: one long row of fixed widths ran off both sides of a phone.
+        val usenetReady = UsenetSearch.canSearchByName(store)
+        val aiReady = aiSetup() != null
+        if (!usenetReady) searchUsenet = false
+        if (!aiReady) searchAi = false
+        val gap = if (DeviceLayout.phone) 8 else 12
+        if (usenetReady || aiReady) {
+            val modes = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            val titlesChip = button("") {}
+            val usenetChip = if (usenetReady) button("") {} else null
+            val aiChip = if (aiReady) button("") {} else null
+            fun paintModes() {
+                titlesChip.text = (if (searchUsenet || searchAi) "" else "✓ ") + getString(R.string.uns_titles)
+                usenetChip?.text = (if (searchUsenet) "✓ " else "") + getString(R.string.uns_button)
+                aiChip?.text = (if (searchAi) "✓ " else "") + getString(R.string.ai_chip)
+                input.hint = getString(if (searchAi) R.string.ai_hint else R.string.t_movie_or_tv_show)
+            }
+            titlesChip.setOnClickListener { searchUsenet = false; searchAi = false; paintModes() }
+            usenetChip?.setOnClickListener { searchUsenet = true; searchAi = false; paintModes() }
+            aiChip?.setOnClickListener { searchAi = true; searchUsenet = false; paintModes() }
+            paintModes()
+            val chips = listOfNotNull(titlesChip, usenetChip, aiChip)
+            chips.forEachIndexed { index, chip ->
+                chip.gravity = Gravity.CENTER; chip.maxLines = 1; chip.ellipsize = TextUtils.TruncateAt.END; chip.setPadding(dp(6), 0, dp(6), 0)
+                modes.addView(chip, LinearLayout.LayoutParams(0, dp(38), 1f).apply { if (index < chips.lastIndex) rightMargin = dp(gap) })
+            }
+            card.addView(modes, margin(-1, -2, top = 18))
+        }
         val actions = LinearLayout(this).apply { gravity = Gravity.CENTER; clipChildren = false }
         val searchAction = primaryButton(getString(R.string.t_search_2)) { submit() }.apply { contentDescription = getString(R.string.t_search) }
-        actions.addView(searchAction, margin(if (DeviceLayout.phone) 110 else 150, 40, right = if (DeviceLayout.phone) 8 else 12))
         input.onBack = { hideKeyboard(input); searchAction.requestFocus() }
-        actions.addView(button(if (DeviceLayout.phone) getString(R.string.t_voice) else getString(R.string.t_voice_search)) { dialog.dismiss(); voiceSearch() }.apply { gravity = Gravity.CENTER; tag = "search-voice" },
-            margin(if (DeviceLayout.phone) 110 else 170, 40, right = if (DeviceLayout.phone) 8 else 12))
-        actions.addView(button(getString(R.string.t_cancel)) { dialog.dismiss() }.apply { gravity = Gravity.CENTER }, margin(if (DeviceLayout.phone) 90 else 110, 40))
-        if (UsenetSearch.canSearchByName(store)) actions.addView(button(getString(R.string.uns_button)) {
-            val query = input.text.toString().trim().take(200)
-            if (query.isEmpty()) return@button
-            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
-            dialog.dismiss(); navigate { usenetNameSearch(query) }
-        }.apply { gravity = Gravity.CENTER }, margin(if (DeviceLayout.phone) 90 else 110, 40).apply { leftMargin = dp(if (DeviceLayout.phone) 8 else 12) })
-        card.addView(actions, margin(-2, -2, top = 22))
+        val voiceAction = button(if (DeviceLayout.phone) getString(R.string.t_voice) else getString(R.string.t_voice_search)) { dialog.dismiss(); voiceSearch() }.apply { tag = "search-voice" }
+        val cancelAction = button(getString(R.string.t_cancel)) { dialog.dismiss() }
+        listOf(searchAction to 1.3f, voiceAction to 1f, cancelAction to 1f).forEachIndexed { index, (view, weight) ->
+            (view as? TextView)?.apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(6), 0, dp(6), 0) }
+            actions.addView(view, LinearLayout.LayoutParams(0, dp(44), weight).apply { if (index < 2) rightMargin = dp(gap) })
+        }
+        card.addView(actions, margin(-1, -2, top = if (usenetReady || aiReady) 10 else 22))
         // Recent searches (tap to run again, hold to forget one, Clear all) and, while typing, suggestions: past
         // searches that match and titles from the catalog.
         val history = SearchHistory(this)
@@ -3968,6 +4018,131 @@ class MainActivity : Activity() {
             mediaGrid(result.items.filter { filter == "all" || it.type == filter }, showType = true)
         }
         if (cached == null) read(id, { catalog.searchAll(query) }, ::render) else { render(cached); focusAfterRender(id) }
+    }
+
+    private fun aiSetup(): dev.pov.tv.data.AiSearch.Setup? =
+        if (publicPreview || !::store.isInitialized) null else dev.pov.tv.data.AiSearch.load(store::get)
+
+    /** What the AI found for each description this session, so Back or a filter change never pays for a second call. */
+    private val aiSearchCache = HashMap<String, List<MediaItemData>>()
+
+    /** The AI names titles for the description; each is looked up in the catalog and kept only when title and year match. */
+    private fun aiFind(setup: dev.pov.tv.data.AiSearch.Setup, query: String, shown: List<MediaItemData> = emptyList()): List<MediaItemData> {
+        val picks = dev.pov.tv.data.AiSearch().ask(setup, query, shown.map { item -> item.title + item.year.take(4).let { if (it.isEmpty()) "" else " ($it)" } })
+        if (picks.isEmpty()) return emptyList()
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(6)
+        try {
+            val futures = picks.map { pick -> executor.submit(java.util.concurrent.Callable {
+                runCatching { dev.pov.tv.data.AiSearch.bestMatch(pick, catalog.search(pick.title, pick.type)) }.getOrNull()
+            }) }
+            return futures.mapNotNull { runCatching { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() }.distinctBy { it.type to it.imdbId }
+        } finally { executor.shutdownNow() }
+    }
+
+    private fun aiSearchResults(query: String, filter: String = "all") {
+        current = { aiSearchResults(query, filter) }
+        destination = "search"; refreshNavigation()
+        val setup = aiSetup() ?: run { searchResults(query); return }
+        if (!publicPreview) runCatching { SearchHistory(this).add(query) }
+        val label = if (setup.provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) setup.model else setup.provider.label
+        val id = page(getString(R.string.ai_results_for, query), getString(R.string.ai_results_sub, label))
+        val actions = horizontalRow()
+        for ((value, name) in listOf("all" to getString(R.string.t_all), "movie" to getString(R.string.t_movies), "series" to getString(R.string.t_tv_shows))) {
+            actions.addView(button(if (value == filter) "✓ $name" else name) { aiSearchResults(query, value) }, margin(130, 38, right = 8))
+        }
+        actions.addView(button(getString(R.string.t_new_search)) { search(query) }, margin(150, 38))
+        fun render(items: List<MediaItemData>) {
+            aiSearchCache[query] = items
+            var all = items
+            fun visible(list: List<MediaItemData>) = list.filter { filter == "all" || it.type == filter }
+            // The grid has its own box so More results can rebuild it above the button and focus the first new title.
+            val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            body.addView(grid, margin(-1, -2))
+            fun fill() {
+                grid.removeAllViews()
+                val shown = visible(all)
+                if (shown.isEmpty()) grid.addView(text(getString(R.string.ai_none), 15, muted), margin(-1, -2, top = 16))
+                else mediaGrid(shown, showType = true, host = grid)
+            }
+            fill()
+            if (items.isEmpty()) return
+            // More results: one more AI call that is told what is already on screen, so it names new titles.
+            lateinit var more: TextView
+            var busy = false
+            more = button(getString(R.string.ai_more)) {
+                if (busy) return@button
+                busy = true; more.text = getString(R.string.ai_thinking, label)
+                val before = all
+                worker.execute {
+                    val found = runCatching { aiFind(setup, query, before) }
+                    runOnUiThread {
+                        if (id != generation) return@runOnUiThread
+                        busy = false; more.text = getString(R.string.ai_more)
+                        found.onSuccess { extra ->
+                            val fresh = extra.filter { new -> before.none { it.type == new.type && it.imdbId == new.imdbId } }
+                            if (fresh.isEmpty()) { toast(getString(R.string.ai_no_more)); more.visibility = View.GONE; return@onSuccess }
+                            val firstNew = visible(before).size
+                            all = before + fresh; aiSearchCache[query] = all
+                            fill()
+                            // Focus the first new title (or the button when this filter got none), so the place is kept.
+                            val tiles = (0 until grid.childCount).mapNotNull { grid.getChildAt(it) as? ViewGroup }
+                                .flatMap { row -> (0 until row.childCount).map { row.getChildAt(it) } }
+                            (tiles.getOrNull(firstNew) ?: more).requestFocus()
+                        }.onFailure { error -> toast((error as? Exception)?.let(::uiErrorMessage)?.takeIf { it.isNotBlank() } ?: getString(R.string.sp_load_failed)) }
+                    }
+                }
+            }
+            body.addView(more, margin(220, 42, top = 18, bottom = 30))
+        }
+        val cached = aiSearchCache[query]
+        if (cached != null) { render(cached); focusAfterRender(id) }
+        else {
+            toast(getString(R.string.ai_thinking, label))
+            read(id, { aiFind(setup, query) }, ::render)
+        }
+    }
+
+    /** Settings → AI search: pick the service, then the key (and for a custom server its address and model). */
+    private fun chooseAiSearch() {
+        val providers = dev.pov.tv.data.AiSearch.Provider.entries
+        val names = providers.map { if (it == dev.pov.tv.data.AiSearch.Provider.CUSTOM) getString(R.string.ai_custom) else it.label }
+        val now = dev.pov.tv.data.AiSearch.Provider.of(store.get(dev.pov.tv.data.AiSearch.PROVIDER_KEY))
+        AlertDialog.Builder(this).setTitle(getString(R.string.ai_choose))
+            .setSingleChoiceItems(names.toTypedArray(), providers.indexOf(now)) { dialog, index ->
+                dialog.dismiss()
+                val provider = providers[index]
+                if (provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) {
+                    inputSetting(getString(R.string.ai_address), getString(R.string.ai_address_hint), store.get(dev.pov.tv.data.AiSearch.ADDRESS_KEY)) { address ->
+                        inputSetting(getString(R.string.ai_model), getString(R.string.ai_model_hint, "llama3.1"), store.get(dev.pov.tv.data.AiSearch.MODEL_KEY)) { model ->
+                            // The key is optional here (a local server may need none), so an empty field saves too.
+                            val input = TvEditText(this).apply { hint = getString(R.string.ai_key_optional); setSingleLine()
+                                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+                            AlertDialog.Builder(this).setTitle(getString(R.string.t_x_api_key, getString(R.string.ai_custom))).setView(input)
+                                .setPositiveButton(getString(R.string.t_save)) { _, _ ->
+                                    saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, input.text.toString().trim(), model.trim(), address.trim()))
+                                }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
+                        }
+                    }
+                } else {
+                    inputSetting(getString(R.string.t_x_api_key, provider.label), getString(R.string.t_paste_your_x_api_key, provider.label), "", secret = true) { key ->
+                        val models = provider.models
+                        val saved = store.get(dev.pov.tv.data.AiSearch.MODEL_KEY).takeIf { now == provider && it in models } ?: provider.defaultModel
+                        AlertDialog.Builder(this).setTitle(getString(R.string.ai_model))
+                            .setSingleChoiceItems(models.toTypedArray(), models.indexOf(saved)) { modelDialog, modelIndex ->
+                                modelDialog.dismiss(); saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, key.trim(), models[modelIndex]))
+                            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+                    }
+                }
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** Checks the setup with one real question before saving, so a wrong key or model shows up here, not on the Search page. */
+    private fun saveAiSearch(setup: dev.pov.tv.data.AiSearch.Setup) {
+        load(generation, { check(dev.pov.tv.data.AiSearch().ask(setup, "Inception").isNotEmpty()) { "The AI answered with no titles." } }) {
+            store.putAll(mapOf(dev.pov.tv.data.AiSearch.PROVIDER_KEY to setup.provider.id, dev.pov.tv.data.AiSearch.SECRET_KEY to setup.key,
+                dev.pov.tv.data.AiSearch.MODEL_KEY to setup.model, dev.pov.tv.data.AiSearch.ADDRESS_KEY to setup.address))
+            aiSearchCache.clear(); toast(getString(R.string.ai_ready)); refreshSettings()
+        }
     }
 
     private fun details(item: MediaItemData) = detailsFor(item, null)
@@ -8076,6 +8251,10 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            val ai = aiSetup()
+            settingsRow(home, getString(R.string.ai_title),
+                ai?.let { "${if (it.provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) getString(R.string.ai_custom) else it.provider.label} · ${it.model}" } ?: getString(R.string.t_not_set),
+                getString(R.string.ai_row_detail), status = ai != null) { chooseAiSearch() }
             if (tvdbKey.isNotBlank()) settingsToggle(home, getString(R.string.t_use_tvdb_for_shows), getString(R.string.t_seasons_episode_titles_stills_and_synopses),
                 store.get(TVDB_SHOWS) != "false", contentLabel = getString(R.string.t_use_tvdb_for_shows)) { on -> store.put(TVDB_SHOWS, on.toString()); forgetDetails() }
             settingsRow(home, getString(R.string.t_search_and_details), metadataSource?.name ?: MetadataSource.fromJson(store.get(MetadataSource.KEY))?.let { getString(R.string.t_cinemeta_x_off, it.name) } ?: getString(R.string.t_cinemeta),
@@ -8101,6 +8280,13 @@ class MainActivity : Activity() {
             }
             if (mdbKey.isNotBlank()) settingsRow(home, getString(R.string.mdb_remove), danger = true) {
                 confirm(getString(R.string.mdb_remove_confirm)) { store.remove(dev.pov.tv.data.MdbListRatings.KEY); mdbRatings.evictAll(); refreshSettings() }
+            }
+            if (ai != null) settingsRow(home, getString(R.string.ai_remove), danger = true) {
+                confirm(getString(R.string.ai_remove_confirm)) {
+                    listOf(dev.pov.tv.data.AiSearch.PROVIDER_KEY, dev.pov.tv.data.AiSearch.SECRET_KEY, dev.pov.tv.data.AiSearch.MODEL_KEY,
+                        dev.pov.tv.data.AiSearch.ADDRESS_KEY).forEach(store::remove)
+                    searchAi = false; aiSearchCache.clear(); refreshSettings()
+                }
             }
             if (tvdbKey.isNotBlank()) settingsRow(home, getString(R.string.t_remove_tvdb_key), danger = true) {
                 confirm(getString(R.string.t_remove_your_tvdb_key_shows_will)) { store.remove(TVDB_KEY); forgetDetails(); refreshSettings() }

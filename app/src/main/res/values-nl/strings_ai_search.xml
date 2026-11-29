@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_title">AI-zoeken</string>
+    <string name="ai_row_detail">Beschrijf in je eigen woorden wat je wilt kijken. Gebruikt je eigen Gemini-, Claude-, ChatGPT- of andere AI-sleutel.</string>
+    <string name="ai_chip">✨ AI</string>
+    <string name="ai_type_first">Typ eerst wat je zoekt, zoals ‘de film waarin ze dromen stelen’.</string>
+    <string name="ai_results_for">AI-resultaten voor ‘%1$s’</string>
+    <string name="ai_results_sub">Gekozen door %1$s, gezocht in je catalogus</string>
+    <string name="ai_none">De AI vond niets dat in de catalogus past. Beschrijf het anders.</string>
+    <string name="ai_choose">Kies je AI</string>
+    <string name="ai_model">Model</string>
+    <string name="ai_model_hint">Modelnaam, bijv. %1$s</string>
+    <string name="ai_address">Serveradres</string>
+    <string name="ai_address_hint">OpenAI-compatibel adres, bijv. https://openrouter.ai/api/v1</string>
+    <string name="ai_key_optional">API-sleutel (leeg laten als je server er geen nodig heeft)</string>
+    <string name="ai_ready">AI-zoeken is klaar. Kies ✨ AI op de zoekpagina.</string>
+    <string name="ai_remove">AI-zoeken uitzetten</string>
+    <string name="ai_remove_confirm">Je AI-sleutel van dit apparaat verwijderen?</string>
+    <string name="ai_custom">Andere (OpenAI-compatibel)</string>
+    <string name="ai_thinking">%1$s vragen…</string>
+    <string name="ai_more">Meer resultaten</string>
+    <string name="ai_no_more">Geen nieuwe titels gevonden voor deze zoekopdracht.</string>
+    <string name="ai_hint">Beschrijf een film of serie…</string>
+</resources>

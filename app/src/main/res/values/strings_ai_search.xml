@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai_title">AI search</string>
+    <string name="ai_row_detail">Describe what you want in your own words. Uses your own Gemini, Claude, ChatGPT or other AI key.</string>
+    <string name="ai_chip">✨ AI</string>
+    <string name="ai_type_first">Type what you’re looking for first, like “the movie where they steal dreams”.</string>
+    <string name="ai_results_for">AI results for “%1$s”</string>
+    <string name="ai_results_sub">Picked by %1$s, matched to your catalog</string>
+    <string name="ai_none">The AI found nothing that matches the catalog. Try describing it another way.</string>
+    <string name="ai_choose">Choose your AI</string>
+    <string name="ai_model">Model</string>
+    <string name="ai_model_hint">Model name, e.g. %1$s</string>
+    <string name="ai_address">Server address</string>
+    <string name="ai_address_hint">OpenAI-compatible address, e.g. https://openrouter.ai/api/v1</string>
+    <string name="ai_key_optional">API key (leave empty if your server needs none)</string>
+    <string name="ai_ready">AI search is ready. Pick ✨ AI on the Search page.</string>
+    <string name="ai_remove">Turn off AI search</string>
+    <string name="ai_remove_confirm">Remove your AI key from this device?</string>
+    <string name="ai_custom">Other (OpenAI-compatible)</string>
+    <string name="ai_thinking">Asking %1$s…</string>
+    <string name="ai_more">More results</string>
+    <string name="ai_no_more">No new titles found for this search.</string>
+    <string name="ai_hint">Describe a movie or show…</string>
+</resources>
