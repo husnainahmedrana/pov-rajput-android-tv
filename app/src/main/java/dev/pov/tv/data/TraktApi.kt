@@ -21,7 +21,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class TraktApi internal constructor(
     private val credentials: WeTrakrCredentials,
-    private val transport: (String, String, Map<String, String>, JSONObject?) -> String = { path, method, headers, body -> Net.raw(BASE + path, method, headers, body) },
+    // Sign-in, token and refresh calls go to auth.trakt.tv (Trakt moved every OAuth route there); the rest to api.trakt.tv.
+    private val transport: (String, String, Map<String, String>, JSONObject?) -> String = { path, method, headers, body ->
+        Net.raw(urlFor(path), method, headers, body) },
     private val now: () -> Long = System::currentTimeMillis,
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
     private val pause: (Long) -> Unit = Thread::sleep
@@ -35,6 +37,8 @@ class TraktApi internal constructor(
     @Volatile private var pending: Pending? = null
     private var attempt = 0L
     override fun signedIn() = credentials.get("access_token").isNotBlank() && credentials.get("reauth") != "true"
+    override fun relinkMessage(): String? = if (credentials.get("access_token").isNotBlank() && credentials.get("reauth") == "true")
+        L10n.tr(R.string.t_link_trakt_again_to_renew_this, "Link Trakt again to renew this session.") else null
     override fun enabled() = credentials.get("off") != "true"
     override fun setEnabled(on: Boolean) = credentials.put(mapOf("off" to if (on) "" else "true"))
     override fun accountRevision() = credentials.get("account_revision")
@@ -93,19 +97,24 @@ class TraktApi internal constructor(
     override fun allowPlayback(identity: PlaybackIdentity): Unit = synchronized(stateLock) { credentials.put(mapOf(suppressionKey(identity) to "")) }
 
     /** Trakt removes paused progress by its playback id, so the row's id is looked up first. Never touches history. */
-    override fun removeContinueWatching(identity: PlaybackIdentity, revision: String): Unit = synchronized(refreshLock) {
+    override fun removeContinueWatching(identity: PlaybackIdentity, revision: String) {
         if (revision.isBlank() || accountRevision() != revision || !connected()) ended()
         validate(identity)
         val kind = if (identity.type == "movie") "movies" else "episodes"
+        // Read before taking refreshLock: a row loading the same list holds its in-flight lock while it waits for
+        // refreshLock (token check), so reading inside refreshLock could deadlock every later Trakt call.
         val ids = pages("$PLAYING$kind", paginated = false).filter { item ->
             identity(item)?.let { it.imdbId == identity.imdbId && it.season == identity.season && it.episode == identity.episode } == true
         }.mapNotNull { item -> item.optLong("id").takeIf { it > 0 } }
-        for (id in ids) try { request("/sync/playback/$id", "DELETE") } catch (error: ApiException) { if (error.code != 404) throw error }
-        synchronized(stateLock) {
+        synchronized(refreshLock) {
             if (accountRevision() != revision || !connected()) ended()
-            credentials.put(mapOf(suppressionKey(identity) to revision))
+            for (id in ids) try { request("/sync/playback/$id", "DELETE") } catch (error: ApiException) { if (error.code != 404) throw error }
+            synchronized(stateLock) {
+                if (accountRevision() != revision || !connected()) ended()
+                credentials.put(mapOf(suppressionKey(identity) to revision))
+            }
+            forget(PLAYING)
         }
-        forget(PLAYING)
     }
 
     override fun likedLists(): List<Pair<String, String>> = pages("/users/likes/lists").mapNotNull { entry ->
@@ -289,7 +298,7 @@ class TraktApi internal constructor(
             throw error
         }
         val accepted = if (action == "stop") setOf("pause", "scrobble") else setOf(action)
-        if (result.optString("action") !in accepted) throw ApiException(0, L10n.tr(R.string.t_trakt_did_not_accept_this_playback, "Trakt did not accept this playback update."))
+        if (result.optString("action") !in accepted) throw ApiException(422, L10n.tr(R.string.t_trakt_did_not_accept_this_playback, "Trakt did not accept this playback update."))
         // A finished play changes watched history and watchlists; a start or pause only the progress rows.
         if (result.optString("action") == "scrobble") cache.clear() else forget(PLAYING, UP_NEXT)
     }
@@ -299,7 +308,7 @@ class TraktApi internal constructor(
         val missing = result.optJSONObject("not_found") ?: return false
         return missing.keys().asSequence().any { (missing.optJSONArray(it)?.length() ?: 0) > 0 }
     }
-    private fun rejected(): Nothing = throw ApiException(0, L10n.tr(R.string.t_trakt_could_not_apply_this_update, "Trakt could not apply this update. Refresh your library to check its current state."))
+    private fun rejected(): Nothing = throw ApiException(422, L10n.tr(R.string.t_trakt_could_not_apply_this_update, "Trakt could not apply this update. Refresh your library to check its current state."))
 
     private fun saveTokens(result: JSONObject, newAccount: Boolean = false) {
         val access = required(result, "access_token")
@@ -346,8 +355,10 @@ class TraktApi internal constructor(
         synchronized(stateLock) { ensureCurrent(snapshot); saveTokens(result) }
         required(result, "access_token")
     }
+    /** Trakt limits reads (500 per 5 minutes) and writes (1 per second) separately, so a read limit never holds up a scrobble. */
+    private fun retryKey(method: String) = if (method == "GET") "retry_at" else "write_retry_at"
     private fun call(path: String, method: String, body: JSONObject?, access: String? = null): String {
-        val until = credentials.get("retry_at").toLongOrNull() ?: 0
+        val until = credentials.get(retryKey(method)).toLongOrNull() ?: 0
         if (now() < until) throw waitError(until)
         val headers = mutableMapOf("trakt-api-version" to "2", "trakt-api-key" to CLIENT_ID, "User-Agent" to "Nabrio/$APP_VERSION")
         if (access != null) headers["Authorization"] = "Bearer $access"
@@ -363,7 +374,8 @@ class TraktApi internal constructor(
                 // A write limit lasts a second; a read limit up to five minutes. Retry-After says which.
                 val fallback = if (path == "/oauth/device/code") 60 else if (method == "GET") 30 else 2
                 val retryAt = now() + maxOf(fallback, error.retryAfterSeconds) * 1000L
-                if (method == "GET" || error.retryAfterSeconds > 5) credentials.put(mapOf("retry_at" to retryAt.toString()))
+                // A sign-in code limit only affects signing in: it never pauses syncing for an account that is already linked.
+                if (!path.startsWith("/oauth/device/") && (method == "GET" || error.retryAfterSeconds > 5)) credentials.put(mapOf(retryKey(method) to retryAt.toString()))
                 throw waitError(retryAt)
             }
             if (error.code == 420) throw ApiException(420, L10n.tr(R.string.t_trakt_account_limit, "Your Trakt account has reached its list or watchlist limit. Remove items on trakt.tv or upgrade to VIP."))
@@ -371,7 +383,7 @@ class TraktApi internal constructor(
         }
     }
     override fun waitMessage(): String? {
-        val until = credentials.get("retry_at").toLongOrNull() ?: return null
+        val until = listOf("retry_at", "write_retry_at").maxOf { credentials.get(it).toLongOrNull() ?: 0L }.takeIf { it > 0 } ?: return null
         return if (now() < until) waitError(until).message else null
     }
     private fun waitError(until: Long) = ApiException(429, L10n.tr(R.string.t_trakt_asked_us_to_wait, "Trakt asked us to wait before making more requests. Try again in %1\$s seconds.", ((until - now() + 999) / 1000).coerceAtLeast(1).toString()),
@@ -425,9 +437,11 @@ class TraktApi internal constructor(
     private fun parseObject(raw: String) = try { JSONObject(raw) } catch (_: Exception) { malformed() }
     private fun malformed(): Nothing = throw ApiException(0, L10n.tr(R.string.t_trakt_returned_an_unreadable_response, "Trakt returned an unreadable response. Try again later."))
     private fun ended(): Nothing = throw ApiException(410, L10n.tr(R.string.t_this_trakt_connection_changed_or_expired, "This Trakt connection changed or expired. Link it again in Settings."))
-    private fun emptyAccount() = listOf("access_token", "refresh_token", "expires_at", "account_revision", "refresh_pending", "reauth", "retry_at").associateWith { "" }
+    private fun emptyAccount() = listOf("access_token", "refresh_token", "expires_at", "account_revision", "refresh_pending", "reauth", "retry_at", "write_retry_at").associateWith { "" }
     companion object {
         private const val BASE = "https://api.trakt.tv"
+        private const val AUTH_BASE = "https://auth.trakt.tv"
+        internal fun urlFor(path: String) = (if (path.startsWith("/oauth/")) AUTH_BASE else BASE) + path
         /** Nabrio's registered Trakt application (public identifier, not a secret). */
         const val CLIENT_ID = "JWc74ppobTF-CD0hkGSkCvzj2PSUaqpeAXBrvSmX0tM"
         /** Must match the app's settings on Trakt; sent with token refreshes. */

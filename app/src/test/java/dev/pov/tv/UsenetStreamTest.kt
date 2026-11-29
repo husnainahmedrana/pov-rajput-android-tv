@@ -29,6 +29,8 @@ import org.junit.Test
 class UsenetStreamTest {
     /** A news server on localhost holding files cut into yEnc articles. */
     private class FakeServer(val missing: Set<String> = emptySet(), val password: String = "secret", val maxConnections: Int = 100, val corrupt: Boolean = false) {
+        /** Halfway through each article, the server pauses this long (a slow connection to a far server). */
+        @Volatile var pauseMidArticleMs = 0L
         private class Article(val file: ByteArray, val begin: Int, val size: Int, val part: Int, val total: Int, val name: String)
         private val articles = HashMap<String, Article>()
         private var posted = 0
@@ -82,7 +84,14 @@ class UsenetStreamTest {
                             val key = command.removePrefix("BODY <").removeSuffix(">")
                             val article = articles[key]
                             if (article == null || key in missing) line("430 No such article")
-                            else { served.incrementAndGet(); servedKeys += key; line("222 0 <$key>"); out.write(encode(article)) }
+                            else {
+                                served.incrementAndGet(); servedKeys += key; line("222 0 <$key>")
+                                val body = encode(article)
+                                if (pauseMidArticleMs > 0) {
+                                    out.write(body, 0, body.size / 2); out.flush(); Thread.sleep(pauseMidArticleMs)
+                                    out.write(body, body.size / 2, body.size - body.size / 2)
+                                } else out.write(body)
+                            }
                         }
                         else -> line("500 What?")
                     }
@@ -407,6 +416,22 @@ BODY evil</segment>
         assertReadsLike(file, opened.source, 2)
     }
 
+    @Test fun `a season pack plays the asked episode, not the biggest file, and refuses one it can't find`() {
+        val header = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())
+        val first = header + Random(31).nextBytes(500_000)          // episode 1 is the biggest file
+        val second = header + Random(32).nextBytes(300_000)
+        val server = server()
+        val nzb = Nzb(listOf(
+            server.post(first, even(first.size, 50_000), "Show.S01E01.1080p.mkv"),
+            server.post(second, even(second.size, 50_000), "Show.S01E02.1080p.mkv")), null)
+        val opened = UsenetMedia.open(pool(server, 3), nzb, episode = 1 to 2)
+        assertEquals("Show.S01E02.1080p.mkv", opened.name)
+        assertReadsLike(second, opened.source, 2)
+        opened.source.close()
+        try { UsenetMedia.open(pool(server, 3), nzb, episode = 1 to 9); fail("expected a refusal") }
+        catch (error: UnsupportedSetException) { assertTrue(error.message, "S01E09" in error.message!!) }
+    }
+
     @Test fun `a stored old-format set with scrambled subjects reads straight through its volumes`() {
         val inner = Random(31).nextBytes(1_500_000)
         val server = server()
@@ -546,7 +571,7 @@ BODY evil</segment>
                     opened.source.use { source ->
                         assertArrayEquals(video.copyOfRange(0, 4096), readAll(source, 0, 4096))
                         if (method == org.apache.commons.compress.archivers.sevenz.SevenZMethod.COPY) {
-                            assertEquals("7z · direct", opened.kind)
+                            assertTrue(opened.kind, opened.kind.startsWith("7z · direct"))
                             assertTrue(java.io.File(directory, "usenet-decoded").listFiles().isNullOrEmpty())
                         } else assertTrue(java.io.File(directory, "usenet-decoded").listFiles()!!.single().length() < video.size)
                         assertArrayEquals(video.copyOfRange(300_000, 304_096), readAll(source, 300_000, 4096))
@@ -585,11 +610,28 @@ BODY evil</segment>
             }
             pool(server, 2, 2).use { articles ->
                 val opened = UsenetMedia.open(articles, Nzb(files, password), null)
-                assertEquals("7z · encrypted · direct", opened.kind)
+                assertTrue(opened.kind, opened.kind.startsWith("7z · encrypted · direct"))
                 opened.source.use { source ->
                     assertReadsLike(video, source, 8)
-                    for (position in listOf(0, 1, 15, 16, 17, 99_999, video.size - 31))
+                    for (position in listOf(0, 1, 15, 16, 17, 99_999, 262_143, 262_144, video.size - 31))
                         assertArrayEquals(video.copyOfRange(position, position + 31), readAll(source, position.toLong(), 31))
+                    // The player and seek previews read the same video at once, at different places: every byte
+                    // must still come out right (each window decrypted once, none thrown away under a reader).
+                    val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+                    val readers = (0 until 6).map { worker ->
+                        Thread {
+                            try {
+                                val random = Random(100 + worker)
+                                repeat(40) {
+                                    val position = random.nextInt(video.size - 4_096)
+                                    val length = 1 + random.nextInt(4_096)
+                                    assertArrayEquals(video.copyOfRange(position, position + length), readAll(source, position.toLong(), length))
+                                }
+                            } catch (error: Throwable) { errors += error }
+                        }.apply { start() }
+                    }
+                    readers.forEach { it.join(30_000) }
+                    errors.firstOrNull()?.let { throw it }
                 }
             }
             assertTrue(java.io.File(directory, "usenet-decoded").listFiles().isNullOrEmpty())
@@ -608,7 +650,7 @@ BODY evil</segment>
                 val files = parts.mapIndexed { i, part -> server.post(part, even(part.size, 4096), "film.7z.%03d".format(i + 1)) }
                 pool(server, 2, 2).use { articles ->
                     val opened = UsenetMedia.open(articles, Nzb(files, "fixture-only"), directory)
-                    assertEquals(!compressed, opened.kind.endsWith("direct"))
+                    assertEquals(!compressed, "direct" in opened.kind)
                     opened.source.use { source -> assertReadsLike(video, source, 6) }
                 }
                 assertTrue(java.io.File(directory, "usenet-decoded").listFiles().isNullOrEmpty())
@@ -636,5 +678,61 @@ BODY evil</segment>
         assertEquals("movie" to 101, UsenetMedia.rarOrder("Movie.s00"))
         assertEquals("movie" to 2, UsenetMedia.rarOrder("Movie.part03.rar"))
         assertNull(UsenetMedia.rarOrder("Movie.mkv"))
+    }
+
+    @Test
+    fun jumpBatchFollowsTheLineSpeed() {
+        val article = 700L * 1024
+        val mbit = 1_000_000L / 8
+        // Unknown speed: a middle batch; slow lines: the minimum; 60 Mbit/s: what 1 s brings; fast: everything.
+        assertEquals(8, UsenetStream.jumpBatch(0, 0, article, 42))
+        assertEquals(6, UsenetStream.jumpBatch(10 * mbit / 4, 0, article, 42))
+        assertEquals(6, UsenetStream.jumpBatch(30 * mbit, 0, article, 42))
+        assertEquals(10, UsenetStream.jumpBatch(60 * mbit, 0, article, 42))
+        assertEquals(42, UsenetStream.jumpBatch(300 * mbit, 0, article, 42))
+        // A far server: one round trip more of the line is asked, so it doesn't sit idle while requests travel.
+        assertEquals(8, UsenetStream.jumpBatch(30 * mbit, 600, article, 42))
+        // A stalled answer isn't taken for distance.
+        assertEquals(UsenetStream.jumpBatch(30 * mbit, 2_000, article, 42), UsenetStream.jumpBatch(30 * mbit, 60_000, article, 42))
+        // A small window is never exceeded.
+        assertEquals(3, UsenetStream.jumpBatch(300 * mbit, 0, article, 3))
+    }
+
+    @Test fun `the start of an arriving article is read before the whole article has come`() {
+        val server = server()
+        val file = Random(11).nextBytes(800_000)
+        val posted = server.post(file, listOf(400_000, 400_000), "progressive.mkv")
+        val pool = pool(server, connections = 2)
+        val stream = UsenetStream(pool, posted.segments, windowBytes = 400_000)
+        stream.prepare()
+        server.pauseMidArticleMs = 2_500
+        // Article 2, asked fresh: its first half arrives at once, the rest only after the pause.
+        val started = System.nanoTime()
+        val head = ByteArray(64 * 1024)
+        val count = stream.read(400_000, head, 0, head.size)
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertTrue("the first piece waited for the whole article ($ms ms)", ms < 2_000)
+        assertTrue(count > 0)
+        assertArrayEquals(file.copyOfRange(400_000, 400_000 + count), head.copyOf(count))
+        // The rest still reads back exactly, once it has come.
+        assertArrayEquals(file.copyOfRange(400_000, 800_000), readAll(stream, 400_000, 400_000))
+    }
+
+    @Test fun `read-ahead leaves free connections so a seek's article starts at once`() {
+        val server = server()
+        val file = Random(13).nextBytes(32 * 200_000)
+        val posted = server.post(file, even(file.size, 200_000), "reserve.mkv")
+        val pool = pool(server, connections = 10)
+        // The first article signs a connection in; then every article pauses halfway (a slow far server).
+        pool.fetch(posted.segments[0].messageId).await(10_000)
+        server.pauseMidArticleMs = 3_000
+        val readAhead = posted.segments.subList(1, 30).map { pool.fetch(it.messageId) }
+        Thread.sleep(1_500)
+        val started = System.nanoTime()
+        val seek = pool.fetch(posted.segments[31].messageId, urgent = true)
+        while (seek.partial == null && seek.result == null && System.nanoTime() - started < 5_000_000_000L) Thread.sleep(10)
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertTrue("the seek article waited for a busy connection ($ms ms)", ms < 1_000)
+        readAhead.forEach { it.cancel() }
     }
 }

@@ -170,6 +170,14 @@ internal object SourceBadges {
             if (source.inLibrary) add(minOf(1, size), SourceBadge(L10n.tr(R.string.t_in_library, "IN LIBRARY"), SourceBadgeTone.CACHED))
         }
 
+    /** A torrent (debrid) link whose torrent is a whole-season pack, judged by the torrent's own name. */
+    internal fun isTorrentPack(source: SourceItem): Boolean {
+        if (source.usenet || UsenetLinks.isNzb(source.directUrl)) return false
+        if (source.infoHash.isBlank() && source.torrentName.isBlank() && source.scraper == null) return false
+        val name = source.torrentName.ifBlank { source.title.lineSequence().firstOrNull().orEmpty() }
+        return dev.pov.tv.data.SeasonPacks.seasons(name).isNotEmpty()
+    }
+
     /** [runtimeMinutes] (the title's runtime, when known) adds the estimated bitrate beside the size. */
     fun from(source: SourceItem, languages: SourceLanguageOrder? = null, runtimeMinutes: Int? = null): List<SourceBadge> = buildList {
         add(SourceBadge(SourceMetadata.qualityLabel(source.qualityHeight), when (source.qualityHeight) {
@@ -183,7 +191,20 @@ internal object SourceBadges {
             if (parts.isNotEmpty()) add(SourceBadge(parts.joinToString(" · "), tone, mbps = mbps, parts = parts))
         }
         val mbps = AutoplayLimit.mbps(source.sizeBytes, runtimeMinutes)
-        group(listOfNotNull(SourceMetadata.sizeLabel(source.sizeBytes), mbps?.let { "≈${Math.round(it)} Mbps" }), SourceBadgeTone.SIZE, mbps)
+        if (source.seasonPack) {
+            // A whole season: its size, the share per episode (what plays), then the bitrate of that share.
+            add(SourceBadge(if (source.continuePack) L10n.tr(R.string.t_continue_pack_badge, "CONTINUE PACK")
+                else L10n.tr(R.string.t_season_pack_badge, "SEASON PACK"), SourceBadgeTone.CACHED))
+            val whole = source.packBytes?.let(SourceMetadata::sizeLabel)
+            val each = if (source.packBytes != null && source.sizeBytes != null && source.sizeBytes < source.packBytes)
+                L10n.tr(R.string.t_size_per_episode, "~%1\$s per episode", SourceMetadata.sizeLabel(source.sizeBytes)) else null
+            group(listOfNotNull(whole, each, mbps?.let { "≈${Math.round(it)} Mbps" }), SourceBadgeTone.SIZE, mbps)
+        } else {
+            // A debrid torrent that holds a whole season (its own name says S01 / Season 1, not an episode): the add-on
+            // already picks this episode's file in it, and the size it sends is usually that file's, so it stays as is.
+            if (isTorrentPack(source)) add(SourceBadge(L10n.tr(R.string.t_season_pack_badge, "SEASON PACK"), SourceBadgeTone.CACHED))
+            group(listOfNotNull(SourceMetadata.sizeLabel(source.sizeBytes), mbps?.let { "≈${Math.round(it)} Mbps" }), SourceBadgeTone.SIZE, mbps)
+        }
         // NZB age (Usenet links from your indexers): how long ago it was posted, as "Today", "12d", "5mo" or "2y".
         source.ageDays?.let { add(SourceBadge(SourceMetadata.ageLabel(it), SourceBadgeTone.SIZE)) }
         // Grabs (Usenet links from your indexers): how often others downloaded it, "212 GRABS" or "1.2K GRABS".

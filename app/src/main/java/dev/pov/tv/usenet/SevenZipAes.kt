@@ -18,6 +18,10 @@ import org.apache.commons.compress.archivers.sevenz.SevenZFile
 internal object SevenZipAes {
     /** Decrypted at a time and kept for the reads that follow (a multiple of 16, AES's block size). */
     private const val WINDOW = 256 * 1024
+    /** Decrypted windows kept (3 MB): the player's spot, the seek index and the previews' keyframes side by side. */
+    private const val KEPT_WINDOWS = 12
+    /** Windows the player keeps coming back to (its seek index spots), kept apart from playback's (2 MB). */
+    private const val KEPT_RETURNING = 8
     private fun field(owner: Any, name: String): Any = owner.javaClass.getDeclaredField(name).let {
         it.isAccessible = true; it.get(owner) ?: throw ReflectiveOperationException(L10n.tr(R.string.t_missing_archive_field, "Missing archive field"))
     }
@@ -113,7 +117,6 @@ internal object SevenZipAes {
         // caller has checked the first bytes.
         return object : ByteSource {
             override val size = entry.size
-            private var closed = false
             /** The encrypted bytes behind [position], with the 16-byte block before them (the decryption's starting point). */
             override fun prefetch(position: Long, length: Long, urgent: Boolean) {
                 if (position < 0 || length <= 0 || position >= size) return
@@ -130,42 +133,81 @@ internal object SevenZipAes {
                 }
             }
             // The player's MKV parser reads a few bytes at a time (its seek index is thousands of tiny reads). Each
-            // 256 KB stretch is decrypted once and later reads are served from it; one Cipher is reused throughout
-            // (Cipher.getInstance per read took 44–133 s on the onn 4K for one index).
-            private val cipher = Cipher.getInstance("AES/CBC/NoPadding")
+            // 256 KB stretch (aligned, so every reader finds the same ones) is decrypted once and kept for the reads
+            // that follow. Several are kept: the player and the seek previews read the same video at different places,
+            // and with a single window they threw each other's away and downloaded it again (seeks took 17 s, 2026-11-28).
+            // Downloads happen outside the lock, so a preview fetching a far keyframe never holds the player up; the
+            // same window is never fetched twice at once. One Cipher per thread (Cipher.getInstance per read took
+            // 44–133 s on the onn 4K for one index).
+            @Volatile private var closed = false
+            private val lock = Any()
+            private val windows = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>): Boolean =
+                    (size > KEPT_WINDOWS).also { if (it) eldest.value.fill(0) }
+            }
+            /**
+             * Windows the player came back for after they were let go: the spots of the video's index it re-reads on
+             * every seek (some MKVs: 3%, 7%, 33% and the end, every time). Kept apart, so playback reading on never
+             * pushes them out; each seek's hops then cost milliseconds, not 3–9 s apiece (2026-11-29, a 29-part 7z).
+             */
+            private val returning = object : LinkedHashMap<Long, ByteArray>(8, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>): Boolean =
+                    (size > KEPT_RETURNING).also { if (it) eldest.value.fill(0) }
+            }
+            /** Windows decrypted at least once (by position), to notice one being asked for again. */
+            private val seen = HashSet<Long>()
+            private val loading = HashMap<Long, Any>()
+            private val ciphers = ThreadLocal.withInitial { Cipher.getInstance("AES/CBC/NoPadding") }
             private val secret = SecretKeySpec(key, "AES")
-            private var windowStart = -1L                 // offset in the decrypted folder, a multiple of 16
-            private var window = ByteArray(0)
-            private var windowLength = 0
-            @Synchronized override fun read(position: Long, target: ByteArray, offset: Int, length: Int): Int {
+            override fun read(position: Long, target: ByteArray, offset: Int, length: Int): Int {
                 if (closed) throw IOException(L10n.tr(R.string.t_the_7z_stream_is_closed, "The 7z stream is closed."))
                 require(position >= 0 && offset >= 0 && length >= 0 && offset <= target.size - length)
                 if (length == 0) return 0
                 if (position >= size) return -1
                 val absolute = layout.skip + position
-                if (windowStart < 0 || absolute < windowStart || absolute >= windowStart + windowLength) fill(absolute / 16 * 16)
-                val at = (absolute - windowStart).toInt()
-                val count = minOf(length.toLong(), size - position, (windowLength - at).toLong()).toInt()
+                val block = absolute / WINDOW * WINDOW
+                val window = synchronized(lock) { windows[block] ?: returning[block] } ?: load(block)
+                val at = (absolute - block).toInt()
+                if (at >= window.size) throw IOException(L10n.tr(R.string.t_invalid_encrypted_7z_range, "Invalid encrypted 7z range."))
+                val count = minOf(length.toLong(), size - position, (window.size - at).toLong()).toInt()
                 System.arraycopy(window, at, target, offset, count)
                 return count
             }
-            private fun fill(block: Long) {
+            /** The decrypted window at [block], fetched once even when several readers want it at the same moment. */
+            private fun load(block: Long): ByteArray {
+                val gate = synchronized(lock) { loading.getOrPut(block) { Any() } }
+                try {
+                    synchronized(gate) {
+                        synchronized(lock) { windows[block] ?: returning[block] }?.let { return it }
+                        val decrypted = fill(block)
+                        synchronized(lock) { if (closed) { decrypted.fill(0); throw IOException(L10n.tr(R.string.t_the_7z_stream_is_closed, "The 7z stream is closed.")) }
+                            // Decrypted before and let go, now wanted again: one the player keeps coming back to.
+                            if (!seen.add(block)) returning[block] = decrypted else windows[block] = decrypted
+                            if (seen.size > 4096) seen.clear() }
+                        return decrypted
+                    }
+                } finally { synchronized(lock) { if (loading[block] === gate) loading.remove(block) } }
+            }
+            private fun fill(block: Long): ByteArray {
                 // Never past the video's own end (rounded to a whole AES block): bytes beyond it belong to the next
                 // entry, weren't fetched ahead, and would make the end-of-file reads wait on downloads they don't need.
                 val videoEnd = (layout.skip + entry.size + 15) / 16 * 16
                 val length = minOf(WINDOW.toLong(), layout.packed - block, videoEnd - block).toInt()
                 if (length <= 0 || length % 16 != 0) throw IOException(L10n.tr(R.string.t_invalid_encrypted_7z_range, "Invalid encrypted 7z range."))
-                val localIv = if (block == 0L) iv else ByteArray(16).also { exact(layout.start + block - 16, it) }
-                val encrypted = ByteArray(length)
-                exact(layout.start + block, encrypted)
+                // The block before the window is its IV: read together with it, one request instead of two.
+                val lead = if (block == 0L) 0 else 16
+                val encrypted = ByteArray(lead + length)
+                exact(layout.start + block - lead, encrypted)
+                val localIv = if (block == 0L) iv else encrypted.copyOfRange(0, 16)
+                val cipher = ciphers.get()!!
                 cipher.init(Cipher.DECRYPT_MODE, secret, IvParameterSpec(localIv))
-                window.fill(0)
-                window = cipher.doFinal(encrypted)
-                windowStart = block; windowLength = window.size
+                return cipher.doFinal(encrypted, lead, length).also { encrypted.fill(0) }
             }
             override fun close() {
-                source.close() // Interrupt blocked NNTP reads before taking the read lock.
-                synchronized(this) { if (!closed) { closed = true; key.fill(0); window.fill(0); reader.close() } }
+                closed = true
+                source.close() // Interrupt blocked NNTP reads first.
+                synchronized(lock) { key.fill(0); windows.values.forEach { it.fill(0) }; windows.clear(); returning.values.forEach { it.fill(0) }; returning.clear() }
+                reader.close()
             }
         }
     }

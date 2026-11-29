@@ -18,7 +18,8 @@ internal object SevenZipMedia {
     private const val RESERVE = 64L * 1024 * 1024
     private val videos = setOf("mkv", "mp4", "avi", "m2ts", "ts", "wmv", "mov", "mpg", "mpeg", "m4v", "webm")
 
-    fun open(source: ByteSource, cache: File?, password: String? = null, log: (String) -> Unit = {}): UsenetMedia.Opened {
+    /** [wanted]: a season pack's entry name test (the episode's file); null plays the biggest video. */
+    fun open(source: ByteSource, cache: File?, password: String? = null, log: (String) -> Unit = {}, wanted: ((String) -> Boolean)? = null): UsenetMedia.Opened {
         val started = System.nanoTime()
         fun ms() = (System.nanoTime() - started) / 1_000_000
         var archive: SevenZFile? = null
@@ -28,8 +29,10 @@ internal object SevenZipMedia {
             archive = FastSha256.during { SevenZFile.builder().setSeekableByteChannel(channel)
                 .setMaxMemoryLimitKiB(64 * 1024).setPassword(password).get() }
             log("7z: directory read in ${ms()} ms (${channel.readCalls} reads), ${archive.entries.count()} entries")
-            val entry = archive.entries.filter { !it.isDirectory && it.name.orEmpty().substringAfterLast('.').lowercase() in videos }
-                .maxByOrNull { it.size } ?: throw IOException(L10n.tr(R.string.t_the_7z_archive_contains_no_video, "The 7z archive contains no video."))
+            val entry = archive.entries.filter { !it.isDirectory && it.name.orEmpty().substringAfterLast('.').lowercase() in videos &&
+                (wanted == null || wanted(it.name.orEmpty().substringAfterLast('/'))) }
+                .maxByOrNull { it.size } ?: throw IOException(if (wanted != null) L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link.")
+                    else L10n.tr(R.string.t_the_7z_archive_contains_no_video, "The 7z archive contains no video."))
             if (entry.size <= 0) throw IOException(L10n.tr(R.string.t_the_7z_video_is_empty, "The 7z video is empty."))
             SevenZipAes.open(source, archive, entry, password)?.also { log("7z: encrypted video, key ready at ${ms()} ms") }?.let { direct ->
                 try {

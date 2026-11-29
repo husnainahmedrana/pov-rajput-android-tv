@@ -15,9 +15,22 @@ import android.widget.LinearLayout
 internal object PlaybackStatus {
     @Volatile var stage: String? = null
         private set
+    /** A Usenet release's format once it is open ("7z 🔒 · 29 parts", "RAR · 104 parts", "Single file"), for the loading card. */
+    @Volatile var format: String? = null
 
-    fun reset(first: String? = null) { stage = first }
+    fun reset(first: String? = null) { stage = first; format = null }
     fun stage(text: String) { stage = text }
+
+    /** The loading card's words for how a release is stored ([dev.pov.tv.usenet.UsenetMedia.Opened.kind]); the lock follows the format. */
+    fun usenetFormat(kind: String): String {
+        val parts = Regex("(\\d+) parts").find(kind)?.groupValues?.get(1)?.let { " · $it parts" }.orEmpty()
+        return when {
+            kind.startsWith("7z") -> (if ("encrypted" in kind) "7z 🔒" else "7z") + parts
+            kind.startsWith("RAR") -> "RAR$parts"
+            kind.startsWith("split") -> "Split file$parts"
+            else -> "Single file"
+        }
+    }
 }
 
 /**

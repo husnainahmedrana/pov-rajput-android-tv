@@ -13,10 +13,10 @@ android {
         manifestPlaceholders["appLabel"] = providers.gradleProperty("povAppLabel").orElse("Nabrio").get()
         minSdk = 26
         targetSdk = 35
-        versionCode = 87
+        versionCode = 88
         // Test builds can raise it (-PpovVersionCode=…) so a TV launcher reloads a changed icon; releases leave it alone.
         providers.gradleProperty("povVersionCode").orNull?.toIntOrNull()?.let { versionCode = it }
-        versionName = "0.4.21-rajput"
+        versionName = "0.4.22-rajput"
         testInstrumentationRunner = providers.gradleProperty("povTestRunner")
             .orElse("dev.pov.tv.PlaybackAuditInstrumentation").get()
     }
@@ -38,6 +38,8 @@ android {
     defaultConfig.buildConfigField("String", "APP_SHORT", "\"${appShort.replace("\"", "")}\"")
     // Test builds (installed beside the app) show how long each step of a Usenet start took.
     defaultConfig.buildConfigField("boolean", "USENET_TIMES", (providers.gradleProperty("povAppIdSuffix").orNull != null).toString())
+    // Failed tracker scrobbles go to logcat (tag PovTracker) only in side-by-side preview builds, never in releases.
+    defaultConfig.buildConfigField("boolean", "TRACKER_LOGS", (providers.gradleProperty("povAppIdSuffix").orNull != null).toString())
     defaultConfig.buildConfigField("String", "SEEKR_KEY", "\"${providers.gradleProperty("povSeekrKey").orNull.orEmpty()}\"")
     // Account backup server (server/backup in this repo). Forks set their own: -PpovBackupServer=https://backup.example.com
     defaultConfig.buildConfigField("String", "BACKUP_SERVER", "\"${providers.gradleProperty("povBackupServer").orElse("https://backup.rajput.cc").get()}\"")
@@ -135,6 +137,8 @@ dependencies {
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // Seekr (seekr.tv) ready-made seek preview thumbnails, with the viewer's own API key.
     implementation("tv.seekr:seekr-android:0.2.0")
+    // Casting to a Chromecast / Google TV from the phone app only (the TV app is the thing being cast to).
+    "mobileImplementation"("com.google.android.gms:play-services-cast-framework:22.3.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
 }

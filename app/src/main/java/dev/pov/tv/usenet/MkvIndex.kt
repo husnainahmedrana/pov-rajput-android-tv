@@ -21,37 +21,48 @@ object MkvIndex {
         head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()
 
     /** The Cues' byte position in the file, or null when the first [count] bytes of [head] don't say. */
-    fun cuesPosition(head: ByteArray, count: Int, fileSize: Long): Long? {
+    fun cuesPosition(head: ByteArray, count: Int, fileSize: Long): Long? = sections(head, count, fileSize).firstOrNull { it.first == CUES }?.second
+
+    /** Names of the top-level elements a SeekHead lists, for the log. */
+    fun sectionName(id: Long): String = when (id) {
+        CUES -> "Cues"; 0x1254C367L -> "Tags"; 0x1043A770L -> "Chapters"; 0x1941A469L -> "Attachments"; 0x1549A966L -> "Info"
+        0x1654AE6BL -> "Tracks"; SEEK_HEAD -> "SeekHead"; CLUSTER -> "Cluster"; else -> "0x%X".format(id)
+    }
+
+    /** Every (element id, byte position in the file) the first SeekHead lists, or empty when [head] doesn't say. */
+    fun sections(head: ByteArray, count: Int, fileSize: Long): List<Pair<Long, Long>> {
         val n = minOf(count, head.size)
-        if (!isMkv(head, n)) return null
+        if (!isMkv(head, n)) return emptyList()
         var at = 0
-        val ebml = element(head, at, n) ?: return null
-        if (ebml.id != EBML || ebml.size < 0) return null
-        at = ebml.dataStart + (ebml.size.toIntOrNullIn(n - ebml.dataStart) ?: return null)
-        val segment = element(head, at, n) ?: return null
-        if (segment.id != SEGMENT) return null
+        val ebml = element(head, at, n) ?: return emptyList()
+        if (ebml.id != EBML || ebml.size < 0) return emptyList()
+        at = ebml.dataStart + (ebml.size.toIntOrNullIn(n - ebml.dataStart) ?: return emptyList())
+        val segment = element(head, at, n) ?: return emptyList()
+        if (segment.id != SEGMENT) return emptyList()
         val segmentStart = segment.dataStart
         at = segmentStart
         // The Segment's first children: SeekHead usually comes first, perhaps after a Void. Stop at the first Cluster.
         repeat(16) {
-            val child = element(head, at, n) ?: return null
-            if (child.id == CLUSTER || child.size < 0) return null
+            val child = element(head, at, n) ?: return emptyList()
+            if (child.id == CLUSTER || child.size < 0) return emptyList()
             if (child.id == SEEK_HEAD) {
                 val end = child.dataStart.toLong() + child.size
-                if (end > n) return null
-                return seekToCues(head, child.dataStart, end.toInt())?.let { segmentStart + it }?.takeIf { it in 0 until fileSize }
+                if (end > n) return emptyList()
+                return seeks(head, child.dataStart, end.toInt()).map { (id, position) -> id to segmentStart + position }
+                    .filter { it.second in 0 until fileSize }
             }
-            at = child.dataStart + (child.size.toIntOrNullIn(n - child.dataStart) ?: return null)
+            at = child.dataStart + (child.size.toIntOrNullIn(n - child.dataStart) ?: return emptyList())
         }
-        return null
+        return emptyList()
     }
 
-    private fun seekToCues(head: ByteArray, from: Int, end: Int): Long? {
+    private fun seeks(head: ByteArray, from: Int, end: Int): List<Pair<Long, Long>> {
+        val found = ArrayList<Pair<Long, Long>>()
         var at = from
         while (at < end) {
-            val seek = element(head, at, end) ?: return null
-            if (seek.size < 0) return null
-            val seekEnd = seek.dataStart + (seek.size.toIntOrNullIn(end - seek.dataStart) ?: return null)
+            val seek = element(head, at, end) ?: return found
+            if (seek.size < 0) return found
+            val seekEnd = seek.dataStart + (seek.size.toIntOrNullIn(end - seek.dataStart) ?: return found)
             if (seek.id == SEEK) {
                 var id = -1L; var position = -1L
                 var inner = seek.dataStart
@@ -65,11 +76,11 @@ object MkvIndex {
                     }
                     inner = field.dataStart + length
                 }
-                if (id == CUES && position >= 0) return position
+                if (id >= 0 && position >= 0) found += id to position
             }
             at = seekEnd
         }
-        return null
+        return found
     }
 
     private class Element(val id: Long, /** -1: unknown size. */ val size: Long, val dataStart: Int)

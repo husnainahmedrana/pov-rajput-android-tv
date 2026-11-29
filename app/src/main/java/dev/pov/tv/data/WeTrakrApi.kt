@@ -32,6 +32,8 @@ class WeTrakrApi internal constructor(
     private var attempt = 0L
     fun configured() = validClientId(clientId())
     override fun signedIn() = configured() && credentials.get("access_token").isNotBlank() && credentials.get("reauth") != "true"
+    override fun relinkMessage(): String? = if (credentials.get("access_token").isNotBlank() && credentials.get("reauth") == "true")
+        L10n.tr(R.string.t_link_wetrakr_again_to_renew_this, "Link WeTrakr again to renew this session.") else null
     override fun enabled() = credentials.get("off") != "true"
     override fun setEnabled(on: Boolean) = credentials.put(mapOf("off" to if (on) "" else "true"))
     override fun accountRevision() = credentials.get("account_revision")
@@ -395,7 +397,7 @@ class WeTrakrApi internal constructor(
                 if (replay && key == "errored" && reasons.isNotEmpty() && reasons.all {
                     it == "Already watched!" || it.startsWith("Already added!")
                 }) return@synchronized
-                throw ApiException(0, L10n.tr(R.string.t_wetrakr_could_not_apply_this_update, "WeTrakr could not apply this update. Refresh your library to check its current state."))
+                throw ApiException(422, L10n.tr(R.string.t_wetrakr_could_not_apply_this_update, "WeTrakr could not apply this update. Refresh your library to check its current state."))
             }
         }
         if (result.optJSONObject(if (remove) "removed" else "added") == null && result.optJSONObject("existing") == null) malformed()
@@ -432,7 +434,7 @@ class WeTrakrApi internal constructor(
         val body = playbackBody(identity).put("progress", percent.coerceIn(0.0, 100.0)).put("app_version", "POV Rajput 0.2.11")
         val result = parseObject(request("/scrobble/$action?min_progress=95", "POST", body))
         val accepted = if (action == "stop") setOf("pause", "scrobble") else setOf(action)
-        if (result.optBoolean("ignored") || result.optString("action") !in accepted) throw ApiException(0, L10n.tr(R.string.t_wetrakr_did_not_accept_this_playback, "WeTrakr did not accept this playback update."))
+        if (result.optBoolean("ignored") || result.optString("action") !in accepted) throw ApiException(422, L10n.tr(R.string.t_wetrakr_did_not_accept_this_playback, "WeTrakr did not accept this playback update."))
         // A finished play can also move watchlists; a start or pause only changes the progress rows.
         if (result.optString("action") == "scrobble") cache.clear() else forget(PLAYING, WATCHING)
         true

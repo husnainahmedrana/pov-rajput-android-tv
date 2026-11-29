@@ -97,8 +97,14 @@ internal class NntpConnection(
         return code to line.drop(3).trim()
     }
 
-    /** Reads the article that follows a 222 answer and decodes its yEnc data. */
-    fun body(): Segment {
+    /**
+     * Reads the article that follows a 222 answer and decodes its yEnc data. [progress], when given, hears of the
+     * article while it arrives: first its layout (a [Segment] over the array being filled, crcOk false), then how many
+     * bytes from its start are decoded, every [PROGRESS_BYTES]. The array is only ever written past what was reported,
+     * so a reader may copy what was reported at once (see [Fetch.partial]).
+     */
+    fun body(progress: ((Segment?, Int) -> Unit)? = null): Segment {
+        var reported = 0
         var data = EMPTY
         var filled = 0
         var begin = 0L; var fileSize = -1L; var partSize = -1L
@@ -139,6 +145,7 @@ internal class NntpConnection(
             if (data === EMPTY) {
                 if (partSize <= 0 || partSize > MAX_PART) { broken = L10n.tr(R.string.t_the_article_is_not_a_usable, "The article is not a usable yEnc part."); continue }
                 data = ByteArray(partSize.toInt())
+                progress?.invoke(Segment(data, partSize.toInt(), begin, fileSize, name, crcOk = false), 0)
             }
             // The decode loop: every byte is shifted by 42; '=' marks an escaped byte shifted by a further 64.
             val room = data.size
@@ -152,6 +159,7 @@ internal class NntpConnection(
                 if (filled >= room) { broken = L10n.tr(R.string.t_the_article_holds_more_data_than, "The article holds more data than it states."); break }
                 data[filled++] = (value - 42).toByte()
             }
+            if (progress != null && broken == null && filled - reported >= PROGRESS_BYTES) { reported = filled; progress(null, filled) }
         }
         lastBody = bodyRead
         broken?.let { throw BadArticleException(it) }
@@ -212,6 +220,8 @@ internal class NntpConnection(
         private const val DOT = '.'.code.toByte()
         private const val EQUALS = '='.code.toByte()
         private const val LOWER_Y = 'y'.code.toByte()
+        /** How often a progressive reader hears how far an arriving article is decoded ([body]). */
+        internal const val PROGRESS_BYTES = 32 * 1024
         private val CRLF = byteArrayOf(CR, LF)
         private val EMPTY = ByteArray(0)
         /** Articles are well under a megabyte; anything far larger is not a normal post. */

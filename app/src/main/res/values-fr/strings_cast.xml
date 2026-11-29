@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_cast_button">Caster</string>
+    <string name="t_cast_to_a_tv">Caster sur une TV</string>
+    <string name="t_cast_looking">Recherche de TV sur votre Wi-Fi…</string>
+    <string name="t_cast_pick_a_tv">Choisissez une TV. Tout ce que vous lancez s\'y lira.</string>
+    <string name="t_cast_none_found">Aucune TV trouvée. Vérifiez que ce téléphone et votre TV (Chromecast ou Google TV) sont sur le même Wi-Fi.</string>
+    <string name="t_cast_connecting_x">Connexion à %1$s…</string>
+    <string name="t_cast_casting_to_x">Cast sur %1$s</string>
+    <string name="t_cast_now_playing_x">En cours : %1$s</string>
+    <string name="t_cast_pick_something">Choisissez quelque chose à regarder, il se lira sur la TV.</string>
+    <string name="t_cast_pause">Pause</string>
+    <string name="t_cast_resume">Reprendre</string>
+    <string name="t_cast_stop_video">Arrêter la vidéo</string>
+    <string name="t_cast_stop_casting">Arrêter le cast</string>
+    <string name="t_cast_needs_wifi">Connectez ce téléphone au même Wi-Fi que votre TV pour caster cette vidéo.</string>
+    <string name="t_cast_tv_could_not_play">La TV n\'a pas pu lire cette vidéo. Essayez un autre lien.</string>
+    <string name="t_cast_back_10">Reculer de 10 secondes</string>
+    <string name="t_cast_forward_30">Avancer de 30 secondes</string>
+    <string name="t_cast_audio">Audio</string>
+    <string name="t_cast_subtitles">Sous-titres</string>
+    <string name="t_cast_audio_x">Audio : %1$s</string>
+    <string name="t_cast_subtitles_x">Sous-titres : %1$s</string>
+    <string name="t_cast_off">Désactivés</string>
+    <string name="t_cast_volume">Volume</string>
+    <string name="t_cast_speed">Vitesse</string>
+    <string name="t_cast_speed_x">Vitesse : %1$s</string>
+    <string name="t_cast_file_default">par défaut du fichier</string>
+    <string name="t_cast_audio_file_default">Le cast lit l\'audio par défaut du fichier. Le lecteur Cast de Google ne peut pas changer de piste audio dans ce fichier.</string>
+</resources>

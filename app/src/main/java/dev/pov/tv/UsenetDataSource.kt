@@ -225,7 +225,7 @@ internal object UsenetPlayback {
                     // playback had already caught up with the download and stalled at 0:03).
                     chain.prestart(providers[0].connections)
                     PlaybackStatus.stage(L10n.tr(R.string.t_status_getting_nzb, "Getting the NZB from the indexer"))
-                    val text = nzbText(address, key, store, cache)
+                    val text = nzbText(address, sha1(UsenetLinks.nzbKey(address)), store, cache)
                     UsenetStartTimes.mark("NZB")
                     val nzb = Nzb.parse(text)
                     if (nzb.files.isEmpty()) throw IOException(L10n.tr(R.string.t_the_indexer_sent_an_empty_article, "The indexer sent an empty article list for this link."))
@@ -247,7 +247,8 @@ internal object UsenetPlayback {
                         }
                     }.also { Thread(it, "usenet-health").apply { isDaemon = true }.start() }
                     PlaybackStatus.stage(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers[0].name))
-                    val opened = try { UsenetMedia.open(chain, nzb, cache) { UsenetLog.i(it) } }
+                    dev.pov.tv.usenet.UsenetMedia.indexSaved = dev.pov.tv.usenet.IndexCache.saved(cache, key)
+                    val opened = try { UsenetMedia.open(chain, nzb, cache, { UsenetLog.i(it) }, UsenetLinks.episode(address)) }
                         catch (error: Exception) {
                             // A failed opening of a taken-down release: the check's "missing parts" says it better.
                             if (!dev.pov.tv.usenet.isCancellation(error)) try { health?.get(HEALTH_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) {}
@@ -256,9 +257,15 @@ internal object UsenetPlayback {
                         }
                     chain.firstConnectedAt.takeIf { it > 0 }?.let { UsenetStartTimes.mark("signed in", it) }
                     UsenetStartTimes.mark("opened")
-                    guard.attach(opened.source)
+                    // A resume is a jump to where playback goes on: the full read-ahead there (UsenetStream.seekPending). Set
+                    // only now, so no read the opening makes (RAR headers, a 7z's directory at its end) can use it up.
+                    dev.pov.tv.usenet.UsenetStream.seekPending = !dev.pov.tv.usenet.UsenetMedia.fetchOpening
+                    // The video's seek index from the last play of this link, when there was one (IndexCache).
+                    val source = dev.pov.tv.usenet.IndexCache.wrap(opened.source, opened.indexStart, cache, key) { UsenetLog.i(it) }
+                    guard.attach(source)
                     guard.failure?.let { opened.source.close(); throw it }
                     PlaybackStatus.stage(L10n.tr(R.string.t_status_first_data, "Downloading the start of the video"))
+                    PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
                     UsenetLog.i("Streaming from ${providers[0].name} · ${providers[0].connections} connections · pipeline ${providers[0].pipelineDepth} · ${opened.kind}" +
                         if (providers.size > 1) " · ${providers.size - 1} backup" else "")
                     UsenetSessions.Session(key, chain, guard)
@@ -311,11 +318,11 @@ internal object UsenetPlayback {
     fun failed(address: String): Boolean = UsenetLinks.isNzb(address) && UsenetSessions.reason(sha1(address)) != null
 
     /** The NZB for an indexer link (device cache first), for TorBox Usenet. Costs one grab when it isn't cached here. */
-    internal fun nzbFor(address: String, store: SecureStore, cache: java.io.File?): String = nzbText(address, sha1(address), store, cache)
+    internal fun nzbFor(address: String, store: SecureStore, cache: java.io.File?): String = nzbText(address, sha1(UsenetLinks.nzbKey(address)), store, cache)
 
     /** The NZB only when this device already has it (no grab), for checking TorBox before anything is played. */
     internal fun cachedNzb(address: String, cache: java.io.File?): String? {
-        val file = cache?.let { java.io.File(java.io.File(it, "nzb"), "${sha1(address)}.nzb.gz") } ?: return null
+        val file = cache?.let { java.io.File(java.io.File(it, "nzb"), "${sha1(UsenetLinks.nzbKey(address))}.nzb.gz") } ?: return null
         if (!file.isFile || System.currentTimeMillis() - file.lastModified() >= KEEP_MS) return null
         return runCatching { java.util.zip.GZIPInputStream(file.inputStream()).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
     }
@@ -445,7 +452,8 @@ internal object EasynewsNntp {
                     val count = connections(store); val depth = pipeline(store)
                     val made = NntpPool(server(user, password), count, depth, log = { UsenetLog.i(it) })
                     pool = made
-                    val opened = UsenetMedia.open(made, nzb, cache) { UsenetLog.i(it) }
+                    val opened = UsenetMedia.open(made, nzb, cache, { UsenetLog.i(it) })
+                    PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
                     UsenetLog.i("Streaming over NNTP · $count connections · pipeline $depth · ${opened.kind}")
                     UsenetSessions.Session(key, made, opened.source)
                 }

@@ -41,6 +41,8 @@ interface Tracker {
     fun refreshContinueWatching() = refreshCaches()
     /** A message while the service has asked the app to wait (rate limit or daily quota); no request is sent then. */
     fun waitMessage(): String? = null
+    /** Was signed in, but the service no longer takes the saved sign-in (nothing is sent until it is linked again); null otherwise. */
+    fun relinkMessage(): String? = null
     fun removeContinueWatching(identity: PlaybackIdentity, revision: String = accountRevision())
     fun nextEpisodes(): List<PlaybackIdentity>
     fun watchlist(type: String): List<MediaItemData>
@@ -83,4 +85,21 @@ object Trackers {
     fun sendsHistory(store: SecureStore, id: String) = id == selected(store) || store.get(historyKey(id)) != "false"
     /** Main first, then the others that send history; callers still check [Tracker.connected]. */
     fun historyTargets(store: SecureStore): List<String> = selected(store).let { main -> listOf(main) + ALL.filter { it != main && sendsHistory(store, it) } }
+    /**
+     * A queued update the service will never take (bad item, rejected, invalid saved data): drop it so it can't hold
+     * up the queue. Sign-in, permission, rate-limit and network failures stay queued for a later try.
+     */
+    fun permanentFailure(error: Throwable): Boolean = when (error) {
+        is ApiException -> error.code in 400..499 && error.code !in setOf(401, 403, 408, 410, 420, 423, 426, 429)
+        is IllegalArgumentException, is java.time.format.DateTimeParseException -> true
+        else -> false
+    }
+    /** For preview logcat: the HTTP status (0 = no answer) and the app's own message, never tokens or bodies. */
+    fun describe(error: Throwable): String =
+        if (error is ApiException) "HTTP ${error.code}${error.errorKey.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()}: ${error.message}"
+        else "${error.javaClass.simpleName}: ${error.message}"
+    /** Preview builds only (BuildConfig.TRACKER_LOGS): why a scrobble or queued update failed, to logcat tag PovTracker. */
+    fun logFailure(what: String, error: Throwable) {
+        if (dev.pov.tv.BuildConfig.TRACKER_LOGS) android.util.Log.w("PovTracker", "$what failed: ${describe(error)}")
+    }
 }

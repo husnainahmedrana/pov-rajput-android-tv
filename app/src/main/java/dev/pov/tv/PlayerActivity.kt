@@ -85,6 +85,8 @@ class PlayerActivity : Activity() {
     private lateinit var pauseEpisode: TextView
     private var splashPulse: ValueAnimator? = null
     private var everReady = false
+    /** The current link hasn't shown its first picture yet: the loading bar and its text show only then. */
+    private var streamStarting = true
     /** Until this time, buffering is a decoder catching up after a seek into loaded video, not a network stall. */
     private var quietSeekUntil = 0L
     private val splashHandler = Handler(Looper.getMainLooper())
@@ -93,6 +95,7 @@ class PlayerActivity : Activity() {
     private lateinit var loadingPanel: LinearLayout
     private lateinit var loadingStrip: FrameStrip
     private lateinit var loadingLine: TextView
+    private lateinit var loadingFormat: TextView
     private val loadingTick = object : Runnable {
         override fun run() { updateLoadingPanel(); if (::splash.isInitialized && splash.visibility == View.VISIBLE) splashHandler.postDelayed(this, 250) }
     }
@@ -249,6 +252,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun startSession(savedInstanceState: Bundle? = null) {
+        streamStarting = true
         if (!InAppPlaybackSession.start(this, intent, savedInstanceState)) {
             showSheet(getString(R.string.t_cannot_open_video), getString(R.string.t_this_playback_link_is_invalid_choose),
                 listOf(PlayerSheetChoice(getString(R.string.t_back_to_browsing)) { finish() }))
@@ -490,10 +494,13 @@ class PlayerActivity : Activity() {
         splash.addView(splashTitle, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         loadingStrip = FrameStrip(this, accent)
         loadingLine = TextView(this).apply { setTextColor(0xFF9AA3AF.toInt()); textSize = 16f; gravity = Gravity.CENTER; maxLines = 2; setPadding(dp(40), 0, dp(40), 0) }
+        // The release's format: a quieter line of its own under the status ("7z 🔒 · 29 parts").
+        loadingFormat = TextView(this).apply { setTextColor(0xFF6E7781.toInt()); textSize = 14f; gravity = Gravity.CENTER; maxLines = 1; letterSpacing = 0.03f; visibility = View.GONE }
         loadingPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE
             addView(loadingStrip, LinearLayout.LayoutParams(-2, -2))
             addView(loadingLine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+            addView(loadingFormat, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             addView(LinearLayout(this@PlayerActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 addView(TextView(this@PlayerActivity).apply {
@@ -581,7 +588,8 @@ class PlayerActivity : Activity() {
     private fun updateLoadingPanel() {
         if (!::loadingPanel.isInitialized) return
         val exo = player
-        if (previewPrep != null || exo == null || InAppPlaybackSession.error != null) { loadingPanel.visibility = View.GONE; loadingStrip.stop(); return }
+        // Only while a link starts: a seek or a rebuffer later shows the pulsing logo alone.
+        if (previewPrep != null || exo == null || InAppPlaybackSession.error != null || !streamStarting) { loadingPanel.visibility = View.GONE; loadingStrip.stop(); return }
         loadingPanel.visibility = View.VISIBLE
         val ahead = if (exo.duration > 0 && exo.bufferedPosition > exo.currentPosition) exo.bufferedPosition - exo.currentPosition else 0L
         val target = if (everReady) 10_000L else 2_500L
@@ -593,6 +601,9 @@ class PlayerActivity : Activity() {
             loadingStrip.travel()
             loadingLine.text = PlaybackStatus.stage ?: getString(if (everReady) R.string.t_status_buffering else R.string.t_loading)
         }
+        // A Usenet release's format on its own line under the status, once it is open ("7z 🔒 · 29 parts").
+        val format = PlaybackStatus.format
+        loadingFormat.text = format.orEmpty(); loadingFormat.visibility = if (format == null) View.GONE else View.VISIBLE
     }
 
     private fun updateSplash() {
@@ -601,7 +612,7 @@ class PlayerActivity : Activity() {
         if (state == Player.STATE_READY) {
             if (!everReady) UsenetStartTimes.firstPicture()?.let { if (BuildConfig.USENET_TIMES) Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
             if (!everReady) panelIdentity()?.let(PlayerPanels::preloadPaused)   // the pause screen is ready before a pause
-            everReady = true; controlsAfterLoading()
+            everReady = true; streamStarting = false; controlsAfterLoading()
             linkShowedPicture = true; splashHandler.removeCallbacks(startTimeout)
         }
         // A failure before the first picture: the controls (Retry, Streams) are needed after all.
@@ -874,6 +885,7 @@ class PlayerActivity : Activity() {
         Toast.makeText(this, getString(R.string.t_switching_to_mpv), Toast.LENGTH_LONG).show()
         activeDialog?.dismiss()
         observedError = null
+        streamStarting = true
         if (!InAppPlaybackSession.start(this, next)) { Toast.makeText(this, getString(R.string.t_mpv_couldnt_play), Toast.LENGTH_LONG).show(); return }
         InAppPlaybackSession.attachPlayerView(view)
         armStartTimeout()
@@ -1319,6 +1331,7 @@ class PlayerActivity : Activity() {
             // The playing link's logos: an add-on's own (and the service behind it), or the scraper that found the torrent.
             .putExtra("source_addon", (ready.source ?: source).let { played -> if (played.directUrl.isNotEmpty()) PlaybackDebrid.tag(played) else played.scraper })
         observedError = null
+        streamStarting = true
         if (!InAppPlaybackSession.start(this, intent)) {
             Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_LONG).show(); return
         }

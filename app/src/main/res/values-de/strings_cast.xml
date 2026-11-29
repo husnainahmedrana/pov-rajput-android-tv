@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_cast_button">Streamen</string>
+    <string name="t_cast_to_a_tv">Auf einen Fernseher streamen</string>
+    <string name="t_cast_looking">Suche nach Fernsehern in deinem WLAN…</string>
+    <string name="t_cast_pick_a_tv">Wähle einen Fernseher. Alles, was du abspielst, läuft dann dort.</string>
+    <string name="t_cast_none_found">Keine Fernseher gefunden. Achte darauf, dass dieses Handy und dein Fernseher (Chromecast oder Google TV) im selben WLAN sind.</string>
+    <string name="t_cast_connecting_x">Verbinde mit %1$s…</string>
+    <string name="t_cast_casting_to_x">Streamt auf %1$s</string>
+    <string name="t_cast_now_playing_x">Läuft gerade: %1$s</string>
+    <string name="t_cast_pick_something">Wähle etwas aus, und es läuft auf dem Fernseher.</string>
+    <string name="t_cast_pause">Pause</string>
+    <string name="t_cast_resume">Fortsetzen</string>
+    <string name="t_cast_stop_video">Video stoppen</string>
+    <string name="t_cast_stop_casting">Streamen beenden</string>
+    <string name="t_cast_needs_wifi">Verbinde dieses Handy mit demselben WLAN wie deinen Fernseher, um dieses Video zu streamen.</string>
+    <string name="t_cast_tv_could_not_play">Der Fernseher konnte dieses Video nicht abspielen. Versuch einen anderen Link.</string>
+    <string name="t_cast_back_10">10 Sekunden zurück</string>
+    <string name="t_cast_forward_30">30 Sekunden vor</string>
+    <string name="t_cast_audio">Audio</string>
+    <string name="t_cast_subtitles">Untertitel</string>
+    <string name="t_cast_audio_x">Audio: %1$s</string>
+    <string name="t_cast_subtitles_x">Untertitel: %1$s</string>
+    <string name="t_cast_off">Aus</string>
+    <string name="t_cast_volume">Lautstärke</string>
+    <string name="t_cast_speed">Geschwindigkeit</string>
+    <string name="t_cast_speed_x">Geschwindigkeit: %1$s</string>
+    <string name="t_cast_file_default">Standard der Datei</string>
+    <string name="t_cast_audio_file_default">Beim Streamen läuft die Standard-Tonspur der Datei. Der Cast-Player von Google kann die Tonspuren in dieser Datei nicht wechseln.</string>
+</resources>

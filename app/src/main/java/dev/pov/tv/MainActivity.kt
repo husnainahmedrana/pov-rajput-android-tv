@@ -150,6 +150,22 @@ class MainActivity : Activity() {
     private var autoTuneDialog: AlertDialog? = null
         private set
     private val playbackChanged: () -> Unit = { runOnUiThread { if (resumed && !isDestroyed) { updateMiniPlayer(); refreshHeroTrailer() } } }
+    /** The phone's Cast button (top right): its icon shows whether a TV is connected. */
+    private var castButton: ImageView? = null
+    private val castChanged: () -> Unit = {
+        castButton?.setImageResource(if (Casting.connected()) R.drawable.pov_ic_cast_connected else R.drawable.pov_ic_cast)
+        updateCastBar()
+    }
+    /** True while the link list is on screen: its rows carry service logos in the top-right corner the Cast button uses. */
+    private var onLinksPage = false
+    /** The Cast button floats top right on every page except the link list. */
+    private fun updateCastButton() { castButton?.visibility = if (onLinksPage) View.GONE else View.VISIBLE }
+    /** The phone's casting bar above the tab bar: what plays on the TV, with back 10 s, play/pause, forward 30 s and stop. */
+    private var castBar: LinearLayout? = null
+    private var castBarTitle: TextView? = null
+    private var castBarDevice: TextView? = null
+    private var castBarPlay: ImageView? = null
+    private var castBarProgress: View? = null
     private val authWorker = Executors.newSingleThreadExecutor()
     private val selectedSeasons = mutableMapOf<String, Int>()
     private val catalogOffsets = mutableMapOf<String, ArrayDeque<Int>>()
@@ -326,9 +342,13 @@ class MainActivity : Activity() {
         anime = AnimeCatalogApi()
         InAppPlaybackSession.initialize(this)
         InAppPlaybackSession.addListener(playbackChanged)
+        // Phone app: a Cast button, and while a TV is connected whatever is played goes to it.
+        Casting.init(this); Casting.addListener(castChanged)
+        // Indexer season searches (Usenet season packs) are kept on disk for a few days, not only while the app runs.
+        dev.pov.tv.data.Newznab.diskDir = java.io.File(cacheDir, "season-search")
         if (savedInstanceState == null && !publicPreview && !sourcePreview) showSplash()
         if (!publicPreview) refreshWatched()
-        shell(); if (sourcePreview) sourceChoiceAudit() else home(); body.post { openLauncherResume(intent); openAddonLink(intent) }; if (!publicPreview) { retrySync(); checkStartupUpdate() }
+        shell(); if (sourcePreview) sourceChoiceAudit() else home(); body.post { openLauncherResume(intent); openAddonLink(intent) }; if (!publicPreview) { retrySync(); remindRelink(); checkStartupUpdate() }
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener(contentFocusChanged)
         if (!publicPreview) watchSettings(true)
         // A restore reopens the app; say what happened once it is back.
@@ -554,6 +574,7 @@ class MainActivity : Activity() {
         if (!hasFocus) heroTrailer?.stop() else if (::body.isInitialized) refreshHeroTrailer()
     }
     override fun onDestroy() {
+        Casting.removeListener(castChanged)
         if (!publicPreview && ::store.isInitialized) watchSettings(false)
         heroTrailer?.stop(); heroTrailer = null
         detailsTrailerChrome.stop()
@@ -580,6 +601,8 @@ class MainActivity : Activity() {
         if (backStack.isNotEmpty()) {
             val saved = backStack.removeLast(); current = saved.screen; destination = saved.destination
             pendingFocus = saved.focus
+            // A page redrawn below sets this again when it is the link list.
+            onLinksPage = saved.retained?.sources == true; updateCastButton()
             val cached = saved.retained
             // Settings pages are always redrawn: switches on their sub-pages change values a kept copy would show stale.
             if (cached != null && cached.revision == pageRevision() && saved.destination != "settings") {
@@ -923,6 +946,10 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION") val bottom = insets.systemWindowInsetBottom
             root.setPadding(0, 0, 0, bottom)
             statusScrim?.let { scrim -> if (scrim.layoutParams.height != top) scrim.layoutParams = scrim.layoutParams.apply { height = top } }
+            castButton?.let { button ->
+                val params = button.layoutParams as FrameLayout.LayoutParams
+                if (params.topMargin != top + dp(10)) { params.topMargin = top + dp(10); button.layoutParams = params }
+            }
             if (top != systemTop) {
                 if (!isHome) body.setPadding(body.paddingLeft, body.paddingTop + top - systemTop, body.paddingRight, body.paddingBottom)
                 systemTop = top
@@ -931,6 +958,24 @@ class MainActivity : Activity() {
         }
         statusScrim = if (DeviceLayout.phone) View(this).apply { setBackgroundColor(bg); alpha = 0f; elevation = dp(5).toFloat() }
             .also { shellRoot.addView(it, FrameLayout.LayoutParams(-1, systemTop, Gravity.TOP)) } else null
+        castButton = if (BuildConfig.MOBILE && !DeviceLayout.tv) ImageView(this).apply {
+            setImageResource(if (Casting.connected()) R.drawable.pov_ic_cast_connected else R.drawable.pov_ic_cast)
+            // A bare icon like other apps' Cast buttons; the tap ripple is the only feedback.
+            setPadding(dp(9), dp(9), dp(9), dp(9)); elevation = dp(8).toFloat()
+            background = android.util.TypedValue().let { value ->
+                this@MainActivity.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, value, true)
+                getDrawable(value.resourceId)
+            }
+            contentDescription = getString(R.string.t_cast_button); isClickable = true; setOnClickListener { castDialog() }
+        }.also { shellRoot.addView(it, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP or Gravity.END).apply { topMargin = systemTop + dp(10); rightMargin = dp(12) }) }
+        else null
+        updateCastButton()
+        castBar = if (castButton != null) castBar().also { bar ->
+            shellRoot.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                leftMargin = dp(14); rightMargin = dp(14); bottomMargin = dp(BOTTOM_BAR_HEIGHT + 6)
+            })
+        } else null
+        updateCastBar()
         setContentView(shellRoot)
         refreshNavigation()
         if (resumed) updateMiniPlayer()
@@ -990,7 +1035,7 @@ class MainActivity : Activity() {
         if (target.key == "search" || target.key == "nowplaying") target.screen()
         else {
             if (target.key != "home") retainHome()
-            destination = target.key; backStack.clear(); current = target.screen; current(); refreshNavigation()
+            destination = target.key; backStack.clear(); current = target.screen; onLinksPage = false; updateCastButton(); current(); refreshNavigation()
             // The chosen page takes focus and the menu tucks away; pages still loading claim it when ready.
             if (flix && DeviceLayout.tv) body.post { if (!focusController.first()) wantsContentFocus = true }
         }
@@ -1178,7 +1223,7 @@ class MainActivity : Activity() {
         while (backStack.count { it.retained != null } > 4) {
             val oldest = backStack.indexOfFirst { it.retained != null }; backStack[oldest] = backStack[oldest].copy(retained = null)
         }
-        pendingFocus = null; current = screen; screen()
+        pendingFocus = null; current = screen; onLinksPage = false; updateCastButton(); screen()
     }
 
     private fun Int?.orZero() = this ?: 0
@@ -3333,7 +3378,10 @@ class MainActivity : Activity() {
         split.addView(listScroll, margin(SEARCH_LIST_DP, -1, right = 16))
         // TvScrollView scrolls until the whole focused card, its focus growth and a small gap are on screen: a plain
         // ScrollView stopped with the last row touching the edge, so its outline was cut off.
-        val gridScroll = TvScrollView(this) { true }.apply { isVerticalScrollBarEnabled = false; isFocusable = false; setPadding(dp(10), dp(10), dp(10), dp(40)); clipToPadding = false }
+        val gridScroll = TvScrollView(this) { true }.apply { isVerticalScrollBarEnabled = false; isFocusable = false; setPadding(dp(10), dp(10), dp(10), dp(40)); clipToPadding = false
+            // The focused card grows into the padding: clipping its children cut the first column's and first row's card
+            // (and outline) at the grid's own edge. The split still clips the whole column under the top bar.
+            clipChildren = false }
         val grid = column().apply { clipChildren = false }
         gridScroll.addView(grid)
         split.addView(gridScroll, LinearLayout.LayoutParams(0, -1, 1f))
@@ -5014,6 +5062,7 @@ class MainActivity : Activity() {
      */
     private fun showSources(identity: PlaybackIdentity, manual: Boolean = false, autoplayNext: Boolean = false) {
         current = { showSources(identity, manual) }
+        onLinksPage = true; updateCastButton()
         val suffix = if (identity.type == "series") "  ·  S${identity.season} E${identity.episode}" else ""
         val connected = DebridServices.connected(store)
         val order = connected.joinToString(" → ") { DebridServices.name(it) }
@@ -5033,7 +5082,10 @@ class MainActivity : Activity() {
             countdownSeconds = if (autoplayNext) 0 else SourceSearchPreferences.COUNTDOWN_SECONDS
         }
         activeSearch = search
+        // The season pack already being watched is on the list at once; the search fills in the rest below it.
+        search.pinned = SeasonPackMemory(this).forEpisode(identity)
         val status = text(getString(R.string.t_searching_for_links), 13, muted); body.addView(status, margin(-1, -2, top = 12, bottom = 12))
+        if (search.pinned != null) { search.items = search.withPinned(emptyList()); scheduleRender(search) }
         if (search.autoplay == SourceSearchPreferences.WAIT) countdownHandler.postDelayed({
             search.waitOver = true; if (search.rendered && generation == search.generation && !isDestroyed) renderSearch(search)
         }, preferences.waitSeconds * 1000L)
@@ -5056,7 +5108,7 @@ class MainActivity : Activity() {
                 runCatching { TorBoxUsenetPlayback.checkKnown(result.items.map { it.directUrl }, torbox, cacheDir) }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
-                    search.items = result.items; search.unavailable = result.unavailableProviders; search.late = result.lateProviders
+                    search.items = search.withPinned(result.items); search.unavailable = result.unavailableProviders; search.late = result.lateProviders
                     search.stoppedEarly = result.stoppedEarly
                     search.waiting = emptyList(); search.finished = true
                     if (generation == search.generation) { if (resumed) renderSearch(search) else search.needsRender = true }
@@ -5092,8 +5144,14 @@ class MainActivity : Activity() {
         /** Real-Debrid-style candidates when nothing is known to be cached. */
         var tryOnPlay: List<SourceItem> = emptyList()
         var banner: TextView? = null
+        /** The remembered season pack for this episode ([SeasonPackMemory]), kept first in [items]. */
+        var pinned: SourceItem? = null
+        fun withPinned(found: List<SourceItem>): List<SourceItem> = pinned?.let { pack ->
+            val key = dev.pov.tv.data.UsenetLinks.nzbKey(pack.directUrl)
+            listOf(pack) + found.filterNot { dev.pov.tv.data.UsenetLinks.isNzb(it.directUrl) && dev.pov.tv.data.UsenetLinks.nzbKey(it.directUrl) == key }
+        } ?: found
         fun take(step: SourceResolver.SearchProgress) {
-            items = step.items; unavailable = step.unavailable; answered = step.answered; total = step.total; waiting = step.waiting
+            items = withPinned(step.items); unavailable = step.unavailable; answered = step.answered; total = step.total; waiting = step.waiting
         }
     }
     private var activeSearch: LinkSearch? = null
@@ -5701,6 +5759,7 @@ class MainActivity : Activity() {
             .let { all -> overAutoplayLimit(identity ?: return@let all)?.let { over -> all.filterNot(over) + all.filter(over) } ?: all }
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
             .let { all -> SourceSortPreferences.bestPerQuality(all, sorting.bestPerQuality) }
+            .let { all -> playable.filter { it.continuePack }.take(1).let { pack -> pack + all.filterNot { it.continuePack } } }
     }
 
     /**
@@ -5896,6 +5955,8 @@ class MainActivity : Activity() {
         cancelAutoplayCountdown()
         // A show's next episode auto-plays from the same release group when it can, so quality stays the same.
         if (identity.type == "series") LinkRules.releaseGroup(source.title)?.let { getSharedPreferences("pov_last_group", 0).edit().putString(identity.imdbId, it).apply() }
+        // A Usenet season pack: offered first on this season's other episodes (and taken by auto-next).
+        if (source.seasonPack) SeasonPackMemory(this).remember(identity, source)
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
         val request = generation; resolvingGeneration = request
         val progress = text(getString(R.string.t_preparing_your_video), 14, accent); body.addView(progress, margin(-1, -2, top = 14))
@@ -6588,6 +6649,23 @@ class MainActivity : Activity() {
         // Start over: this playback begins at 0:00 (the saved position is replaced as soon as it plays).
         val fromStart = identity != null && startOverFor == identityKey(identity) && switchResumeMs == null
         val resumeAt = if (fromStart) 0L else switchResumeMs ?: history.resume(key)
+        // Cast: while a TV is connected (the phone's Cast button), the video plays there instead.
+        if (Casting.connected()) {
+            externalCancelled = false
+            val overlay = ExternalOpeningOverlay(this, accent, title, Casting.deviceName() ?: getString(R.string.t_cast_button), identity?.imdbId.orEmpty())
+            val poster = identity?.let { cachedDetails(MediaItemData(it.imdbId, it.type, it.title))?.poster }.orEmpty()
+            if (Casting.play(this, CastRequest(url, headers, title, playingMedia?.first.orEmpty(), resumeAt, debridService, playingOrigin, key, identity, poster, playingSubtitles),
+                status = { line, percent -> if (line.isEmpty()) { overlay.dismiss(); toast(getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty())) } else overlay.show(line, percent) },
+                cancelled = { externalCancelled || request != generation },
+                failed = { error -> overlay.dismiss(); if (request == generation) showError(error) })) {
+                playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
+                if (fromStart) startOverFor = null
+                BuiltInSeekPreviews.clear()
+                externalOverlay = overlay
+                return
+            }
+            overlay.dismiss()
+        }
         if (ExternalPlayer.enabled(this)) {
             externalCancelled = false
             val overlay = ExternalOpeningOverlay(this, accent, title, ExternalPlayer.label(this), identity?.imdbId.orEmpty())
@@ -8066,7 +8144,7 @@ class MainActivity : Activity() {
             settingsRow(tracking, getString(R.string.t_service), if (trackerShowsName(trackerChoice)) wetrakr.name else "", getString(R.string.t_wetrakr_trakt_or_simkl),
                 valueLogo = trackerLogo(trackerChoice)) { chooseTracker() }
             settingsRow(tracking, getString(R.string.t_account), if (wetrakr.signedIn()) getString(R.string.t_connected) else getString(R.string.t_not_connected),
-                if (wetrakr.signedIn()) getString(R.string.t_select_to_sign_in_again) else getString(R.string.t_sign_in_with_a_code_to), status = wetrakr.signedIn()) { startWeTrakr() }
+                if (wetrakr.signedIn()) getString(R.string.t_select_to_sign_in_again) else wetrakr.relinkMessage() ?: getString(R.string.t_sign_in_with_a_code_to), status = wetrakr.signedIn()) { startWeTrakr() }
             if (wetrakr.signedIn()) settingsToggle(tracking, getString(R.string.t_use_x, wetrakr.name), getString(R.string.t_off_keeps_you_signed_in_but),
                 wetrakr.enabled(), contentLabel = getString(R.string.t_use_x, wetrakr.name)) { on ->
                 wetrakr.setEnabled(on); wetrakrOutbox.clearPending(); remoteProgress.clear(); retainedHome = null; refreshWatched(force = on)
@@ -8081,7 +8159,7 @@ class MainActivity : Activity() {
             // The other services: sign in to keep their watch history too (and show their liked lists on Home).
             Trackers.ALL.filter { it != trackerChoice }.forEach { id ->
                 val other = trackerApi(id)
-                if (!other.signedIn()) settingsRow(tracking, getString(R.string.t_connect_x, other.name), "", getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name)) {
+                if (!other.signedIn()) settingsRow(tracking, getString(R.string.t_connect_x, other.name), "", other.relinkMessage() ?: getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name)) {
                     authorize(other.name, { other.startDeviceAuth() }, { other.pollDeviceAuth(it) }, cancel = { other.cancelDeviceAuth(it) })
                 } else {
                     settingsToggle(tracking, getString(R.string.t_send_watch_history_to_x, other.name), getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name),
@@ -9629,6 +9707,231 @@ class MainActivity : Activity() {
         }, onCancel = cancel, configure = configure).also { it.show() }
     }
 
+    private fun castBar(): LinearLayout {
+        fun button(icon: Int, label: Int, mirrored: Boolean = false, action: () -> Unit) = ImageView(this).apply {
+            setImageResource(icon); setPadding(dp(10), dp(10), dp(10), dp(10)); if (mirrored) scaleX = -1f
+            contentDescription = getString(label); isClickable = true; setOnClickListener { action() }
+            background = android.util.TypedValue().let { value ->
+                this@MainActivity.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, value, true); getDrawable(value.resourceId)
+            }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; elevation = dp(12).toFloat()
+            background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(0xF2161616.toInt()); setStroke(dp(1), 0x1FFFFFFF) }
+            visibility = View.GONE; isClickable = true; setOnClickListener { castDialog() }
+        }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(6), dp(6), dp(6)) }
+        val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        castBarTitle = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 14f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        castBarDevice = TextView(this).apply { setTextColor(0xFF9AA3AF.toInt()); textSize = 12f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        words.addView(castBarTitle); words.addView(castBarDevice)
+        row.addView(ImageView(this).apply { setImageResource(R.drawable.pov_ic_cast_connected) }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(12) })
+        row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button(R.drawable.pov_ic_cast_replay, R.string.t_cast_back_10) { Casting.seekBy(-10_000) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        castBarPlay = button(R.drawable.pov_ic_cast_pause, R.string.t_cast_pause) { Casting.togglePause() }
+        row.addView(castBarPlay, LinearLayout.LayoutParams(dp(48), dp(48)))
+        row.addView(button(R.drawable.pov_ic_cast_replay, R.string.t_cast_forward_30, mirrored = true) { Casting.seekBy(30_000) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        row.addView(button(R.drawable.pov_ic_stop, R.string.t_cast_stop_video) { Casting.stopVideo() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        card.addView(row)
+        val track = FrameLayout(this).apply { setBackgroundColor(0x33FFFFFF) }
+        castBarProgress = View(this).apply { setBackgroundColor(accent) }
+        track.addView(castBarProgress, FrameLayout.LayoutParams(0, -1))
+        card.addView(track, LinearLayout.LayoutParams(-1, dp(3)).apply { leftMargin = dp(14); rightMargin = dp(14); bottomMargin = dp(8) })
+        return card
+    }
+
+    private fun updateCastBar() {
+        val bar = castBar ?: return
+        val title = if (Casting.connected()) Casting.nowPlaying() else null
+        bar.visibility = if (title == null) View.GONE else View.VISIBLE
+        if (title == null) return
+        castBarTitle?.text = title
+        castBarDevice?.text = getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty())
+        val paused = Casting.paused()
+        castBarPlay?.setImageResource(if (paused) R.drawable.pov_ic_cast_play else R.drawable.pov_ic_cast_pause)
+        castBarPlay?.contentDescription = getString(if (paused) R.string.t_cast_resume else R.string.t_cast_pause)
+        val duration = Casting.durationMs()
+        val position = Casting.positionMs()
+        castBarProgress?.let { line ->
+            val width = (line.parent as? View)?.width ?: 0
+            val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+            line.layoutParams = line.layoutParams.apply { this.width = (width * fraction).toInt() }
+        }
+    }
+
+    /** The Cast button: pick a TV on the Wi-Fi, or control the one connected (play/pause, stop the video, stop casting). */
+    private fun castDialog() {
+        if (Casting.connected()) {
+            val playing = Casting.nowPlaying()
+            if (playing == null) {
+                AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty()))
+                    .setMessage(getString(R.string.t_cast_pick_something))
+                    .setNegativeButton(getString(R.string.t_cast_stop_casting)) { _, _ -> Casting.disconnect() }
+                    .setPositiveButton(android.R.string.ok, null).show()
+                return
+            }
+            castRemote()
+            return
+        }
+        val devices = mutableListOf<Pair<String, String>>()
+        val adapter = android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, mutableListOf())
+        val hint = TextView(this).apply { text = getString(R.string.t_cast_looking); textSize = 14f; setPadding(dp(24), dp(8), dp(24), dp(8)) }
+        val list = android.widget.ListView(this).apply { this.adapter = adapter }
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(hint); addView(list) }
+        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_to_a_tv)).setView(content)
+            .setNegativeButton(getString(R.string.t_cancel), null).create()
+        list.setOnItemClickListener { _, _, position, _ ->
+            devices.getOrNull(position)?.let { (id, name) -> Casting.connect(this, id); toast(getString(R.string.t_cast_connecting_x, name)); dialog.dismiss() }
+        }
+        val scan = Casting.scan(this) { found ->
+            devices.clear(); devices += found
+            adapter.clear(); adapter.addAll(found.map { it.second })
+            hint.text = getString(if (found.isEmpty()) R.string.t_cast_looking else R.string.t_cast_pick_a_tv)
+        }
+        dialog.setOnDismissListener { scan.close() }
+        dialog.show()
+        hint.postDelayed({ if (devices.isEmpty() && dialog.isShowing) hint.text = getString(R.string.t_cast_none_found) }, 8_000)
+    }
+
+    /**
+     * The phone as a remote for what plays on the Cast device: seek bar, back 10 s / play-pause / forward 30 s,
+     * subtitles, audio, speed and volume, stop the video or stop casting. Refreshes every second while open.
+     */
+    private fun castRemote() {
+        val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        fun label(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+            text = value; textSize = size; setTextColor(color); gravity = Gravity.CENTER; if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        fun round(icon: Int, desc: Int, sizeDp: Int, mirrored: Boolean = false, action: () -> Unit) = ImageView(this).apply {
+            setImageResource(icon); contentDescription = getString(desc); if (mirrored) scaleX = -1f
+            setPadding(dp(sizeDp / 5), dp(sizeDp / 5), dp(sizeDp / 5), dp(sizeDp / 5)); isClickable = true; setOnClickListener { action() }
+            background = android.util.TypedValue().let { value ->
+                this@MainActivity.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, value, true); getDrawable(value.resourceId)
+            }
+        }
+        fun chip(text: String, action: () -> Unit) = TextView(this).apply {
+            this.text = text; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(0xFF1F1F1F.toInt()); setStroke(dp(1), 0x22FFFFFF) }
+            isClickable = true; setOnClickListener { action() }
+        }
+        fun time(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60) }
+
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(28), dp(24), dp(24)); setBackgroundColor(0xFF0B0B0B.toInt()) }
+        val close = round(R.drawable.pov_ic_stop, R.string.t_cancel, 40) { dialog.dismiss() }.apply { setImageResource(android.R.drawable.ic_menu_close_clear_cancel) }
+        column.addView(FrameLayout(this).apply { addView(close, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END)) }, LinearLayout.LayoutParams(-1, -2))
+        column.addView(ImageView(this).apply { setImageResource(R.drawable.pov_ic_cast_connected) }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { topMargin = dp(16) })
+        val title = label("", 22f, Color.WHITE, bold = true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        column.addView(title, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+        val device = label("", 14f, 0xFF9AA3AF.toInt())
+        column.addView(device, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+
+        val seek = android.widget.SeekBar(this).apply { max = 1000 }
+        var dragging = false
+        seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) = Unit
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar) { dragging = true }
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
+                dragging = false
+                val duration = Casting.durationMs(); if (duration > 0) Casting.seekTo(duration * bar.progress / 1000)
+            }
+        })
+        column.addView(seek, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(36) })
+        val times = LinearLayout(this)
+        val elapsed = label("0:00", 12f, 0xFF9AA3AF.toInt()); val total = label("0:00", 12f, 0xFF9AA3AF.toInt())
+        times.addView(elapsed); times.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)); times.addView(total)
+        column.addView(times, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = dp(16); rightMargin = dp(16) })
+
+        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        controls.addView(round(R.drawable.pov_ic_cast_replay, R.string.t_cast_back_10, 56) { Casting.seekBy(-10_000) }, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val playPause = round(R.drawable.pov_ic_cast_pause, R.string.t_cast_pause, 80) { Casting.togglePause() }
+        controls.addView(playPause, LinearLayout.LayoutParams(dp(80), dp(80)).apply { leftMargin = dp(28); rightMargin = dp(28) })
+        controls.addView(round(R.drawable.pov_ic_cast_replay, R.string.t_cast_forward_30, 56, mirrored = true) { Casting.seekBy(30_000) }, LinearLayout.LayoutParams(dp(56), dp(56)))
+        column.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+
+        val volume = android.widget.SeekBar(this).apply { max = 100 }
+        volume.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) { if (fromUser) Casting.setVolume(value / 100.0) }
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar) = Unit
+        })
+        val volumeRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        volumeRow.addView(label(getString(R.string.t_cast_volume), 13f, 0xFF9AA3AF.toInt()))
+        volumeRow.addView(volume, LinearLayout.LayoutParams(0, -2, 1f))
+        column.addView(volumeRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(28) })
+
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val subtitlesChip = chip("") { castTrackPicker("text") }
+        val audioChip = chip("") { if (Casting.tracks("audio").size > 1) castTrackPicker("audio") else toast(getString(R.string.t_cast_audio_file_default)) }
+        val speedChip = chip("") {
+            val speeds = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+            val now = Casting.speed()
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_speed))
+                .setSingleChoiceItems(speeds.map { "${it}×".replace(".0×", "×") }.toTypedArray(), speeds.indexOfFirst { kotlin.math.abs(it - now) < 0.01 }) { picker, which ->
+                    Casting.setSpeed(speeds[which]); picker.dismiss()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        val rowOne = LinearLayout(this); val rowTwo = LinearLayout(this)
+        rowOne.addView(subtitlesChip, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        rowOne.addView(audioChip, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        rowTwo.addView(speedChip, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        rowTwo.addView(chip(getString(R.string.t_cast_stop_video)) { Casting.stopVideo(); dialog.dismiss() }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        chips.addView(rowOne); chips.addView(rowTwo, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        column.addView(chips, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(28) })
+        column.addView(chip(getString(R.string.t_cast_stop_casting)) { Casting.disconnect(); dialog.dismiss() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
+        fun refresh() {
+            val playing = if (Casting.connected()) Casting.nowPlaying() else null
+            if (playing == null) { dialog.dismiss(); return }
+            title.text = playing
+            device.text = getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty())
+            val duration = Casting.durationMs(); val position = Casting.positionMs()
+            if (!dragging && duration > 0) seek.progress = (position * 1000 / duration).toInt()
+            elapsed.text = time(position); total.text = time(duration.coerceAtLeast(0))
+            val paused = Casting.paused()
+            playPause.setImageResource(if (paused) R.drawable.pov_ic_cast_play else R.drawable.pov_ic_cast_pause)
+            playPause.contentDescription = getString(if (paused) R.string.t_cast_resume else R.string.t_cast_pause)
+            val text = Casting.tracks("text"); val audio = Casting.tracks("audio")
+            subtitlesChip.text = getString(R.string.t_cast_subtitles_x, text.firstOrNull { it.active }?.label ?: getString(R.string.t_cast_off))
+            subtitlesChip.alpha = if (text.isEmpty()) 0.5f else 1f
+            audioChip.text = if (audio.size > 1) getString(R.string.t_cast_audio_x, audio.firstOrNull { it.active }?.label ?: "–") else getString(R.string.t_cast_audio_x, getString(R.string.t_cast_file_default))
+            speedChip.text = getString(R.string.t_cast_speed_x, "${Casting.speed()}×".replace(".0×", "×"))
+            // Only what this TV's Cast player takes: speed and volume are ignored by many Google TV devices.
+            speedChip.visibility = if (Casting.supportsSpeed()) View.VISIBLE else View.GONE
+            volumeRow.visibility = if (Casting.supportsVolume()) View.VISIBLE else View.GONE
+            if (!volume.isPressed) volume.progress = (Casting.volume() * 100).toInt()
+        }
+        val ticker = object : Runnable { override fun run() { if (dialog.isShowing) { refresh(); column.postDelayed(this, 1_000) } } }
+        dialog.setContentView(android.widget.ScrollView(this).apply { isFillViewport = true; setBackgroundColor(0xFF0B0B0B.toInt()); addView(column) })
+        dialog.setOnDismissListener { column.removeCallbacks(ticker) }
+        dialog.show(); refresh(); column.postDelayed(ticker, 1_000)
+    }
+
+    /** Audio or subtitle tracks of what plays on the Cast device; subtitles also offer Off. */
+    private fun castTrackPicker(kind: String) {
+        val tracks = Casting.tracks(kind)
+        val labels = (if (kind == "text") listOf(getString(R.string.t_cast_off)) else emptyList()) + tracks.map { it.label }
+        val checked = if (kind == "text") tracks.indexOfFirst { it.active }.let { if (it < 0) 0 else it + 1 } else tracks.indexOfFirst { it.active }
+        AlertDialog.Builder(this).setTitle(getString(if (kind == "audio") R.string.t_cast_audio else R.string.t_cast_subtitles))
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                if (kind == "text" && which == 0) Casting.selectTrack(kind, null) else Casting.selectTrack(kind, tracks[if (kind == "text") which - 1 else which].id)
+                dialog.dismiss()
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** A tracker whose saved sign-in stopped working sends nothing until it is linked again: say so at launch, not only in Settings. */
+    private fun remindRelink() {
+        worker.execute {
+            val notes = try {
+                Trackers.historyTargets(store).mapNotNull { id -> runCatching { trackerApi(id).relinkMessage() }.getOrNull() }
+            } catch (_: Exception) { emptyList() }
+            if (notes.isNotEmpty()) body.postDelayed({ if (!isDestroyed) toast(notes.joinToString(" ")) }, 2_500)
+        }
+    }
+
     private fun retrySync() {
         worker.execute {
             try {
@@ -9636,12 +9939,24 @@ class MainActivity : Activity() {
                     val tracker = trackerApi(id); val outbox = trackerOutbox(id)
                     val revision = tracker.accountRevision()
                     val scrobbleRevision = tracker.scrobbleRevision()
-                    if (tracker.connected() && tracker.scrobblingEnabled()) outbox.pending().take(10).forEach { event ->
-                        if (event.accountRevision != revision || event.timestamp.isBlank() || event.scrobbleRevision != scrobbleRevision || history.isHidden(identity = event.identity)) outbox.acknowledge(event.identity, event.revision)
-                        else try {
-                            if (tracker.restoreProgress(event.identity, event.percent, event.action, event.timestamp, revision, scrobbleRevision))
-                                outbox.acknowledge(event.identity, event.revision)
-                        } catch (_: Exception) { /* Retain this account's final state for a future launch. */ }
+                    if (!tracker.connected() || !tracker.scrobblingEnabled()) continue
+                    var sent = 0
+                    for (event in outbox.pending()) {
+                        if (event.accountRevision != revision || event.timestamp.isBlank() || event.scrobbleRevision != scrobbleRevision || history.isHidden(identity = event.identity)) {
+                            outbox.acknowledge(event.identity, event.revision); continue
+                        }
+                        // Up to 10 network sends per launch; dropped entries don't count, so they can't block newer ones.
+                        if (sent++ >= 10) break
+                        try {
+                            // false: this update no longer applies (removed from Continue Watching, scrobbling switched off).
+                            tracker.restoreProgress(event.identity, event.percent, event.action, event.timestamp, revision, scrobbleRevision)
+                            outbox.acknowledge(event.identity, event.revision)
+                        } catch (error: Exception) {
+                            Trackers.logFailure("${tracker.name} queued ${event.action}", error)
+                            if (Trackers.permanentFailure(error)) outbox.acknowledge(event.identity, event.revision)
+                            // Offline, signed out, rate-limited or not permitted: the rest would fail the same way.
+                            else break
+                        }
                     }
                 }
             } catch (_: Exception) { /* Keep playback usable when tracking is unavailable. */ }

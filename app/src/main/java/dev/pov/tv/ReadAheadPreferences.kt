@@ -50,8 +50,13 @@ internal class ReadAheadPreferences(context: Context) {
         const val BACK_BUFFER_MS = 10_000
         /** Buffered before a Usenet video carries on after a stall. */
         const val USENET_START_MS = 5_500
-        /** Buffered before a Usenet video first starts (was [USENET_START_MS] up to 0.4.20). */
-        const val USENET_FIRST_START_MS = 3_000
+        /**
+         * Buffered before a Usenet video first starts: 2.5 s (5.5 s in 0.4.18–0.4.20, 3 s in 0.4.21; 1.5 s stalled 4K
+         * a second in, 2026-11-29). 0.4.17 used the
+         * player's ~1 s and started 9.5 s sooner on the same link (2026-11-29); the opening is now fetched ahead, which
+         * the 0:02 freezes of those days lacked.
+         */
+        const val USENET_FIRST_START_MS = 2_500
         /**
          * Up to half the heap: about 190 MB on the onn 4K's 384 MB, enough for over a minute of a typical 1080p file.
          * A third ([share] 3) while Usenet streams in the app: its read-ahead, the next volume and the NZB need room too.

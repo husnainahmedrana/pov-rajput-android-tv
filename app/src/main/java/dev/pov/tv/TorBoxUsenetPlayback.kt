@@ -45,7 +45,7 @@ internal object TorBoxUsenetPlayback {
         progress(L10n.tr(R.string.t_sending_it_to_deepbrid, "Sending it to Deepbrid…"))
         val links = dev.pov.tv.data.LinkDebrids(store)
         val files = links.deepbridNzb(nzb.toByteArray(Charsets.UTF_8), name)
-        val file = TorBoxUsenet.pickFile(files.map { dev.pov.tv.data.CloudFile(it.id, it.name, it.size) })
+        val file = TorBoxUsenet.pickFile(files.map { dev.pov.tv.data.CloudFile(it.id, it.name, it.size) }, UsenetLinks.episode(address))
             ?: throw ApiException(0, L10n.tr(R.string.t_deepbrid_found_no_playable_video, "Deepbrid found no playable video in this release (it may be compressed or incomplete). Choose another link."))
         return links.deepbridFileUrl(files.first { it.id == file.id }.link)
     }
@@ -100,7 +100,7 @@ internal object TorBoxUsenetPlayback {
             if (ready) {
                 cached += address
                 val folder = torbox.parseFolder(job, "usenet")
-                val file = TorBoxUsenet.pickFile(folder.files)
+                val file = TorBoxUsenet.pickFile(folder.files, UsenetLinks.episode(address))
                     ?: throw ApiException(0, L10n.tr(R.string.t_torbox_found_no_video_in_this_release, "TorBox found no video in this release."))
                 return torbox.streamUrl("usenet", id, file.id)
             }

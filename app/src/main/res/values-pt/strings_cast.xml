@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_cast_button">Transmitir</string>
+    <string name="t_cast_to_a_tv">Transmitir para uma TV</string>
+    <string name="t_cast_looking">Procurando TVs no seu Wi-Fi…</string>
+    <string name="t_cast_pick_a_tv">Escolha uma TV. Tudo o que você reproduzir passa nela.</string>
+    <string name="t_cast_none_found">Nenhuma TV encontrada. Verifique se este telefone e a TV (Chromecast ou Google TV) estão no mesmo Wi-Fi.</string>
+    <string name="t_cast_connecting_x">Conectando a %1$s…</string>
+    <string name="t_cast_casting_to_x">Transmitindo para %1$s</string>
+    <string name="t_cast_now_playing_x">Reproduzindo: %1$s</string>
+    <string name="t_cast_pick_something">Escolha algo para assistir e ele passa na TV.</string>
+    <string name="t_cast_pause">Pausar</string>
+    <string name="t_cast_resume">Retomar</string>
+    <string name="t_cast_stop_video">Parar vídeo</string>
+    <string name="t_cast_stop_casting">Parar transmissão</string>
+    <string name="t_cast_needs_wifi">Conecte este telefone ao mesmo Wi-Fi da TV para transmitir este vídeo.</string>
+    <string name="t_cast_tv_could_not_play">A TV não conseguiu reproduzir este vídeo. Tente outro link.</string>
+    <string name="t_cast_back_10">Voltar 10 segundos</string>
+    <string name="t_cast_forward_30">Avançar 30 segundos</string>
+    <string name="t_cast_audio">Áudio</string>
+    <string name="t_cast_subtitles">Legendas</string>
+    <string name="t_cast_audio_x">Áudio: %1$s</string>
+    <string name="t_cast_subtitles_x">Legendas: %1$s</string>
+    <string name="t_cast_off">Desativadas</string>
+    <string name="t_cast_volume">Volume</string>
+    <string name="t_cast_speed">Velocidade</string>
+    <string name="t_cast_speed_x">Velocidade: %1$s</string>
+    <string name="t_cast_file_default">padrão do arquivo</string>
+    <string name="t_cast_audio_file_default">Ao transmitir, toca o áudio padrão do arquivo. O player Cast do Google não consegue trocar as faixas de áudio deste arquivo.</string>
+</resources>

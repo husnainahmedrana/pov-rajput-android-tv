@@ -61,9 +61,6 @@ object InAppPlaybackSession {
     private lateinit var secureStore: SecureStore
     private val trackerApis = java.util.concurrent.ConcurrentHashMap<String, dev.pov.tv.data.Tracker>()
     private val trackerOutboxes = java.util.concurrent.ConcurrentHashMap<String, PlaybackStore>()
-    /** Scrobbles go to the tracker chosen in Settings, each with its own offline queue. */
-    private val selectedTracker get() = dev.pov.tv.data.Trackers.selected(secureStore)
-    private val wetrakr: dev.pov.tv.data.Tracker get() = trackerApi(selectedTracker)
     private fun trackerApi(id: String) = trackerApis.computeIfAbsent(id) { dev.pov.tv.data.Trackers.create(secureStore, id) }
     private fun trackerOutbox(id: String) = trackerOutboxes.computeIfAbsent(id) { PlaybackStore(application!!, dev.pov.tv.data.Trackers.outboxKey(id)) }
     var sourceUrl = ""
@@ -285,7 +282,10 @@ object InAppPlaybackSession {
         mediaSize = intent.getLongExtra("media_size", 0L).takeIf { it > 0 }
         identity = try { intent.getStringExtra("identity")?.let { PlaybackIdentity.fromJson(JSONObject(it)) } } catch (_: Exception) { null }
         // A Usenet name-search link has no catalog title: no history, Continue Watching or trackers.
-        if (saved == null && !dev.pov.tv.data.UsenetSearch.isNameSearch(identity)) { history.show(sourceKey, identity); identity?.let(wetrakr::allowPlayback) }
+        if (saved == null && !dev.pov.tv.data.UsenetSearch.isNameSearch(identity)) { history.show(sourceKey, identity)
+            // A deliberate new play lifts a Continue Watching removal on every tracker that gets this play, not only the main one.
+            identity?.let { media -> dev.pov.tv.data.Trackers.historyTargets(secureStore).forEach { id -> runCatching { trackerApi(id).allowPlayback(media) } } }
+        }
         val position = (saved?.getLong("position") ?: intent.getLongExtra("resume", 0L)).coerceAtLeast(0)
         remotePercent = saved?.getDouble("remotePercent") ?: if (position == 0L) intent.getDoubleExtra("resume_percent", 0.0) else 0.0
         if (!remotePercent.isFinite() || remotePercent !in 0.0..100.0) remotePercent = 0.0
@@ -465,12 +465,12 @@ object InAppPlaybackSession {
                 if (!isCurrent(exo) || reason != Player.DISCONTINUITY_REASON_SEEK) return
                 seekStartedAt = android.os.SystemClock.elapsedRealtime(); seekTargetMs = newPosition.positionMs
                 // Only a seek once the video has played: the jump to the resume point at a start keeps the start's buffer.
-                if (lastLinkSaved) loadGuard?.seeked()
+                if (lastLinkSaved) { loadGuard?.seeked(); dev.pov.tv.usenet.UsenetStream.seekPending = true }
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
-                if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; lookUpSkips(exo) }
+                if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
                 // seeks between builds and apps. A seek inside what is already buffered never leaves READY: not logged.
                 if (state == Player.STATE_READY && seekStartedAt > 0) {
@@ -578,6 +578,7 @@ object InAppPlaybackSession {
         })
         // A resume (Continue watching, a link switched mid-film) doesn't want the Usenet video's opening fetched early.
         dev.pov.tv.usenet.UsenetMedia.fetchOpening = position <= 0L && remotePercent <= 0.0
+        dev.pov.tv.usenet.UsenetStream.seekPending = false
         exo.setMediaItem(MediaItem.Builder().setUri(mpvServer?.address ?: routed.url)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build())
         exo.seekTo(position)
@@ -1084,7 +1085,10 @@ object InAppPlaybackSession {
                 val outbox = update[2] as PlaybackStore; val revision = update[3] as String?; val scrobbleRevision = update[4] as String
                 try {
                     if (!history.isHidden(identity = media) && client.progressForAccount(media, percent, action, account, scrobbleRevision) && revision != null) outbox.acknowledge(media, revision)
-                } catch (_: Exception) { /* Each provider keeps its own final-state retry. */ }
+                } catch (error: Exception) {
+                    // Each provider keeps its own final-state retry; preview builds log why a scrobble didn't go through.
+                    dev.pov.tv.data.Trackers.logFailure("${client.name} $action at ${"%.1f".format(java.util.Locale.ROOT, percent)}%", error)
+                }
             }
         }
     }

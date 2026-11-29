@@ -18,7 +18,9 @@ import java.util.concurrent.ConcurrentHashMap
 class Newznab(
     /** One GET: address and User-Agent in, the body out. Injected so tests need no network. */
     private val get: (String, String) -> String = { address, agent -> fetch(address, agent, 4 * 1024 * 1024) },
-    private val now: () -> Long = System::currentTimeMillis
+    /** Episodes in a show's season (for a pack's share per episode); injected so tests need no network. */
+    private val episodesIn: (String, Int) -> Int? = SeasonPacks::episodeCount,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     class Release(val title: String, val link: String, val size: Long?, val postedAt: Long?, val grabs: Int?)
     class Answer(val releases: List<Release>, /** "API 12/100 · grabs 1/50", when the indexer says. */ val usage: String)
@@ -42,9 +44,63 @@ class Newznab(
             if (releases.isEmpty() && identity.title.isNotBlank())
                 releases = ask("t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000").filter { named(it.title, identity, year) }
         }
+        if (!series) return links(indexer, releases, newsProvider)
+        // Whole-season packs: those this answer already has, and one season search per indexer (kept 2 hours, so the
+        // season's other episodes cost no more searches). An indexer that refuses a season-only search just gives none.
+        val packs = (releases + seasonSearch(indexer, identity, caps, agent, noteUsage)).filter { SeasonPacks.isPackFor(it.title, identity.season) }
+            .distinctBy { it.link }
         // An id search can still return a whole season: keep only this episode.
-        if (series) releases = releases.filter { episodeOf(it.title)?.let { (season, episode) -> season == identity.season && episode == identity.episode } == true }
-        return links(indexer, releases, newsProvider)
+        releases = releases.filter { episodeOf(it.title)?.let { (season, episode) -> season == identity.season && episode == identity.episode } == true }
+        val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season)
+        return links(indexer, releases, newsProvider) + links(indexer, packs, newsProvider, identity.season to identity.episode, episodes)
+    }
+
+    private fun seasonSearch(indexer: NewznabIndexer, identity: PlaybackIdentity, caps: Caps, agent: String, noteUsage: (String) -> Unit): List<Release> {
+        val imdb = identity.imdbId.removePrefix("tt")
+        val key = "${indexer.id}|${identity.imdbId}|${identity.title.lowercase(Locale.ROOT)}|${identity.season}"
+        seasonCache[key]?.takeIf { now() - it.first < SEASON_CACHE_MS }?.let { return it.second }
+        readSeason(key)?.let { (at, releases) -> seasonCache[key] = at to releases; return releases }
+        val found = try {
+            if ("imdbid" in caps.tv) parse(get(address(indexer, "t=tvsearch&imdbid=$imdb&season=${identity.season}&cat=5000"), agent)).also { noteUsage(it.usage) }.releases
+            else if (identity.title.isNotBlank()) parse(get(address(indexer, "t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}&cat=5000"), agent))
+                .also { noteUsage(it.usage) }.releases.filter { packNamed(it.title, identity) }
+            else emptyList()
+        } catch (_: Exception) { emptyList() }
+        if (seasonCache.size > 50) seasonCache.clear()
+        seasonCache[key] = now() to found
+        writeSeason(key, found)
+        return found
+    }
+
+    private fun seasonFile(key: String): java.io.File? = diskDir?.let { dir ->
+        val name = java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+        java.io.File(dir, "$name.json")
+    }
+
+    /** A season search kept on disk within [SEASON_CACHE_MS]: (when, releases). */
+    private fun readSeason(key: String): Pair<Long, List<Release>>? = runCatching {
+        val file = seasonFile(key)?.takeIf { it.isFile } ?: return null
+        val json = org.json.JSONObject(file.readText())
+        val at = json.getLong("at")
+        if (now() - at >= SEASON_CACHE_MS) { file.delete(); return null }
+        val array = json.getJSONArray("releases")
+        at to (0 until array.length()).map { index -> array.getJSONObject(index).let { item ->
+            Release(item.getString("title"), item.getString("link"), item.optLong("size", -1L).takeIf { it > 0 },
+                item.optLong("posted", -1L).takeIf { it > 0 }, item.optInt("grabs", -1).takeIf { it >= 0 })
+        } }
+    }.getOrNull()
+
+    private fun writeSeason(key: String, releases: List<Release>) {
+        val file = seasonFile(key) ?: return
+        runCatching {
+            file.parentFile?.mkdirs()
+            val array = org.json.JSONArray()
+            releases.take(100).forEach { array.put(org.json.JSONObject().put("title", it.title).put("link", it.link).put("size", it.size ?: -1L)
+                .put("posted", it.postedAt ?: -1L).put("grabs", it.grabs ?: -1)) }
+            file.writeText(org.json.JSONObject().put("at", now()).put("releases", array).toString())
+            // Old seasons go; the folder never holds more than the last 200.
+            file.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(200)?.forEach { it.delete() }
+        }
     }
 
     /**
@@ -66,11 +122,18 @@ class Newznab(
         return links(indexer, answer.releases, newsProvider) to (answer.releases.size >= PAGE)
     }
 
-    private fun links(indexer: NewznabIndexer, releases: List<Release>, newsProvider: String): List<SourceItem> {
+    /**
+     * [pack]: these are season packs, played at that episode; their size badge shows the pack and its share per episode
+     * ([episodes] in the season, when known), and sorting and the autoplay size limit use that share.
+     */
+    private fun links(indexer: NewznabIndexer, releases: List<Release>, newsProvider: String, pack: Pair<Int, Int>? = null,
+                      episodes: Int? = null): List<SourceItem> {
         return releases.take(150).map { release ->
             val age = release.postedAt?.let { ((now() - it) / 86_400_000L).coerceAtLeast(0) }
-            SourceItem(title = release.title.take(500), provider = indexer.name, directUrl = UsenetLinks.mark(release.link),
-                sizeBytes = release.size, qualityHeight = SourceMetadata.qualityHeight(release.title), grabs = release.grabs?.takeIf { it > 0 }, usenet = true, indexer = indexer.name, newsProvider = newsProvider, ageDays = age,
+            val share = if (pack != null && episodes != null && release.size != null) release.size / episodes else release.size
+            SourceItem(title = release.title.take(500), provider = indexer.name, directUrl = UsenetLinks.mark(release.link, pack),
+                sizeBytes = share, qualityHeight = SourceMetadata.qualityHeight(release.title), grabs = release.grabs?.takeIf { it > 0 }, usenet = true, indexer = indexer.name, newsProvider = newsProvider, ageDays = age,
+                seasonPack = pack != null, packBytes = release.size.takeIf { pack != null },
                 detail = listOfNotNull("Usenet", indexer.name, age?.let { if (it == 0L) L10n.tr(R.string.t_today_lower, "today") else if (it == 1L) L10n.tr(R.string.t_1_day_old, "1 day old") else L10n.tr(R.string.t_x_days_old, "%1\$s days old", it) },
                     release.grabs?.takeIf { it > 0 }?.let { "$it grabs" }).joinToString(" · "))
         }
@@ -154,6 +217,12 @@ class Newznab(
 
     companion object {
         private val capsCache = ConcurrentHashMap<String, Caps>()
+        /** Season searches per indexer, show and season: (when, releases). */
+        private val seasonCache = ConcurrentHashMap<String, Pair<Long, List<Release>>>()
+        /** Kept 3 days: a season's packs change little, but an airing season gets new ones when it ends. */
+        private const val SEASON_CACHE_MS = 3 * 24 * 60 * 60 * 1000L
+        /** Where season searches are kept between app runs (set by the app; null keeps them in memory only, as in tests). */
+        @Volatile var diskDir: java.io.File? = null
         private val EPISODE = Regex("(?i)(?<![a-z0-9])s(\\d{1,2})[ ._-]?e(\\d{1,3})(?!\\d)")
 
         /** Results asked for per request (the most most indexers give). */
@@ -179,6 +248,15 @@ class Newznab(
             if (identity.type == "series") return Regex("^(?:(?:19|20)\\d\\d )?s\\d{1,2} ?e\\d{1,3}").containsMatchIn(rest)
             val stated = Regex("^((?:19|20)\\d\\d)(?!\\d)").find(rest)?.groupValues?.get(1)?.toInt()
             return if (stated != null) year == null || kotlin.math.abs(stated - year) <= 1 else year == null
+        }
+
+        /** A name-searched season pack: the release starts with the title, then (maybe a year and) the season. */
+        internal fun packNamed(release: String, identity: PlaybackIdentity): Boolean {
+            val name = normalize(release); val title = normalize(identity.title).removePrefix("the ")
+            if (title.isBlank()) return false
+            val candidates = if (normalize(identity.title).startsWith("the ")) listOf(name, name.removePrefix("the ")) else listOf(name)
+            val rest = candidates.firstNotNullOfOrNull { candidate -> if (candidate.startsWith("$title ")) candidate.substring(title.length + 1) else null } ?: return false
+            return Regex("^(?:(?:19|20)\\d\\d )?(?:s\\d{1,2}|seasons? ?\\d{1,2}|complete)").containsMatchIn(rest)
         }
 
         /** A plain GET over HTTP or HTTPS (a home NZBHydra2 is usually plain HTTP), capped at [limit] bytes. */
@@ -217,7 +295,19 @@ class Newznab(
 /** Marks a link as an NZB to stream from the viewer's news providers, so the player doesn't open it as a video file. */
 object UsenetLinks {
     private const val MARK = "#pov-nzb"
-    fun mark(link: String) = link.substringBefore('#') + MARK
-    fun isNzb(address: String) = address.endsWith(MARK)
-    fun nzbAddress(address: String) = address.removeSuffix(MARK)
+    /** [episode]: a season pack's link says which episode of it to play ("#pov-nzb;s=1;e=5"). */
+    fun mark(link: String, episode: Pair<Int, Int>? = null) =
+        link.substringBefore('#') + MARK + (episode?.let { (season, number) -> ";s=$season;e=$number" } ?: "")
+    fun isNzb(address: String) = address.substringAfterLast('#', "").let { it == MARK.drop(1) || it.startsWith(MARK.drop(1) + ";") }
+    fun nzbAddress(address: String) = address.substringBefore(MARK)
+    /** The NZB itself, the same for every episode of a pack: what its download is cached and counted under. */
+    fun nzbKey(address: String) = nzbAddress(address) + MARK
+    /** The episode a season pack's link plays, or null for an ordinary link. */
+    fun episode(address: String): Pair<Int, Int>? {
+        if (!isNzb(address)) return null
+        val tail = address.substringAfterLast('#')
+        val season = Regex(";s=(\\d{1,3})").find(tail)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val number = Regex(";e=(\\d{1,4})").find(tail)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return season to number
+    }
 }

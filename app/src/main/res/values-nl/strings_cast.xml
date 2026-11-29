@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_cast_button">Casten</string>
+    <string name="t_cast_to_a_tv">Casten naar een tv</string>
+    <string name="t_cast_looking">Zoeken naar tv\'s op je wifi…</string>
+    <string name="t_cast_pick_a_tv">Kies een tv. Alles wat je afspeelt, speelt daar af.</string>
+    <string name="t_cast_none_found">Geen tv\'s gevonden. Zorg dat deze telefoon en je tv (Chromecast of Google TV) op hetzelfde wifi-netwerk zitten.</string>
+    <string name="t_cast_connecting_x">Verbinden met %1$s…</string>
+    <string name="t_cast_casting_to_x">Casten naar %1$s</string>
+    <string name="t_cast_now_playing_x">Speelt nu: %1$s</string>
+    <string name="t_cast_pick_something">Kies iets om te kijken en het speelt af op de tv.</string>
+    <string name="t_cast_pause">Pauzeren</string>
+    <string name="t_cast_resume">Hervatten</string>
+    <string name="t_cast_stop_video">Video stoppen</string>
+    <string name="t_cast_stop_casting">Casten stoppen</string>
+    <string name="t_cast_needs_wifi">Verbind deze telefoon met hetzelfde wifi-netwerk als je tv om deze video te casten.</string>
+    <string name="t_cast_tv_could_not_play">De tv kon deze video niet afspelen. Probeer een andere link.</string>
+    <string name="t_cast_back_10">10 seconden terug</string>
+    <string name="t_cast_forward_30">30 seconden vooruit</string>
+    <string name="t_cast_audio">Audio</string>
+    <string name="t_cast_subtitles">Ondertiteling</string>
+    <string name="t_cast_audio_x">Audio: %1$s</string>
+    <string name="t_cast_subtitles_x">Ondertiteling: %1$s</string>
+    <string name="t_cast_off">Uit</string>
+    <string name="t_cast_volume">Volume</string>
+    <string name="t_cast_speed">Snelheid</string>
+    <string name="t_cast_speed_x">Snelheid: %1$s</string>
+    <string name="t_cast_file_default">standaard van het bestand</string>
+    <string name="t_cast_audio_file_default">Bij casten speelt de standaard audiotrack van het bestand. De Cast-speler van Google kan de audiotracks in dit bestand niet wisselen.</string>
+</resources>

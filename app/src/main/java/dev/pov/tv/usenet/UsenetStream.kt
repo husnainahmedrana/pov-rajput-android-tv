@@ -51,6 +51,21 @@ class UsenetStream(
     private val pinned = LinkedHashSet<Int>()
     private val lock = Any()
     private var scheduled = -1
+    /**
+     * Since the player last jumped here: whether it has really read on (so the whole read-ahead window is wanted), and
+     * how much it has read. A seek makes the player hop 4–5 times (seek index, then nearer and nearer the spot) reading
+     * almost nothing at each; a full window per hop sent ~18 MB nobody read and the final spot's article waited ~10 s
+     * behind them (2026-11-29, Easynews, 7z). So a jump gets a small window, and the full one once reading goes on.
+     */
+    private var widened = false
+    private var readSinceJump = 0L
+    /** After a far jump: the article the player waits on; once it has come, the read-ahead opens ([read]). */
+    private var firstPending = -1
+    /** Second copies of the articles right after the last jump, asked at once ([schedule]); [await] takes them. */
+    private val early = HashMap<Int, Fetch>()
+    /** Diagnostics: the last far jump (article, when), to log how soon the articles after it arrive. */
+    private var jumpIndex = -1
+    private var jumpAt = 0L
     /** The size was taken from a sibling file, not read from this one: every article must agree with it. */
     private var assumed = false
     @Volatile private var closed = false
@@ -64,7 +79,8 @@ class UsenetStream(
         // The first article on two connections at once: whichever arrives first is used. Nothing plays before it,
         // and the connection that takes it is often one signed in ahead of time, whose first answer after sitting
         // idle comes 1.7–2.3 s late (fresh ones answer in 0.2 s); one extra article is cheap next to that.
-        val first = await(0, hedgeMs = 0)
+        // Whole, checksum checked: a provider sending broken articles is found here, before anything plays.
+        val first = await(0, hedgeMs = 0).first
         synchronized(lock) {
             if (prepared) return
             if (first.begin != 0L || first.fileSize <= 0 || first.size <= 0) throw IOException(L10n.tr(R.string.t_the_first_article_doesn_t_describe, "The first article doesn't describe the file."))
@@ -146,7 +162,10 @@ class UsenetStream(
 
     /** Lets go of everything downloaded or queued; the stream can still be read again later. */
     fun release() {
-        synchronized(lock) { slots.values.forEach { it.cancel() }; slots.clear(); pinned.clear(); scheduled = -1 }
+        synchronized(lock) {
+            slots.values.forEach { it.cancel() }; slots.clear(); pinned.clear(); scheduled = -1
+            early.values.forEach { it.cancel() }; early.clear(); firstPending = -1
+        }
     }
 
     override fun read(position: Long, target: ByteArray, offset: Int, length: Int): Int {
@@ -154,12 +173,18 @@ class UsenetStream(
         if (position >= size) return -1
         if (length == 0) return 0
         var index = (position / partSize).toInt().coerceIn(0, last)
+        // A jump: the read-ahead (and the early second copies) go out now, beside the article the player waits on,
+        // not after it arrives. Asked only once it had, a seek waited for the first article and then again for the
+        // next ones (3–5 s + 6–7 s, 2026-11-29); together they cost about one article's time.
+        if (!PeekReads.active && synchronized(lock) { index != scheduled && index != scheduled + 1 }) schedule(index)
         repeat(24) {
             // An article nobody asked for yet (a seek's target) is asked on two connections at once, as the first one
             // is: the player waits on it, and one slow connection made a jump take 4 s (2026-11-28). Read-ahead hits
             // and seek-preview peeks keep the usual delay before a backup copy.
             val cold = !PeekReads.active && synchronized(lock) { slots[index]?.cancelled ?: true }
-            val segment = await(index, hedgeMs = if (cold) 0 else HEDGE_MS)
+            val (segment, ready) = await(index, hedgeMs = if (cold) 0 else HEDGE_MS, position = position, length = length)
+            // The jump's first article is here: now the rest of the read-ahead goes out ([schedule], JUMP_FIRST).
+            if (synchronized(lock) { (firstPending == index).also { if (it) firstPending = -1 } }) schedule(index, force = true)
             if (assumed && segment.fileSize != size) throw IOException(L10n.tr(R.string.t_this_part_of_the_set_is, "This part of the set is not the size the others are."))
             val end = segment.begin + segment.size
             when {
@@ -169,9 +194,17 @@ class UsenetStream(
                     index = (index + maxOf(1L, (position - end) / partSize + 1).toInt()).coerceAtMost(last)
                 }
                 else -> {
+                    // Diagnostics: when the first articles after a jump reached the player.
+                    if (!PeekReads.active && jumpIndex >= 0 && index - jumpIndex in 0..5) {
+                        val since = (System.nanoTime() - jumpAt) / 1_000_000
+                        if (index - jumpIndex == 5) log("  article +5 after the jump read at $since ms · ${pool.stats()}") .also { jumpIndex = -1 }
+                        else if (position == segment.begin) log("  article +${index - jumpIndex} read at $since ms")
+                    }
                     if (PeekReads.active) peekAhead(index) else schedule(index)
                     synchronized(lock) { if (pinned.isNotEmpty()) pinned.remove(index) }
-                    val count = minOf(length.toLong(), end - position).toInt()
+                    // [ready]: what of the article has arrived (all of it once it has come whole, see [await]).
+                    val count = minOf(length.toLong(), segment.begin + ready - position).toInt()
+                    if (!PeekReads.active) readOn(index, count)
                     System.arraycopy(segment.data, (position - segment.begin).toInt(), target, offset, count)
                     return count
                 }
@@ -188,41 +221,102 @@ class UsenetStream(
         }
     }
 
+    /** The player read [count] more bytes at [index]: past [WIDEN_BYTES] since its last jump, the full window opens. */
+    private fun readOn(index: Int, count: Int) {
+        val widen = synchronized(lock) {
+            readSinceJump += count
+            if (!widened && readSinceJump >= WIDEN_BYTES) { widened = true; true } else false
+        }
+        if (widen) schedule(index, force = true)
+    }
+
     /** Keeps the articles after [index] downloading and lets go of those far from it. */
-    private fun schedule(index: Int) {
+    private fun schedule(index: Int, force: Boolean = false) {
         synchronized(lock) {
-            if (index == scheduled || closed) return
-            // The first read of a stream is often only a peek (the player reads a video's first bytes, then jumps to
-            // its seek index): a full window there filled every connection with articles nobody read, and what was
-            // wanted waited behind them, so it starts small. A jump by the player itself (a resume, a seek) is
-            // followed by playback: the whole window at once, as one connection to a far server is slow. Seek-preview
-            // peeks don't come here ([peekAhead]).
-            val ahead = if (scheduled < 0) minOf(window, START_WINDOW) else window
+            if ((index == scheduled && !force) || closed) return
+            // How much to read ahead from here:
+            //  - reading straight on (the next article) is playback: the whole window;
+            //  - a re-open within the read-ahead (a retry a few bytes back after a stall) keeps what it had: dropping to
+            //    2 articles starved a 4K video into stalling again and again (6758, 2026-11-29);
+            //  - a jump far away starts small (JUMP_WINDOW) until the player reads on there (readOn): a seek makes the
+            //    player hop 4–5 times reading almost nothing, and a full window per hop sent ~18 MB nobody read;
+            //  - except where the player said it seeks or resumes (seekPending): the first jump that isn't the
+            //    prefetched seek index or the file's opening peek is where playback goes on, so it gets the whole
+            //    window at once (6 articles filled a 4K buffer at only 1–5 Mbit/s from a far provider);
+            //  - the file's very first read (its header) is only a peek: START_WINDOW.
+            val near = scheduled >= 0 && index >= scheduled - 2 && index <= scheduled + window
+            if (scheduled >= 0 && index == scheduled + 1) widened = true
+            else if (!near) { widened = false; readSinceJump = 0 }
+            // Never on an article at a file's or volume's start (headers the opening reads, the player's first peek).
+            if (!near && seekPending && index !in pinned && index > 1) { seekPending = false; widened = true }
+            //  - and right after a far jump only as many articles as the line can bring in about JUMP_BATCH_MS plus
+            //    the server's round trip ([jumpBatch]), until the one the player waits on has come: the line is shared by everything in flight,
+            //    and with 40 read-ahead articles out on a 30 Mbit/s line the awaited one took 5–9 s; with 3 the next
+            //    ones came too late (6765). A fast line asks the whole window at once. Then the window opens ([read]).
+            val ahead = when {
+                !near && index > 1 && !force -> { firstPending = index; jumpBatch(pool.lineRate(), pool.pingMs(), partSize, window) }
+                widened -> window
+                else -> minOf(window, if (scheduled < 0 && index == 0) START_WINDOW else JUMP_WINDOW)
+            }
+            if (!near && index > 1) {
+                // The articles right after a jump are what playing there waits on next: each is asked on a second
+                // connection at once, and the first copy to arrive is used. One slow connection held a seek 7–10 s
+                // while the articles after it had long arrived (6762, 2026-11-29).
+                early.values.forEach { it.cancel() }; early.clear()
+                if (!PeekReads.active) for (next in index + 1..minOf(last, index + EARLY_COPIES)) early[next] = pool.fetchBackup(segments[next].messageId)
+                jumpIndex = index; jumpAt = System.nanoTime()
+                log("jump to article ${index + 1} of ${segments.size}${if (name.isNotEmpty()) " ($name)" else ""}: asking $ahead ahead" +
+                    " (${if (firstPending == index) "first batch, line ${pool.lineRate() * 8 / 1_000_000} Mbit/s, ping ${pool.pingMs()} ms" else if (widened) "full window" else "small"}) · ${pool.stats()}")
+            }
             scheduled = index
             val keep = (index - 1)..(index + window)
             val stale = slots.keys.filter { it !in keep && it !in pinned && !(pinEnds && (it <= 1 || it >= last - 2)) }
             for (key in stale) slots.remove(key)?.cancel()
-            for (next in index + 1..minOf(last, index + ahead)) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId)
+            if (firstPending == index) {
+                // Fix G: the first batch after a jump is what the player waits on next, so it goes on the priority lane
+                // ([NntpPool.take]: only a connection with nothing in flight takes it, never behind another article; in
+                // 6768 +2…+4 came 6 s after +1, queued behind downloads). Asked last to first: each goes to the front.
+                for (next in minOf(last, index + ahead) downTo index + 1) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId, urgent = true)
+            } else for (next in index + 1..minOf(last, index + ahead)) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId)
         }
     }
 
     /** [hedgeMs]: how long the reader waits before a backup request goes out (0: at once, for the first article). */
-    private fun await(index: Int, hedgeMs: Long = HEDGE_MS): Segment {
+    /**
+     * The article at [index], or as much of it as the read at [position] of [length] bytes can use already (Fix H): a
+     * piece of [PROGRESSIVE_BYTES] (or the rest the read wants) past [position], before the whole article has come.
+     * Returns the article's layout and how many bytes from its start are ready to copy.
+     */
+    private fun await(index: Int, hedgeMs: Long = HEDGE_MS, position: Long = -1, length: Int = 0): Pair<Segment, Int> {
+        val wanted = minOf(length, PROGRESSIVE_BYTES).coerceAtLeast(1)
+        val enough = { layout: Segment, ready: Int ->
+            val at = position - layout.begin
+            when {
+                position < 0 -> false                                     // the opening: whole articles only
+                // Not in this article (a set's articles not lining up): the layout alone finds the right one.
+                at < 0 || at >= layout.size -> true
+                // An article's last bytes only once it has come whole and its checksum passed:
+                // a broken article then still fails its read, and a backup copy or provider is asked. Only the early
+                // part of an article ever reaches the player before its checksum.
+                else -> at + wanted < layout.size && ready >= at + wanted
+            }
+        }
         val started = System.nanoTime()
         val deadline = started + AWAIT_MS * 1_000_000
         var asked = started
         // A second request for the same article on another connection, made when the reader has waited [hedgeMs]:
         // one connection on a lossy line can crawl (700 KB in 11 s while its neighbours take 2 s), and whichever
         // copy arrives first is used. The first request is kept, not cancelled: it may be nearly done.
-        var backup: Fetch? = null
-        var hedged = false
+        // An early second copy asked at the jump ([schedule]) is the backup already.
+        var backup: Fetch? = synchronized(lock) { early.remove(index) }
+        var hedged = backup != null
         while (true) {
             if (closed) throw IOException(L10n.tr(R.string.t_the_stream_is_closed, "The stream is closed."))
             backup?.let { spare ->
                 spare.result?.let { segment ->
                     synchronized(lock) { slots[index]?.takeIf { it !== spare && !it.done }?.cancel(); slots[index] = spare }
                     log("article ${index + 1} came first from the backup request" + if (spare.fromBackupProvider) " (backup provider)" else "")
-                    return segment
+                    return segment to segment.size
                 }
                 if (spare.done) backup = null                      // the backup failed: carry on with the first
             }
@@ -242,22 +336,64 @@ class UsenetStream(
                 hedged = true                                      // one backup per wait
                 backup = pool.fetchBackup(segments[index].messageId)
             }
-            val segment = try { fetch.await(400) } catch (error: IOException) {
+            val got = try { fetch.awaitProgress(400, enough) } catch (error: IOException) {
                 synchronized(lock) { if (slots[index] === fetch) slots.remove(index) }
                 throw error
             }
-            if (segment != null) { backup?.takeIf { !it.done }?.cancel(); return segment }
+            if (got != null) {
+                // A partial piece leaves the backup running: the first copy may still crawl for the rest.
+                if (fetch.done) backup?.takeIf { !it.done }?.cancel()
+                return got
+            }
             if (System.nanoTime() > deadline) { backup?.cancel(); throw SlowArticleException() }
         }
     }
 
     override fun close() {
-        synchronized(lock) { closed = true; slots.values.forEach { it.cancel() }; slots.clear(); pinned.clear(); pending.clear() }
+        synchronized(lock) { closed = true; slots.values.forEach { it.cancel() }; slots.clear(); pinned.clear(); pending.clear(); early.values.forEach { it.cancel() }; early.clear() }
     }
 
     // MAX_PINNED: the seek index's few articles plus the video's opening (UsenetMedia.START_BYTES: 8 MB, 22 articles
     // of the common 384,000-byte part size).
-    private companion object { const val AWAIT_MS = 60_000L; const val STALL_MS = 12_000L; const val HEDGE_MS = 3_500L; const val MAX_PINNED = 40; const val START_WINDOW = 2 }
+    companion object {
+        /** Set by the player on a seek; the next far jump (not the seek index) gets the full window ([schedule]). */
+        @Volatile var seekPending = false
+        private const val AWAIT_MS = 60_000L; private const val STALL_MS = 12_000L; private const val HEDGE_MS = 3_500L
+        private const val MAX_PINNED = 40; private const val START_WINDOW = 2
+        /** Read at a spot after a jump before the whole read-ahead window goes out there. */
+        private const val WIDEN_BYTES = 512L * 1024
+        /** Read-ahead after a jump until the player reads on (2 was slow to fill a 4K buffer, 26 wasted ~18 MB per hop). */
+        private const val JUMP_WINDOW = 6
+        /** Articles after a jump asked twice at once. */
+        // None: second copies at a jump take their share of the line like any article, and slowed the ones the player
+        // waits on (6767). The awaited article still gets its copy at once ([read], cold) and the rest after HEDGE_MS.
+        private const val EARLY_COPIES = 0
+        /** The smallest piece of an arriving article handed to a read that wants more (the rest comes on later reads). */
+        private const val PROGRESSIVE_BYTES = 64 * 1024
+        /** How long the first batch after a jump may take to arrive, on the line's measured speed. */
+        // 1 s, not 2.5: every article in flight shares the line, so 22 out at a jump (a 2.5 s batch plus copies) made
+        // the awaited one take 3.7–4.8 s on a 38 Mbit/s line (6767, 2026-11-29); the player waits on about six.
+        private const val JUMP_BATCH_MS = 1_000L
+        /** The first batch before the line's speed is known (the first seek of a session). */
+        private const val JUMP_BATCH_UNKNOWN = 8
+        /** About what the player reads after a jump before it plays (+0…+5 in the logs). */
+        private const val JUMP_BATCH_MIN = 6
+        /** A round trip past this is a stalled answer, not the server's distance. */
+        private const val MAX_PING_MS = 2_000L
+
+        /**
+         * Articles to ask right after a jump: what a line of [rateBytesPerSecond] brings in [JUMP_BATCH_MS] plus one
+         * round trip to the server ([pingMs]: on a far server the line would otherwise sit idle while the requests
+         * travel, and again when the window opens), at least [JUMP_BATCH_MIN], at most the whole [window] (a fast line
+         * gets everything at once). Measured speeds and pings, so it fits any line, not one person's.
+         */
+        internal fun jumpBatch(rateBytesPerSecond: Long, pingMs: Long, partSize: Long, window: Int): Int {
+            if (window <= JUMP_BATCH_MIN) return window
+            if (rateBytesPerSecond <= 0 || partSize <= 0) return minOf(window, JUMP_BATCH_UNKNOWN)
+            val fits = rateBytesPerSecond * (JUMP_BATCH_MS + pingMs.coerceIn(0, MAX_PING_MS)) / 1000 / partSize
+            return fits.coerceIn(JUMP_BATCH_MIN.toLong(), window.toLong()).toInt()
+        }
+    }
 }
 
 /**

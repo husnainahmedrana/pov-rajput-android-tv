@@ -10,7 +10,8 @@ import java.util.Locale
  * compressed) in a set of RAR volumes read straight through the volumes. Anything else is refused with the reason.
  */
 object UsenetMedia {
-    class Opened(val source: ByteSource, val name: String, /** How it is stored, for the log and the on-screen note. */ val kind: String)
+    class Opened(val source: ByteSource, val name: String, /** How it is stored, for the log and the on-screen note. */ val kind: String,
+                 /** Where the video's seek index starts (MKV Cues, or the tail it is read from); -1 unknown. */ val indexStart: Long = -1)
 
     private val VIDEO = setOf("mkv", "mp4", "avi", "m2ts", "ts", "wmv", "mov", "mpg", "mpeg", "m4v", "webm")
     private val QUOTED = Regex("\"([^\"]{3,240})\"")
@@ -55,11 +56,28 @@ object UsenetMedia {
     private fun refuseArchive(head: ByteArray, name: String): Nothing = throw UnsupportedSetException(
         "This release isn't a video file the app can read${if (name.isNotBlank()) " (${name.take(50)})" else ""}. Choose another link.")
 
-    fun open(pool: ArticleSource, nzb: Nzb, cache: java.io.File? = null, log: (String) -> Unit = {}): Opened {
+    /**
+     * [episode]: a season pack's episode to play. Files named for it are opened as a release of their own (a loose video,
+     * its own RAR or split set); otherwise the archive's entry named for it. Never the biggest file of a pack.
+     */
+    fun open(pool: ArticleSource, nzb: Nzb, cache: java.io.File? = null, log: (String) -> Unit = {}, episode: Pair<Int, Int>? = null): Opened {
         val files = nzb.files
         if (files.isEmpty()) throw UnsupportedSetException(L10n.tr(R.string.t_the_article_list_is_empty, "The article list is empty."))
         fun stream(file: NzbFile, pin: Boolean) = UsenetStream(pool, file.segments, pinEnds = pin, log = log)
         val names = files.map { subjectName(it.subject) }
+        if (episode != null) {
+            val (season, number) = episode
+            val mine = files.indices.filter { names[it]?.let { name -> dev.pov.tv.data.SeasonPacks.isEpisode(name, season, number) } == true }
+            if (mine.isNotEmpty()) {
+                log("season pack: S${season}E$number is ${mine.size} of ${files.size} files")
+                return open(pool, Nzb(mine.map { files[it] }, nzb.password), cache, log, null)
+            }
+            // Not in the file names (one archive holding the season, or scrambled subjects): the entry inside is chosen
+            // by name below. A pack of several videos with no names can't be played at the right episode.
+            val videos = files.indices.count { names[it]?.let(::isVideo) == true }
+            if (videos > 1) throw UnsupportedSetException(L10n.tr(R.string.t_season_pack_episode_not_found, "This season pack doesn't name episode %1\$s, so it can't be played. Choose another link.", "S%02dE%02d".format(season, number)))
+            wantedEntry = { name -> dev.pov.tv.data.SeasonPacks.isEpisode(name, season, number) }
+        } else wantedEntry = null
         // What the NZB holds, biggest first: enough to tell from the log why a link didn't play.
         log("NZB: ${files.size} files · " + files.indices.sortedByDescending { files[it].statedBytes }.take(8).joinToString(" | ") { index ->
             "${names[index] ?: files[index].subject.take(60)} (${files[index].statedBytes / 1_000_000} MB, ${files[index].segments.size} articles)" })
@@ -113,8 +131,11 @@ object UsenetMedia {
     }
 
     private fun sevenZip(source: ByteSource, cache: java.io.File?, password: String?, log: (String) -> Unit): Opened {
-        return SevenZipMedia.open(source, cache, password, log)
+        return SevenZipMedia.open(source, cache, password, log, wantedEntry)
     }
+
+    /** While a season pack opens: the archive entry to play (named for the episode); null plays the biggest video. */
+    @Volatile private var wantedEntry: ((String) -> Boolean)? = null
 
     private class OutOfOrderException : java.io.IOException(L10n.tr(R.string.t_the_set_s_parts_are_out, "The set's parts are out of order."))
 
@@ -125,6 +146,8 @@ object UsenetMedia {
     private const val CUES_BYTES = 2L * 1024 * 1024
     /** Whether the video starts from its beginning, so [warmStart] fetches the opening; false for a resume. Set by the player. */
     @Volatile var fetchOpening = true
+    /** The link's seek index is saved from its last play ([IndexCache]): opening needn't fetch it. Set by the data source. */
+    @Volatile var indexSaved = false
 
     /**
      * The opening fetched beside the seek index ([warmStart]): about 3 s of a 20 Mbit/s film, what the player waits for
@@ -133,6 +156,8 @@ object UsenetMedia {
     private const val START_BYTES = 8L * 1024 * 1024
     /** An MKV whose SeekHead doesn't list its Cues: they are nearly always at the very end. */
     private const val MKV_TAIL_BYTES = 2L * 1024 * 1024
+    /** From each other MKV section the SeekHead lists (tags, chapters, attachments): about one article. */
+    private const val SECTION_BYTES = 1L * 1024 * 1024
 
     /**
      * Starts the video's seek index downloading before the player asks for it: for an MKV exactly where its SeekHead
@@ -145,18 +170,33 @@ object UsenetMedia {
         if (size <= 0) return opened
         val head = ByteArray(HEAD_PEEK)
         val count = try { source.read(0, head, 0, minOf(HEAD_PEEK.toLong(), size).toInt()) } catch (_: java.io.IOException) { return opened }
+        var indexStart = -1L
         if (MkvIndex.isMkv(head, count)) {
+            // Every section the MKV lists, in the log (to tell what a seek's reads are), and the start of each one past
+            // the opening fetched now: some players re-read tags/chapters/attachments on every seek.
+            val sections = MkvIndex.sections(head, count, size)
+            if (sections.isNotEmpty()) log("MKV sections: " + sections.joinToString(" · ") { (id, at) ->
+                "${MkvIndex.sectionName(id)} ${"%.1f".format(Locale.ROOT, at * 100.0 / size)}%" })
+            sections.filter { (id, at) -> at > HEAD_PEEK && MkvIndex.sectionName(id) !in setOf("Cues", "Cluster", "Info", "Tracks", "SeekHead") }
+                .forEach { (_, at) -> source.prefetch(at, minOf(SECTION_BYTES, size - at), urgent = false) }
             val cues = MkvIndex.cuesPosition(head, count, size)
             if (cues != null) {
-                source.prefetch(cues, minOf(CUES_BYTES, size - cues))
-                log("MKV seek index at byte $cues (${"%.1f".format(Locale.ROOT, cues * 100.0 / size)}%); fetching it now")
+                if (!indexSaved) source.prefetch(cues, minOf(CUES_BYTES, size - cues))
+                log("MKV seek index at byte $cues (${"%.1f".format(Locale.ROOT, cues * 100.0 / size)}%); " + if (indexSaved) "saved from the last play" else "fetching it now")
+                indexStart = cues
             } else {
                 log("MKV seek index isn't listed at the start; fetching the file's last ${MKV_TAIL_BYTES / 1_048_576} MB")
                 source.prefetch(size - minOf(size, MKV_TAIL_BYTES), minOf(size, MKV_TAIL_BYTES))
+                indexStart = IndexCache.LEARN
             }
-        } else source.prefetch(size - minOf(size, VIDEO_TAIL_BYTES), minOf(size, VIDEO_TAIL_BYTES))
+        } else {
+            source.prefetch(size - minOf(size, VIDEO_TAIL_BYTES), minOf(size, VIDEO_TAIL_BYTES))
+            // An MP4's moov or a TS's last timestamps: where the player starts reading them is learnt (IndexCache).
+            indexStart = IndexCache.LEARN
+        }
         warmStart(source, size, log)
-        return opened
+        // Where the index starts, for IndexCache (kept between plays).
+        return Opened(opened.source, opened.name, opened.kind, indexStart)
     }
 
     /**
@@ -221,7 +261,7 @@ object UsenetMedia {
             val set = VolumeSet(streams.sumOf { it.size }, streams.map { VolumeSet.Piece(it, 0, it.size) })
             val start = head(set)
             log("split set: $base · ${parts.size} parts · ${set.size} bytes · starts ${hex(start)}")
-            if (isSevenZip(start)) return sevenZip(set, cache, password, log)
+            if (isSevenZip(start)) return sevenZip(set, cache, password, log).let { Opened(it.source, it.name, "${it.kind} · ${parts.size} parts", it.indexStart) }
             if (Rar.isRar(start) || !looksLikeVideo(start)) refuseArchive(start, base)
             return warmIndex(Opened(set, base, "split · ${parts.size} parts"), log)
         } catch (error: Exception) {
@@ -246,7 +286,10 @@ object UsenetMedia {
             val entries = Rar.entries(first)
             // Every name in full: a set refused for its contents can then be understood from the log.
             log("RAR first volume holds: " + entries.joinToString(" | ") { "${it.name} (${it.unpackedSize} bytes${if (it.stored) "" else ", compressed"})" })
-            val entry = entries.filter { isVideo(it.name) }.maxByOrNull { it.unpackedSize } ?: entries.maxByOrNull { it.unpackedSize }
+            val wanted = wantedEntry
+            val entry = if (wanted != null) entries.filter { isVideo(it.name) && wanted(it.name) }.maxByOrNull { it.unpackedSize }
+                ?: throw UnsupportedSetException(L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link."))
+            else entries.filter { isVideo(it.name) }.maxByOrNull { it.unpackedSize } ?: entries.maxByOrNull { it.unpackedSize }
                 ?: throw UnsupportedSetException(L10n.tr(R.string.t_the_set_holds_no_file, "The set holds no file."))
             if (entry.splitBefore) { if (!trusted) throw OutOfOrderException(); throw UnsupportedSetException(L10n.tr(R.string.t_the_set_s_first_part_is, "The set's first part is missing.")) }
             if (entry.encrypted) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_password_protected, "This set is password-protected."))

@@ -24,6 +24,12 @@ interface ArticleSource : Closeable {
      * is often slow on every connection to the same servers, as they fetch it from slower storage), else as [fetch].
      */
     fun fetchBackup(messageId: String): Fetch = fetch(messageId, urgent = true)
+    /** For the log: connections signed in / allowed, idle, and articles waiting for one ("12/20 · 3 idle · 7 queued"). */
+    fun stats(): String = ""
+    /** The line's recent best download speed in bytes per second, from articles that arrived; 0 before any has. */
+    fun lineRate(): Long = 0
+    /** The news server's round trip in ms; 0 before it is known. */
+    fun pingMs(): Long = 0
 }
 
 /** One article being fetched. [await] blocks until it is decoded or has failed. */
@@ -37,12 +43,65 @@ class Fetch internal constructor(val messageId: String) {
     /** The copy came from a backup provider (ProviderChain), not the main one: for the log. */
     @Volatile var fromBackupProvider = false; internal set
     internal var attempts = 0
+    /** Diagnostics for urgent fetches (a seek's article): when it was sent, how long its connection had been idle,
+     *  and when the answer and its first [NntpPool.FIRST_PIECE] bytes came (ms since sent; 0: not yet). */
+    internal var sentAt = 0L
+    internal var idleBefore = -1L
+    internal var connectionNumber = 0
+    internal var answerMs = 0L
+    internal var pieceMs = 0L
     private var listener: ((Fetch) -> Unit)? = null
     internal var onCancel: (() -> Unit)? = null
 
     val done: Boolean get() = segment != null || failure != null
     val result: Segment? get() = segment
     internal val error: IOException? get() = failure
+
+    /**
+     * The article while it arrives: its layout over the array being decoded into, of which the first [partialReady]
+     * bytes are final. The player reads them at once instead of waiting for the whole article (~3.5 s for 740 KB at
+     * the 1.7 Mbit/s one connection got from a far server, 2026-11-29); [result] still ends it, checksum checked.
+     * A checksum failure fetches the article again into a new array, which replaces this one.
+     */
+    @Volatile var partial: Segment? = null; private set
+    @Volatile var partialReady = 0; private set
+    /** Told of progress ([progress]), for a fetch passing it on (ProviderChain's outer fetch). */
+    @Volatile internal var onProgress: ((Fetch) -> Unit)? = null
+
+    /** Progress of an inner fetch (another provider's): its layout and ready count, taken over as they are. */
+    internal fun progressFrom(layout: Segment, ready: Int) {
+        synchronized(lock) {
+            if (done) return
+            partial = layout; partialReady = ready
+            lock.notifyAll()
+        }
+        onProgress?.invoke(this)
+    }
+
+    internal fun progress(layout: Segment?, ready: Int) {
+        synchronized(lock) {
+            if (done) return
+            if (layout != null) { partial = layout; partialReady = 0 }
+            if (partial == null) return
+            partialReady = ready
+            lock.notifyAll()
+        }
+        onProgress?.invoke(this)
+    }
+
+    /**
+     * The whole article, or what has arrived of it once [enough] says it will do (it is given the partial layout and
+     * how many bytes of it are ready), or null when [timeoutMs] passes first. Wakes as bytes arrive.
+     */
+    fun awaitProgress(timeoutMs: Long, enough: (Segment, Int) -> Boolean): Pair<Segment, Int>? {
+        synchronized(lock) {
+            fun current(): Pair<Segment, Int>? = segment?.let { it to it.size }
+                ?: partial?.let { layout -> partialReady.let { ready -> if (enough(layout, ready)) layout to ready else null } }
+            if (failure == null && current() == null) lock.wait(timeoutMs)
+            failure?.let { throw it }
+            return current()
+        }
+    }
 
     internal fun complete(value: Segment) { finish { segment = value } }
     internal fun fail(error: IOException) { finish { failure = error } }
@@ -101,8 +160,47 @@ class NntpPool(
     private val sockets = java.util.concurrent.ConcurrentHashMap.newKeySet<NntpConnection>()
     private var idle = 0
     private val live = AtomicInteger()
+    override fun stats(): String = synchronized(lock) { "${live.get()}/$limit signed in · $idle idle · ${queue.count { !it.cancelled }} queued" }
     /** Decoded bytes delivered, for speed readouts. */
     val bytes = AtomicLong()
+    /** Articles that arrived (when, bytes) over the last [RATE_SPAN_MS], for [lineRate]. */
+    private val arrivals = ArrayDeque<Pair<Long, Int>>()
+    @Volatile private var peakRate = 0L
+    @Volatile private var peakAt = 0L
+
+    private fun noteArrival(size: Int) {
+        val now = System.nanoTime() / 1_000_000
+        synchronized(arrivals) {
+            arrivals.addLast(now to size)
+            while (arrivals.isNotEmpty() && now - arrivals.first().first > RATE_SPAN_MS) arrivals.removeFirst()
+            // Only a span with a few articles in it says how fast the line is (one article alone says one connection).
+            if (arrivals.size >= 4) {
+                val span = maxOf(1000L, now - arrivals.first().first)
+                val rate = arrivals.sumOf { it.second.toLong() } * 1000 / span
+                if (rate >= peakRate || now - peakAt > PEAK_HOLD_MS) { peakRate = rate; peakAt = now }
+            }
+        }
+    }
+
+    /**
+     * The line's best recent speed (bytes/s): the fastest [RATE_SPAN_MS] stretch seen in the last [PEAK_HOLD_MS], so a
+     * quiet moment (paused, buffer full) doesn't make it look slow. 0 until enough articles have arrived.
+     */
+    override fun lineRate(): Long = peakRate
+
+    /** Recent round trips (request to the server's answer) on an empty pipeline, for [pingMs]. */
+    private val pings = ArrayDeque<Long>()
+
+    private fun notePing(ms: Long) {
+        if (ms < 0) return
+        synchronized(pings) { pings.addLast(ms); while (pings.size > PING_SAMPLES) pings.removeFirst() }
+    }
+
+    /**
+     * The server's round trip in ms: the quickest of the last [PING_SAMPLES] answers on an empty pipeline (the quickest,
+     * as a busy line only ever adds to it). 0 until one has come.
+     */
+    override fun pingMs(): Long = synchronized(pings) { pings.minOrNull() ?: 0 }
     /** Bytes as they arrive from the server (encoded, about 2% over the decoded size): a live meter. */
     val received = AtomicLong()
     private val count: (Int) -> Unit = { received.addAndGet(it.toLong()) }
@@ -146,12 +244,16 @@ class NntpPool(
             val now = System.nanoTime() / 1_000_000
             if (regrowAt in 1..now && limit < connections) { limit++; regrowAt = if (limit < connections) now + REGROW_MS else 0 }
             if (urgent) { fetch.urgent = true; queue.addFirst(fetch) } else queue.addLast(fetch)
-            if (idle == 0 && workers < limit) {
+            // Another connection when none is free, or when only the seek reserve is ([reserve]: read-ahead leaves it).
+            if (idle <= (if (urgent) 0 else reserve()) && workers < limit) {
                 workers++
                 Thread({ work() }, "nntp-${workers}").apply { isDaemon = true }.start()
             } else lock.notify()
         }
     }
+
+    /** Free connections kept for a seek's articles while streaming (Fix I); none on a small account. */
+    private fun reserve() = if (limit >= RESERVE_FROM) SEEK_RESERVE else 0
 
     /** Waits for work; null when the pool closes or this worker has been idle long enough to let its connection go. */
     private fun take(block: Boolean): Fetch? {
@@ -166,13 +268,19 @@ class NntpPool(
                     val front = queue.peekFirst() ?: break
                     if (front.cancelled) { queue.pollFirst(); continue }
                     if (!block && front.urgent) return null
+                    // Fix I: read-ahead never takes the last [reserve] free connections. They stay signed in and idle for
+                    // what a seek suddenly needs, which then starts at once: in 6769 a seek let go of the busy connections
+                    // and waited ~1.2 s for them to sign in again before anything downloaded (2026-11-29).
+                    if (block && !front.urgent && idle < reserve()) break
                     return queue.pollFirst()
                 }
                 if (!block) return null
                 val left = (deadline - System.nanoTime()) / 1_000_000
                 if (left <= 0) {
                     // The last [keepOpen] connections stay through a pause, so playing again needs no new sign-in.
-                    if (workers - closing <= keepOpen) { deadline = System.nanoTime() + idleCloseMs * 1_000_000; continue }
+                    // The seek reserve stays too while other connections are downloading ([reserve]).
+                    val reserving = workers - idle - closing > 1 && idle < reserve()
+                    if (workers - closing <= keepOpen || reserving) { deadline = System.nanoTime() + idleCloseMs * 1_000_000; continue }
                     closing++
                     return null
                 }
@@ -186,6 +294,12 @@ class NntpPool(
         var connection: NntpConnection? = null
         // Concurrent: a cancel on another thread (the player seeking) looks at it, see [abandon].
         val flying = java.util.concurrent.ConcurrentLinkedDeque<Fetch>()
+        // A request sent on an empty pipeline times the server's round trip ([pingMs]): nothing queued ahead of it.
+        var probe: Fetch? = null
+        var probeAt = 0L
+        // When this connection last had nothing in flight from (signed in, or its last answer done): for the log.
+        var quietSince = System.nanoTime()
+        var wasBusy = false
         // The signed-in connection, readable from other threads, and whether it is being let go on purpose.
         val signedIn = java.util.concurrent.atomic.AtomicReference<NntpConnection?>()
         val abandoning = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -220,7 +334,7 @@ class NntpPool(
                         if (warm == null) try { fresh.connect() } catch (error: IOException) { fresh.close(); sockets -= fresh; throw error }
                         if (closed) { fresh.close(); sockets -= fresh; return }
                         connection = fresh
-                        signedIn.set(fresh); abandoning.set(false)
+                        signedIn.set(fresh); abandoning.set(false); quietSince = System.nanoTime()
                         signedInAt = System.nanoTime()
                         kind = if (warm != null) "warm (signed in ${WarmConnections.ageSeconds(warm)} s before)" else "fresh"
                         log("connection $number ${if (warm != null) "reused $kind" else "signed in in ${(signedInAt - signInStarted) / 1_000_000} ms"}")
@@ -256,8 +370,10 @@ class NntpPool(
                 }
                 // Top up the requests in flight; block for work only when nothing is in flight.
                 var wrote = false
+                if (flying.isEmpty() && wasBusy) { quietSince = System.nanoTime(); wasBusy = false }
                 while (flying.size < depth) {
                     val next = take(block = flying.isEmpty()) ?: break
+                    if (flying.isEmpty()) { probe = next; probeAt = System.nanoTime() } else if (probe != null && probe !in flying) probe = null
                     // A copy of an article this connection is already fetching (a backup request) belongs on another
                     // connection: here it would only wait behind the first one.
                     if (flying.any { it.messageId == next.messageId }) {
@@ -265,20 +381,30 @@ class NntpPool(
                         break
                     }
                     checkNotNull(connection).send("BODY <${next.messageId}>")
+                    if (next.urgent) {
+                        next.sentAt = System.nanoTime(); next.connectionNumber = number; next.answerMs = 0; next.pieceMs = 0
+                        next.idleBefore = if (flying.isEmpty()) (next.sentAt - quietSince) / 1_000_000 else -1
+                    }
                     flying.addLast(next); wrote = true
                     next.onCancel = abandon
                 }
                 if (flying.isEmpty()) break                               // idle for long enough, or closed
+                wasBusy = true
                 val current = checkNotNull(connection)
                 try {
                     if (wrote) current.flush()
                     val (code, text) = current.status()
                     val fetch = flying.removeFirst()
+                    if (fetch === probe) { notePing((System.nanoTime() - probeAt) / 1_000_000); probe = null }
+                    if (fetch.urgent && fetch.sentAt > 0) fetch.answerMs = (System.nanoTime() - fetch.sentAt) / 1_000_000
                     when (code) {
                         222 -> if (fetch.cancelled) {
                             current.skipBody()
                         } else {
-                            val segment = try { current.body() }
+                            val segment = try { current.body { layout, ready ->
+                                if (fetch.urgent && fetch.sentAt > 0 && fetch.pieceMs == 0L && ready >= FIRST_PIECE) fetch.pieceMs = (System.nanoTime() - fetch.sentAt) / 1_000_000
+                                if (!fetch.cancelled) fetch.progress(layout, ready)
+                            } }
                                 catch (error: BadArticleException) { fetch.fail(error); continue }   // read whole: the connection is fine
                                 catch (error: IOException) { flying.addFirst(fetch); throw error }
                             if (!segment.crcOk) {
@@ -287,7 +413,13 @@ class NntpPool(
                                     enqueue(fetch, urgent = true)
                                 } else fetch.fail(IOException(L10n.tr(R.string.t_the_article_failed_its_checksum_after, "The article failed its checksum after retrying.")))
                             } else {
-                                bytes.addAndGet(segment.size.toLong()); fetch.complete(segment)
+                                bytes.addAndGet(segment.size.toLong()); noteArrival(segment.size)
+                                // Diagnostics (2026-11-29): where a seek's article spends its time. idle: how long its
+                                // connection had sat with nothing in flight (-1: it was queued behind another article).
+                                if (fetch.urgent && fetch.sentAt > 0) log("urgent article on connection ${fetch.connectionNumber} " +
+                                    "(idle ${fetch.idleBefore} ms): answer ${fetch.answerMs} ms · 64 KB ${fetch.pieceMs} ms · " +
+                                    "whole ${(System.nanoTime() - fetch.sentAt) / 1_000_000} ms (${segment.size / 1024} KB)")
+                                fetch.complete(segment)
                             }
                         }
                         430, 423, 420 -> fetch.fail(MissingArticleException(fetch.messageId))
@@ -333,6 +465,15 @@ class NntpPool(
         private const val REGROW_MS = 60_000L
         /** Pause between letting a connection go on purpose and signing it in again. */
         private const val LET_GO_RECONNECT_DELAY_MS = 300L
+        /** The stretch [lineRate] measures over, and how long its best value is kept. */
+        private const val RATE_SPAN_MS = 4_000L
+        private const val PEAK_HOLD_MS = 120_000L
+        private const val PING_SAMPLES = 20
+        /** Connections kept free for a seek, and the account size from which they are ([reserve]). */
+        private const val SEEK_RESERVE = 2
+        /** The first piece a progressive reader can use, for the urgent-article log. */
+        internal const val FIRST_PIECE = 64 * 1024
+        private const val RESERVE_FROM = 8
         private val serial = AtomicInteger()
     }
 
@@ -356,6 +497,9 @@ class NntpPool(
  * can't be reached), the next is asked, so a backup provider fills the holes in the main one.
  */
 class ProviderChain(private val pools: List<NntpPool>) : ArticleSource {
+    override fun stats(): String = pools.firstOrNull()?.stats().orEmpty()
+    override fun lineRate(): Long = pools.maxOfOrNull { it.lineRate() } ?: 0
+    override fun pingMs(): Long = pools.firstOrNull()?.pingMs() ?: 0
     init { require(pools.isNotEmpty()) { "Add a news provider first." } }
     override val connections: Int get() = pools[0].connections
     override val requestCapacity: Int get() = pools.maxOf { it.requestCapacity }
@@ -374,6 +518,7 @@ class ProviderChain(private val pools: List<NntpPool>) : ArticleSource {
         if (outer.cancelled) return
         val pool = pools[index]
         val inner = pool.fetch(outer.messageId, urgent)
+        inner.onProgress = { it.partial?.let { layout -> outer.progressFrom(layout, it.partialReady) } }
         current[outer] = pool to inner
         inner.listen { ended ->
             val segment = ended.result

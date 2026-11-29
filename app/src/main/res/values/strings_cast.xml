@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_cast_button">Cast</string>
+    <string name="t_cast_to_a_tv">Cast to a TV</string>
+    <string name="t_cast_looking">Looking for TVs on your Wi-Fi…</string>
+    <string name="t_cast_pick_a_tv">Pick a TV. Anything you play then plays on it.</string>
+    <string name="t_cast_none_found">No TVs found. Make sure this phone and your TV (Chromecast or Google TV) are on the same Wi-Fi.</string>
+    <string name="t_cast_connecting_x">Connecting to %1$s…</string>
+    <string name="t_cast_casting_to_x">Casting to %1$s</string>
+    <string name="t_cast_now_playing_x">Now playing: %1$s</string>
+    <string name="t_cast_pick_something">Pick something to watch and it plays on the TV.</string>
+    <string name="t_cast_pause">Pause</string>
+    <string name="t_cast_resume">Resume</string>
+    <string name="t_cast_stop_video">Stop video</string>
+    <string name="t_cast_stop_casting">Stop casting</string>
+    <string name="t_cast_needs_wifi">Connect this phone to the same Wi-Fi as your TV to cast this video.</string>
+    <string name="t_cast_tv_could_not_play">The TV couldn\'t play this video. Try another link.</string>
+    <string name="t_cast_back_10">Back 10 seconds</string>
+    <string name="t_cast_forward_30">Forward 30 seconds</string>
+    <string name="t_cast_audio">Audio</string>
+    <string name="t_cast_subtitles">Subtitles</string>
+    <string name="t_cast_audio_x">Audio: %1$s</string>
+    <string name="t_cast_subtitles_x">Subtitles: %1$s</string>
+    <string name="t_cast_off">Off</string>
+    <string name="t_cast_volume">Volume</string>
+    <string name="t_cast_speed">Speed</string>
+    <string name="t_cast_speed_x">Speed: %1$s</string>
+    <string name="t_cast_file_default">file default</string>
+    <string name="t_cast_audio_file_default">Casting plays the file\'s default audio. Google\'s Cast player can\'t switch audio tracks inside this file.</string>
+</resources>

@@ -97,6 +97,12 @@ data class SourceItem(
     val torrentName: String = "",
     /** Subtitles the add-on sent with this link (Stremio stream `subtitles`), made for this exact file. */
     val subtitles: List<StreamSubtitle> = emptyList(),
+    /** Usenet: a whole-season pack (its link plays this episode out of it); [sizeBytes] is then the share per episode. */
+    val seasonPack: Boolean = false,
+    /** A season pack's whole size, shown beside its share per episode. */
+    val packBytes: Long? = null,
+    /** The season pack already being watched (SeasonPackMemory): offered first, played with no new search or NZB. */
+    val continuePack: Boolean = false,
 )
 
 /** One subtitle an add-on attached to a stream: its address, language code and the add-on it came from. */

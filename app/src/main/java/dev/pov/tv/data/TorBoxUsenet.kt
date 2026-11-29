@@ -85,8 +85,11 @@ object TorBoxUsenet {
     }
 
     /** The video to play from a finished TorBox download: the biggest video file, else the biggest file. */
-    fun pickFile(files: List<CloudFile>): CloudFile? {
+    /** [episode]: a season pack's episode (its file, by name); otherwise the biggest video. */
+    fun pickFile(files: List<CloudFile>, episode: Pair<Int, Int>? = null): CloudFile? {
         val videos = files.filter { VIDEO.containsMatchIn(it.name) && !SAMPLE.containsMatchIn(it.name) }
+        if (episode != null) return videos.filter { SeasonPacks.isEpisode(it.name.substringAfterLast('/'), episode.first, episode.second) }.maxByOrNull { it.size }
+            ?: videos.singleOrNull()
         return (videos.ifEmpty { files }).maxByOrNull { it.size }
     }
 

@@ -26,16 +26,20 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Only the loopback interface is bound, and each video gets a fresh random token, so other devices on the network and
  * other addresses can't read it. A new video replaces the old one; [stop] ends it.
+ *
+ * Casting to a TV is the one exception: with [lanHost] (this phone's Wi-Fi address) the server listens on the home network
+ * so the Cast device can read it. The address still carries the random token, and nothing else is served.
  */
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 internal class LocalStreamServer(
     private val source: DataSource.Factory,
     private val upstream: Uri,
     private val name: String,
+    private val lanHost: String? = null,
     private val log: (String) -> Unit = {},
 ) : Closeable {
     private val token = ByteArray(18).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-    private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+    private val server = ServerSocket(0, 16, InetAddress.getByName(if (lanHost != null) "0.0.0.0" else "127.0.0.1"))
     private val clients = java.util.concurrent.ConcurrentLinkedDeque<Socket>()
     @Volatile private var closed = false
     @Volatile private var size: Long = C.LENGTH_UNSET.toLong()
@@ -44,7 +48,7 @@ internal class LocalStreamServer(
     val lastActive = AtomicLong(System.currentTimeMillis())
 
     val path: String = "/$token/" + safeName(name)
-    val address: String get() = "http://127.0.0.1:${server.localPort}$path"
+    val address: String get() = "http://${lanHost ?: "127.0.0.1"}:${server.localPort}$path"
     /** Requests being answered right now. */
     val busy: Int get() = clients.size
     /** The video's size in bytes, once a request has learnt it (negative before). */

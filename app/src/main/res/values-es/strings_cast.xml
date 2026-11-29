@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_cast_button">Enviar</string>
+    <string name="t_cast_to_a_tv">Enviar a una TV</string>
+    <string name="t_cast_looking">Buscando televisores en tu Wi-Fi…</string>
+    <string name="t_cast_pick_a_tv">Elige una TV. Todo lo que reproduzcas se verá en ella.</string>
+    <string name="t_cast_none_found">No se encontraron televisores. Comprueba que este teléfono y tu TV (Chromecast o Google TV) estén en la misma Wi-Fi.</string>
+    <string name="t_cast_connecting_x">Conectando con %1$s…</string>
+    <string name="t_cast_casting_to_x">Enviando a %1$s</string>
+    <string name="t_cast_now_playing_x">Reproduciendo: %1$s</string>
+    <string name="t_cast_pick_something">Elige algo para ver y se reproducirá en la TV.</string>
+    <string name="t_cast_pause">Pausar</string>
+    <string name="t_cast_resume">Reanudar</string>
+    <string name="t_cast_stop_video">Detener vídeo</string>
+    <string name="t_cast_stop_casting">Dejar de enviar</string>
+    <string name="t_cast_needs_wifi">Conecta este teléfono a la misma Wi-Fi que tu TV para enviar este vídeo.</string>
+    <string name="t_cast_tv_could_not_play">La TV no pudo reproducir este vídeo. Prueba otro enlace.</string>
+    <string name="t_cast_back_10">Retroceder 10 segundos</string>
+    <string name="t_cast_forward_30">Avanzar 30 segundos</string>
+    <string name="t_cast_audio">Audio</string>
+    <string name="t_cast_subtitles">Subtítulos</string>
+    <string name="t_cast_audio_x">Audio: %1$s</string>
+    <string name="t_cast_subtitles_x">Subtítulos: %1$s</string>
+    <string name="t_cast_off">Desactivados</string>
+    <string name="t_cast_volume">Volumen</string>
+    <string name="t_cast_speed">Velocidad</string>
+    <string name="t_cast_speed_x">Velocidad: %1$s</string>
+    <string name="t_cast_file_default">predeterminado del archivo</string>
+    <string name="t_cast_audio_file_default">Al enviar se reproduce el audio predeterminado del archivo. El reproductor Cast de Google no puede cambiar las pistas de audio de este archivo.</string>
+</resources>

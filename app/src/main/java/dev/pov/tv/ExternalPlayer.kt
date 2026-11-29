@@ -236,17 +236,41 @@ internal object ExternalPlayer {
     }
 
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-    private fun serve(context: Context, store: SecureStore, url: String, headers: Map<String, String>, name: String): LocalStreamServer {
+    private fun serve(context: Context, store: SecureStore, url: String, headers: Map<String, String>, name: String,
+                      lanHost: String? = null): LocalStreamServer {
         val app = context.applicationContext
         val source = sources(app, store, headers)
         synchronized(this) {
             server?.close()
-            val made = LocalStreamServer(source, Uri.parse(url), name) { android.util.Log.i("PovExternal", it) }
+            val made = LocalStreamServer(source, Uri.parse(url), name, lanHost) { android.util.Log.i("PovExternal", it) }
             server = made
-            runCatching { androidx.core.content.ContextCompat.startForegroundService(app, Intent(app, ExternalStreamService::class.java)) }
+            runCatching { androidx.core.content.ContextCompat.startForegroundService(app,
+                Intent(app, ExternalStreamService::class.java).putExtra(ExternalStreamService.EXTRA_CAST, lanHost != null)) }
             return made
         }
     }
+
+    /**
+     * Serves a link to a Cast device on the home network (Usenet, Easynews, links with request headers: anything the TV
+     * can't open by itself), at this phone's Wi-Fi address. The foreground service keeps it going with the screen off.
+     */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    fun serveForCast(context: Context, url: String, headers: Map<String, String>, name: String, lanHost: String): LocalStreamServer {
+        finishTracking(context)
+        return serve(context, SecureStore(context.applicationContext), url, headers, name, lanHost)
+    }
+
+    /** This phone's IPv4 address on Wi-Fi or Ethernet (the network a Cast device shares), or null when there is none. */
+    fun lanAddress(context: Context): String? = runCatching {
+        val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val networks = listOfNotNull(connectivity.activeNetwork) + connectivity.allNetworks.toList()
+        networks.distinct().firstNotNullOfOrNull { network ->
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@firstNotNullOfOrNull null
+            if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) return@firstNotNullOfOrNull null
+            connectivity.getLinkProperties(network)?.linkAddresses?.map { it.address }
+                ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }?.hostAddress
+        }
+    }.getOrNull()
 
     /** The last video in another app: its progress is final (saved, scrobble stopped) before anything else plays. */
     private fun finishTracking(context: Context?) {
@@ -281,12 +305,8 @@ internal class ExternalProgress(
     /** True only for players whose reading pause means they stopped (Kodi); others pause reading when their buffer is full. */
     private val readPauseMeansStop: Boolean = false,
 ) {
-    private val store = SecureStore(context)
     private val history = PlaybackStore(context)
-    /** The main tracker and the other signed-in ones that also keep watch history, each with its own offline queue. */
-    private val trackers: List<Pair<dev.pov.tv.data.Tracker, PlaybackStore>> by lazy {
-        dev.pov.tv.data.Trackers.historyTargets(store).map { id -> dev.pov.tv.data.Trackers.create(store, id) to PlaybackStore(context, dev.pov.tv.data.Trackers.outboxKey(id)) }
-    }
+    private val scrobbles = TrackerScrobbles(context)
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var started = false
     private var playing = false
@@ -304,7 +324,7 @@ internal class ExternalProgress(
             worker.execute {
                 duration = server.durationMs() ?: runtimeMs
                 if (!dev.pov.tv.data.UsenetSearch.isNameSearch(identity)) runCatching { history.show(key, identity) }
-                identity?.takeUnless(dev.pov.tv.data.UsenetSearch::isNameSearch)?.let { media -> trackers.forEach { (tracker, _) -> runCatching { tracker.allowPlayback(media) } } }
+                identity?.takeUnless(dev.pov.tv.data.UsenetSearch::isNameSearch)?.let(scrobbles::allow)
                 scrobble("start", percent() ?: 0.0)
             }
             return false
@@ -368,17 +388,8 @@ internal class ExternalProgress(
         runCatching { history.save(key, title, identity, at, total) }
     }
 
-    /** The same calls as the built-in player's scrobbles, through the tracker's offline queue. */
     private fun scrobble(action: String, percent: Double) {
-        val media = identity ?: return
-        if (dev.pov.tv.data.UsenetSearch.isNameSearch(media) || history.isHidden(identity = media)) return
-        for ((tracker, outbox) in trackers) try {
-            if (!tracker.scrobblingEnabled() || !tracker.connected()) continue
-            val account = tracker.accountRevision()
-            val scrobbleRevision = tracker.scrobbleRevision()
-            val revision = if (action != "start") runCatching { outbox.queue(media, percent, action, account, scrobbleRevision = scrobbleRevision) }.getOrNull() else null
-            if (tracker.progressForAccount(media, percent, action, account, scrobbleRevision) && revision != null) outbox.acknowledge(media, revision)
-        } catch (_: Exception) { /* The queue retries a final state later. */ }
+        identity?.let { scrobbles.send(it, action, percent, "external player") }
     }
 
     private companion object {
@@ -391,6 +402,9 @@ internal class ExternalProgress(
 /** Keeps Nabrio running while another app plays a video it serves; Stop ends it, and it ends itself when left idle. */
 class ExternalStreamService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    /** While a Cast device reads from this phone: CPU and Wi-Fi stay up with the screen off, or the TV would stall. */
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private val check = object : Runnable {
         override fun run() {
             ExternalPlayer.tick(this@ExternalStreamService)
@@ -418,18 +432,37 @@ class ExternalStreamService : Service() {
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             else startForeground(NOTIFICATION, notification)
         } catch (_: Exception) { /* Not allowed right now: the stream still works while Nabrio stays in memory. */ }
+        if (intent?.getBooleanExtra(EXTRA_CAST, false) == true) holdLocks() else releaseLocks()
         handler.removeCallbacks(check); handler.postDelayed(check, CHECK_MS)
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() { handler.removeCallbacks(check); super.onDestroy() }
+    @Suppress("DEPRECATION")
+    private fun holdLocks() {
+        runCatching {
+            if (wakeLock == null) wakeLock = getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Nabrio:cast-stream").apply { setReferenceCounted(false); acquire(IDLE_STOP_MS) }
+            if (wifiLock == null) wifiLock = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                .createWifiLock(if (Build.VERSION.SDK_INT >= 29) android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    else android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Nabrio:cast-stream").apply { setReferenceCounted(false); acquire() }
+        }
+    }
 
-    private companion object {
-        const val CHANNEL = "external_player"
-        const val NOTIFICATION = 7301
-        const val ACTION_STOP = "dev.pov.tv.STOP_EXTERNAL_STREAM"
-        const val CHECK_MS = 4_000L
+    private fun releaseLocks() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }; wakeLock = null
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }; wifiLock = null
+    }
+
+    override fun onDestroy() { handler.removeCallbacks(check); releaseLocks(); super.onDestroy() }
+
+    companion object {
+        /** True when the stream is for a Cast device on the network: hold the wake and Wi-Fi locks. */
+        const val EXTRA_CAST = "cast"
+        private const val CHANNEL = "external_player"
+        private const val NOTIFICATION = 7301
+        private const val ACTION_STOP = "dev.pov.tv.STOP_EXTERNAL_STREAM"
+        private const val CHECK_MS = 4_000L
         /** A paused video in Kodi still holds its connection; this long with none open means it's gone. */
-        const val IDLE_STOP_MS = 30L * 60 * 1000
+        private const val IDLE_STOP_MS = 30L * 60 * 1000
     }
 }

@@ -43,17 +43,25 @@ internal class RebufferGuard(
     @Volatile private var afterSeek = false
 
     /**
-     * Called on a seek. Resuming there waits for less than a start (2 s instead of 3): the viewer is watching the
+     * Called on a seek. Resuming there waits for [SEEK_START_US] (2 s), never the stall cushion: the viewer is watching the
      * screen for it, and after the keyframe gap a 4K file took 9–12 s to buffer 3 s on a 13 Mbit/s line (2026-11-28).
      * A stall afterwards still rebuilds the full cushion.
      */
     fun seeked() { afterSeek = true; waitingSince = 0L }
+    /** Playing again (a seek inside what was buffered never asks [shouldStartPlayback]): a later wait is a real stall. */
+    fun ready() { afterSeek = false }
 
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+        // A seek is never a stall, whatever the player calls the wait: a seek made while playing came as "rebuffering",
+        // counted as a stall and waited for the growing stall cushion (16 s, then 22 s, then 38 s, 2026-11-29).
+        if (afterSeek) {
+            wasRebuffering = false
+            if (parameters.bufferedDurationUs >= SEEK_START_US || delegate.shouldStartPlayback(parameters)) { waitingSince = 0L; afterSeek = false; return true }
+            return false
+        }
         if (!parameters.rebuffering) {
             wasRebuffering = false
-            if (delegate.shouldStartPlayback(parameters)) { waitingSince = 0L; afterSeek = false; return true }
-            if (afterSeek && parameters.bufferedDurationUs >= SEEK_START_US) { waitingSince = 0L; afterSeek = false; return true }
+            if (delegate.shouldStartPlayback(parameters)) { waitingSince = 0L; return true }
             val quick = quickStartMs ?: return false
             val now = SystemClock.elapsedRealtime()
             if (waitingSince == 0L) waitingSince = now
@@ -104,10 +112,11 @@ internal class RebufferGuard(
 
         /** The cushion to rebuild before playing again after [recentStalls] stalls in the last five minutes. */
         fun cushionMs(recentStalls: Int): Long = when {
-            recentStalls <= 0 -> 5_000
-            recentStalls == 1 -> 10_000
-            recentStalls == 2 -> 20_000
-            else -> 30_000
+            // Grows more gently than it did (5/10/20/30 s): a third short hiccup no longer meant a 20 s wait.
+            recentStalls <= 0 -> 4_000
+            recentStalls == 1 -> 6_000
+            recentStalls == 2 -> 8_000
+            else -> 10_000
         }
     }
 }

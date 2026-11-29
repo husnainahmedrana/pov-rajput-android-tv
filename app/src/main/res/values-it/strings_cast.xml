@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_cast_button">Trasmetti</string>
+    <string name="t_cast_to_a_tv">Trasmetti a una TV</string>
+    <string name="t_cast_looking">Ricerca di TV sulla tua rete Wi-Fi…</string>
+    <string name="t_cast_pick_a_tv">Scegli una TV. Tutto ciò che riproduci verrà riprodotto lì.</string>
+    <string name="t_cast_none_found">Nessuna TV trovata. Assicurati che questo telefono e la TV (Chromecast o Google TV) siano sulla stessa rete Wi-Fi.</string>
+    <string name="t_cast_connecting_x">Connessione a %1$s…</string>
+    <string name="t_cast_casting_to_x">Trasmissione su %1$s</string>
+    <string name="t_cast_now_playing_x">In riproduzione: %1$s</string>
+    <string name="t_cast_pick_something">Scegli qualcosa da guardare e verrà riprodotto sulla TV.</string>
+    <string name="t_cast_pause">Pausa</string>
+    <string name="t_cast_resume">Riprendi</string>
+    <string name="t_cast_stop_video">Interrompi video</string>
+    <string name="t_cast_stop_casting">Interrompi trasmissione</string>
+    <string name="t_cast_needs_wifi">Collega questo telefono alla stessa rete Wi-Fi della TV per trasmettere questo video.</string>
+    <string name="t_cast_tv_could_not_play">La TV non è riuscita a riprodurre questo video. Prova un altro link.</string>
+    <string name="t_cast_back_10">Indietro di 10 secondi</string>
+    <string name="t_cast_forward_30">Avanti di 30 secondi</string>
+    <string name="t_cast_audio">Audio</string>
+    <string name="t_cast_subtitles">Sottotitoli</string>
+    <string name="t_cast_audio_x">Audio: %1$s</string>
+    <string name="t_cast_subtitles_x">Sottotitoli: %1$s</string>
+    <string name="t_cast_off">Disattivati</string>
+    <string name="t_cast_volume">Volume</string>
+    <string name="t_cast_speed">Velocità</string>
+    <string name="t_cast_speed_x">Velocità: %1$s</string>
+    <string name="t_cast_file_default">predefinito del file</string>
+    <string name="t_cast_audio_file_default">Durante la trasmissione si sente l\'audio predefinito del file. Il lettore Cast di Google non può cambiare le tracce audio di questo file.</string>
+</resources>

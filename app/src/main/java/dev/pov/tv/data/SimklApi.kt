@@ -85,7 +85,7 @@ class SimklApi internal constructor(
             // At 90% or more a stop marks it watched; below that Simkl keeps a resumable paused session.
             val result = parseObject(request("POST", "/scrobble/$action" + if (action == "stop") "?min_progress=$WATCHED" else "", body))
             val accepted = if (action == "stop") setOf("pause", "scrobble") else setOf(action)
-            if (result.optString("action") !in accepted) throw ApiException(0, L10n.tr(R.string.t_simkl_did_not_accept_this_playback, "Simkl did not accept this playback update."))
+            if (result.optString("action") !in accepted) throw ApiException(422, L10n.tr(R.string.t_simkl_did_not_accept_this_playback, "Simkl did not accept this playback update."))
         } catch (error: ApiException) {
             // 409: this title was already finished within the last hour. 404: Simkl cannot match it; retrying won't help.
             if (error.code != 409 && error.code != 404) throw error

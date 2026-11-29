@@ -189,14 +189,16 @@ class VolumeSet(
         if (index < 0) index = -index - 2
         val piece = pieces[index]
         val within = position - starts[index]
-        val count = piece.volume.read(piece.offset + within, target, offset, minOf(length.toLong(), piece.length - within).toInt())
-        if (count < 0) throw IOException(L10n.tr(R.string.t_a_part_of_the_set_ended, "A part of the set ended early."))
         if (index != current) {
-            // The reader moved to another volume: let go of what the ones it left were holding (the set's two ends stay).
+            // The reader moved to another volume: let go of what the one it left was holding (the set's two ends stay),
+            // before waiting on the new one. Let go only after, its ~40 read-ahead articles (~28 MB) kept the line busy
+            // and the new volume's first article took 4–7 s on a 35 Mbit/s line (6766, 2026-11-29).
             val before = current
             current = index
             if (before in 1 until pieces.size - 1 && before != index + 1) pieces[before].volume.release()
         }
+        val count = piece.volume.read(piece.offset + within, target, offset, minOf(length.toLong(), piece.length - within).toInt())
+        if (count < 0) throw IOException(L10n.tr(R.string.t_a_part_of_the_set_ended, "A part of the set ended early."))
         // Near the end of this volume, start the next one downloading so playback crosses over without a pause.
         if (index + 1 < pieces.size && piece.length - within - count < WARM_BYTES) pieces[index + 1].volume.warm()
         return count
