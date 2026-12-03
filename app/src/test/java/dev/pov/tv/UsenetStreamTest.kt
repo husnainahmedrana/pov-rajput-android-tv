@@ -696,6 +696,10 @@ BODY evil</segment>
         assertEquals(UsenetStream.jumpBatch(30 * mbit, 2_000, article, 42), UsenetStream.jumpBatch(30 * mbit, 60_000, article, 42))
         // A small window is never exceeded.
         assertEquals(3, UsenetStream.jumpBatch(300 * mbit, 0, article, 3))
+        // A fast line gives every connection an article at a jump; a slow one keeps the line-sized batch.
+        assertEquals(20, UsenetStream.jumpBatch(64 * mbit, 170, article, 42, connections = 20))
+        assertEquals(6, UsenetStream.jumpBatch(30 * mbit, 0, article, 42, connections = 20))
+        assertEquals(12, UsenetStream.jumpBatch(64 * mbit, 170, article, 12, connections = 20))
     }
 
     @Test fun `the start of an arriving article is read before the whole article has come`() {

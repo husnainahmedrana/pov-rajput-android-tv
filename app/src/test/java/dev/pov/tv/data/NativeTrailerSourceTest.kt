@@ -42,4 +42,15 @@ class NativeTrailerSourceTest {
         val selected=NativeTrailerSource.parse(payload(formats=listOf(format(720),audio(host="googlevideo.com.evil.example"),audio().replace("1000","-1")).joinToString()))!!
         assertNull(selected.audio)
     }
+
+    @Test fun `visionOS is asked first, Android second, and the chosen client's user agent rides with the stream`() {
+        assertEquals(listOf("101", "3"), NativeTrailerSource.CLIENTS.map { it.id })
+        assertEquals("VISIONOS", NativeTrailerSource.CLIENTS[0].context().getString("clientName"))
+        val response = org.json.JSONObject("""{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+            {"url":"https://rr1.googlevideo.com/v","contentLength":"100","mimeType":"video/mp4; codecs=\"avc1.64001f\"","height":720},
+            {"url":"https://rr1.googlevideo.com/a","contentLength":"10","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":128000}]}}""")
+        val source = NativeTrailerSource.parse(response, userAgent = NativeTrailerSource.CLIENTS[0].userAgent)!!
+        assertEquals(NativeTrailerSource.CLIENTS[0].userAgent, source.userAgent)
+        assertEquals("https://rr1.googlevideo.com/a", source.audio?.url)
+    }
 }

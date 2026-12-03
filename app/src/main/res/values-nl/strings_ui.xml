@@ -1962,4 +1962,10 @@
     <string name="t_fill_missing_pieces_hint">Als een paar stukjes van een release bij alle providers ontbreken, speelt het verder met een korte hapering in plaats van te stoppen (tot 5 per video).</string>
     <string name="t_search_audio_language">Zoeken in je audiotaal</string>
     <string name="t_search_audio_language_hint">Vindt meer releases in je audiotaal (bijv. dutch). Kost extra API-verzoeken. Beter met TMDB gekoppeld.</string>
+    <string name="t_skip_step">Spronggrootte</string>
+    <string name="t_skip_step_hint">Hoe ver één druk op Links of Rechts springt in de speler (dubbeltik op telefoons). Ingedrukt houden versnelt nog steeds.</string>
+    <string name="t_x_seconds_short">%1$d s</string>
+    <string name="t_catalogs_from_your_add_ons">Catalogi van je add-ons</string>
+    <string name="t_catalogs_from_your_add_ons_hint">Rijen uit catalogi die je geïnstalleerde bron-add-ons al aanbieden, zonder ze opnieuw toe te voegen.</string>
+    <string name="t_no_add_on_catalogs">Geen van je add-ons biedt film- of seriecatalogi aan.</string>
 </resources>

@@ -1962,4 +1962,10 @@
     <string name="t_fill_missing_pieces_hint">Quando faltam algumas partes de um lançamento em todos os fornecedores, continua com uma breve falha em vez de parar (até 5 por vídeo).</string>
     <string name="t_search_audio_language">Procurar no teu idioma de áudio</string>
     <string name="t_search_audio_language_hint">Encontra mais lançamentos no teu idioma de áudio (ex. portuguese). Gasta pedidos de API extra. Melhor com o TMDB ligado.</string>
+    <string name="t_skip_step">Salto</string>
+    <string name="t_skip_step_hint">Quanto salta cada toque em Esquerda ou Direita no leitor (toque duplo no telemóvel). Manter premido continua a acelerar.</string>
+    <string name="t_x_seconds_short">%1$d s</string>
+    <string name="t_catalogs_from_your_add_ons">Catálogos dos teus add-ons</string>
+    <string name="t_catalogs_from_your_add_ons_hint">Filas dos catálogos que os teus add-ons de fontes instalados já oferecem, sem os adicionar outra vez.</string>
+    <string name="t_no_add_on_catalogs">Nenhum dos teus add-ons oferece catálogos de filmes ou séries.</string>
 </resources>

@@ -1424,6 +1424,7 @@ class PlayerActivity : Activity() {
         val exo = player ?: return false
         if (!exo.isCurrentMediaItemSeekable || exo.duration <= 0) return false
         if (!seekPreview.active) {
+            seekPreview.stepMs = SkipStepPreferences(this).milliseconds
             if (!seekPreview.begin(exo.currentPosition, exo.duration)) return false
             resumeAfterSeek = exo.playWhenReady
             exo.pause()

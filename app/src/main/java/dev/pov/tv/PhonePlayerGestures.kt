@@ -53,8 +53,8 @@ internal class PhonePlayerGestures(
             val exo = player() ?: return false
             val third = surface.width / 3f
             when {
-                event.x < third -> skip(exo, -SKIP_MS)
-                event.x > third * 2 -> skip(exo, SKIP_MS)
+                event.x < third -> skip(exo, -SkipStepPreferences(surface.context).milliseconds)
+                event.x > third * 2 -> skip(exo, SkipStepPreferences(surface.context).milliseconds)
                 else -> { if (exo.isPlaying) exo.pause() else exo.play(); showControls() }
             }
             // The second tap of a double tap is ours; the player view only saw the first.
@@ -144,7 +144,8 @@ internal class PhonePlayerGestures(
         if (!exo.isCurrentMediaItemSeekable) return
         val target = (exo.currentPosition + by).coerceIn(0, if (exo.duration > 0) exo.duration else Long.MAX_VALUE)
         exo.seekTo(target)
-        show(if (by < 0) "⏪  10 s" else "10 s  ⏩")
+        val seconds = kotlin.math.abs(by) / 1000
+        show(if (by < 0) "⏪  $seconds s" else "$seconds s  ⏩")
         label.removeCallbacks(hideLabel); label.postDelayed(hideLabel, 700)
     }
 

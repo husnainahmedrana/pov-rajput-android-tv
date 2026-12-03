@@ -10,6 +10,8 @@ internal class DpadSeekPreview {
     private var duration = 0L
     private var direction = 0
     private var distanceInDirection = 0L
+    /** One press's skip (Settings → Playback → Skip step); a held key still climbs to 20 and 30 seconds. */
+    var stepMs = 10_000L
     val offsetSeconds get() = (position - origin) / 1000
     fun begin(current: Long, length: Long): Boolean {
         if (length <= 0) return false
@@ -23,9 +25,9 @@ internal class DpadSeekPreview {
         // Ten seconds a press (the viewer asked for it; seek previews change every 10 seconds too); a held key climbs
         // to 20 seconds after five minutes and 30 after fifteen, so it never races past the scene.
         val increment = when {
-            distanceInDirection >= 900_000 -> 30_000L
-            distanceInDirection >= 300_000 -> 20_000L
-            else -> 10_000L
+            distanceInDirection >= 900_000 -> maxOf(stepMs, 30_000L)
+            distanceInDirection >= 300_000 -> maxOf(stepMs, 20_000L)
+            else -> stepMs
         }
         val previous = position
         position = if (direction > 0) position + minOf(increment, duration - position) else position - minOf(increment, position)

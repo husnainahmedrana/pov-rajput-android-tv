@@ -1962,4 +1962,10 @@
     <string name="t_fill_missing_pieces_hint">Cuando faltan unas pocas partes de un lanzamiento en todos los proveedores, sigue con un breve fallo en lugar de detenerse (hasta 5 por vídeo).</string>
     <string name="t_search_audio_language">Buscar en tu idioma de audio</string>
     <string name="t_search_audio_language_hint">Encuentra más lanzamientos en tu idioma de audio (p. ej. castellano). Gasta consultas de API extra. Mejor con TMDB conectado.</string>
+    <string name="t_skip_step">Salto al avanzar</string>
+    <string name="t_skip_step_hint">Cuánto avanza o retrocede cada pulsación de Izquierda o Derecha en el reproductor (doble toque en móviles). Mantener pulsado sigue acelerando.</string>
+    <string name="t_x_seconds_short">%1$d s</string>
+    <string name="t_catalogs_from_your_add_ons">Catálogos de tus complementos</string>
+    <string name="t_catalogs_from_your_add_ons_hint">Filas de los catálogos que ya ofrecen tus complementos de fuentes instalados, sin añadirlos otra vez.</string>
+    <string name="t_no_add_on_catalogs">Ninguno de tus complementos ofrece catálogos de películas o series.</string>
 </resources>

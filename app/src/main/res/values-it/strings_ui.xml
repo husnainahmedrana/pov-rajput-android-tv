@@ -1962,4 +1962,10 @@
     <string name="t_fill_missing_pieces_hint">Quando alcune parti di una release mancano da tutti i provider, la riproduzione continua con un breve difetto invece di fermarsi (fino a 5 per video).</string>
     <string name="t_search_audio_language">Cerca nella tua lingua audio</string>
     <string name="t_search_audio_language_hint">Trova più release nella tua lingua audio (es. italian). Costa chiamate API in più. Meglio con TMDB collegato.</string>
+    <string name="t_skip_step">Salto</string>
+    <string name="t_skip_step_hint">Di quanto salta una pressione di Sinistra o Destra nel player (doppio tocco sul telefono). Tenendo premuto accelera ancora.</string>
+    <string name="t_x_seconds_short">%1$d s</string>
+    <string name="t_catalogs_from_your_add_ons">Cataloghi dei tuoi add-on</string>
+    <string name="t_catalogs_from_your_add_ons_hint">Righe dai cataloghi che i tuoi add-on di sorgenti installati offrono già, senza aggiungerli di nuovo.</string>
+    <string name="t_no_add_on_catalogs">Nessuno dei tuoi add-on offre cataloghi di film o serie.</string>
 </resources>

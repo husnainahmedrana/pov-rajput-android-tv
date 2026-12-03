@@ -189,6 +189,24 @@ class LinkDebrids internal constructor(
         return files.ifEmpty { null }
     }
 
+    /** One entry of a Premiumize cloud folder: a folder to open, or a file with its download link. */
+    data class PremiumizeItem(val id: String, val name: String, val folder: Boolean, val size: Long, val link: String)
+
+    /** The Premiumize cloud folder [id] (null: the top folder, where finished transfers land), folders first. */
+    fun premiumizeFolder(id: String?): List<PremiumizeItem> {
+        val key = keyFor("premiumize").takeIf { it.isNotBlank() } ?: throw IllegalStateException(L10n.tr(R.string.t_connect_a_debrid_service_in_settings, "Connect a debrid service in Settings."))
+        val response = json(transport.get(premiumizeUrl("folder/list" + (id?.let { "?id=${Net.encode(it)}" } ?: ""), key), emptyMap()))
+        if (response.optString("status") != "success")
+            throw IllegalStateException(response.optString("message").ifBlank { L10n.tr(R.string.t_the_debrid_service_returned_an_unreadable, "The debrid service returned an unreadable response.") })
+        val content = response.optJSONArray("content") ?: return emptyList()
+        return (0 until content.length()).mapNotNull { content.optJSONObject(it) }.mapNotNull { item ->
+            val folder = item.optString("type") == "folder"
+            val link = item.optString("link")
+            if (!folder && !isHttps(link)) return@mapNotNull null
+            PremiumizeItem(item.optString("id"), item.optString("name"), folder, item.optLong("size"), link)
+        }.sortedWith(compareBy({ !it.folder }, { it.name.lowercase() }))
+    }
+
     private fun premiumize(key: String, hash: String): List<DebridFile>? {
         val response = json(transport.form("POST", premiumizeUrl("transfer/directdl", key), emptyMap(), listOf("src" to magnet(hash))))
         if (response.optString("status") != "success") return null

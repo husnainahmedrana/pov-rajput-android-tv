@@ -20,6 +20,7 @@ internal class NativeTrailerSource {
     private val http = OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
         .readTimeout(12,TimeUnit.SECONDS).callTimeout(15,TimeUnit.SECONDS).build()
     private var key: String? = null
+    private var visitor: String? = null
     private var keyAt = 0L
     @Volatile private var blockedUntil = 0L
     private val cache = linkedMapOf<String, Pair<Long,Source>>()
@@ -36,27 +37,43 @@ internal class NativeTrailerSource {
         if (key == null || now - keyAt !in 0..10_800_000L) {
             val html = request(Request.Builder().url("https://www.youtube.com/watch?v=$id&hl=en").build()) ?: return null
             key = Regex("\"INNERTUBE_API_KEY\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+            visitor = Regex("\"VISITOR_DATA\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)
             keyAt = now
         }
         val apiKey = key ?: return null
-        val client = JSONObject().put("clientName","ANDROID").put("clientVersion","20.10.35")
-            .put("osName","Android").put("osVersion","14").put("androidSdkVersion",34)
-            .put("platform","MOBILE").put("hl","en").put("gl","US")
-        val body = JSONObject().put("videoId",id).put("context",JSONObject().put("client",client))
-        val response = request(Request.Builder().url("https://www.youtube.com/youtubei/v1/player?key=${Net.encode(apiKey)}")
-            .header("User-Agent",UA).header("X-Youtube-Client-Name","3")
-            .header("X-Youtube-Client-Version","20.10.35")
-            .post(body.toString().toRequestBody("application/json".toMediaType())).build()) ?: return null
-        val source = parse(JSONObject(response), useVp9, language) ?: return null
+        // visionOS first: since late 2026 YouTube cuts the Android and iOS clients' stream links off after ~5 MB (a 403
+        // partway into the trailer) unless a proof-of-origin token is sent; the visionOS client's links play to the end.
+        // The Android client stays as the fallback.
+        val source = CLIENTS.firstNotNullOfOrNull { client -> player(apiKey, id, client)?.let { parse(it, useVp9, language, client.userAgent) } } ?: return null
         cache[cacheKey] = now to source
         while (cache.size > 12) cache.remove(cache.keys.first())
         return source
+    }
+    private fun player(apiKey: String, id: String, client: Client): JSONObject? {
+        val body = JSONObject().put("videoId",id).put("contentCheckOk",true).put("racyCheckOk",true)
+            .put("context",JSONObject().put("client",client.context()))
+            .put("playbackContext",JSONObject().put("contentPlaybackContext",JSONObject().put("html5Preference","HTML5_PREF_WANTS")))
+        val builder = Request.Builder().url("https://www.youtube.com/youtubei/v1/player?key=${Net.encode(apiKey)}")
+            .header("User-Agent",client.userAgent).header("X-Youtube-Client-Name",client.id)
+            .header("X-Youtube-Client-Version",client.version).header("Origin","https://www.youtube.com")
+            .header("Accept-Language","en-US,en;q=0.9")
+        visitor?.let { builder.header("X-Goog-Visitor-Id", it) }
+        val response = request(builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()) ?: return null
+        return runCatching { JSONObject(response) }.getOrNull()?.takeIf { it.optJSONObject("playabilityStatus")?.optString("status") == "OK" }
     }
     private fun request(request: Request): String? = http.newCall(request).execute().use {
         if (it.code == 429) blockedUntil = System.currentTimeMillis()+600_000
         if (it.isSuccessful) it.body?.string() else null
     }
+    internal class Client(val id: String, val version: String, val userAgent: String, private val fields: Map<String, Any>) {
+        fun context() = JSONObject(fields + mapOf("clientVersion" to version, "hl" to "en", "gl" to "US"))
+    }
     companion object {
+        internal val CLIENTS = listOf(
+            Client("101", "1.02", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+                mapOf("clientName" to "VISIONOS", "deviceMake" to "Apple", "deviceModel" to "RealityDevice17,1", "osName" to "visionOS", "osVersion" to "26.5.23O471")),
+            Client("3", "20.10.35", "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip",
+                mapOf("clientName" to "ANDROID", "osName" to "Android", "osVersion" to "14", "androidSdkVersion" to 34, "platform" to "MOBILE")))
         private const val UA = "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip"
         private const val VP9 = "video/x-vnd.on2.vp9"
         private val VP9_MIME = Regex("""^video/webm;\s*codecs="?vp9"?$""")
@@ -74,7 +91,7 @@ internal class NativeTrailerSource {
          * dubs, YouTube's automatic ones among them), and the default one follows the viewer YouTube was told of
          * (English here): with a [language], that language's track is taken when there is one.
          */
-        fun parse(response: JSONObject, vp9: Boolean = false, language: String = ""): Source? {
+        fun parse(response: JSONObject, vp9: Boolean = false, language: String = "", userAgent: String = UA): Source? {
             if (response.optJSONObject("playabilityStatus")?.optString("status") != "OK") return null
             val streaming = response.optJSONObject("streamingData") ?: return null
             val candidates = mutableListOf<Pair<Int,Source>>()
@@ -101,9 +118,9 @@ internal class NativeTrailerSource {
                         val trackLanguage = track?.optString("id").orEmpty().substringBefore('.').substringBefore('-').lowercase()
                         if (wanted.isNotEmpty() && trackLanguage == wanted) inLanguage += f.optInt("bitrate") to Audio(address,length)
                     } else if (height in 144..720 && mime.contains("avc1")) {
-                        candidates += height * 2 to Source(address,length,UA)
+                        candidates += height * 2 to Source(address,length,userAgent)
                     } else if (vp9 && height in 144..720 && VP9_MIME.matches(mime)) {
-                        candidates += height * 2 + 1 to Source(address,length,UA)
+                        candidates += height * 2 + 1 to Source(address,length,userAgent)
                     }
                 }
             }

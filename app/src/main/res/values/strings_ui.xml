@@ -1962,4 +1962,10 @@
     <string name="t_fill_missing_pieces_hint">When a few pieces of a release are gone from every provider, play on with a short glitch instead of stopping (up to 5 per video).</string>
     <string name="t_search_audio_language">Search in your audio language</string>
     <string name="t_search_audio_language_hint">Finds more releases in your audio language (e.g. castellano). Costs extra API hits. Better with TMDB connected.</string>
+    <string name="t_skip_step">Skip step</string>
+    <string name="t_skip_step_hint">How far one press of Left or Right skips in the player (a double-tap on phones). Holding the key still speeds up.</string>
+    <string name="t_x_seconds_short">%1$d s</string>
+    <string name="t_catalogs_from_your_add_ons">Catalogs from your add-ons</string>
+    <string name="t_catalogs_from_your_add_ons_hint">Rows from catalogs that your installed source add-ons already offer, without adding them again.</string>
+    <string name="t_no_add_on_catalogs">None of your add-ons offers movie or TV catalogs.</string>
 </resources>

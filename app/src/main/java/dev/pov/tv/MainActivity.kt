@@ -1538,6 +1538,7 @@ class MainActivity : Activity() {
             settingsRow(addons, addon.name, "${addon.catalogs.size} ${if (addon.catalogs.size == 1) "row" else "rows"}", getString(R.string.t_select_to_choose_its_rows_or)) { catalogAddonActions(addon) }
         }
         settingsRow(addons, getString(R.string.t_add_catalog_add_on), "", getString(R.string.t_paste_a_stremio_catalog_add_on)) { addCatalogAddon() }
+        settingsRow(addons, getString(R.string.t_catalogs_from_your_add_ons), "", getString(R.string.t_catalogs_from_your_add_ons_hint)) { catalogsFromSourceAddons() }
 
         val mdb = settingsGroup(getString(R.string.mdbl_group), "library")
         val mdbConnected = store.get(MdbListRatings.KEY).isNotBlank()
@@ -1615,6 +1616,33 @@ class MainActivity : Activity() {
                 if (catalogs.isEmpty()) toast(getString(R.string.t_x_has_no_movie_or_tv, name))
                 else pickAddonCatalogs(null, url, name, catalogs)
             }
+        }
+    }
+
+    /**
+     * Catalogs that the viewer's source add-ons (Settings → Add-ons) also offer, so one installed add-on gives both links
+     * and Home rows without adding it a second time. Add-ons already added as catalog add-ons are left out.
+     */
+    private fun catalogsFromSourceAddons() {
+        val added = catalogAddons.load().map { it.address }.toSet()
+        val providers = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
+            .filter { SourceProviders.endpoint(it.address) !in added }.distinctBy { SourceProviders.endpoint(it.address) }
+        if (providers.isEmpty()) { toast(getString(R.string.t_no_add_on_catalogs)); return }
+        load(generation, {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(providers.size.coerceIn(1, 6))
+            try {
+                providers.map { provider -> pool.submit(java.util.concurrent.Callable { runCatching { provider to catalogAddons.inspect(provider.address) }.getOrNull() }) }
+                    .mapNotNull { runCatching { it.get(20, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() }
+                    .filter { (_, found) -> found.second.isNotEmpty() }
+            } finally { pool.shutdownNow() }
+        }) { offers ->
+            if (offers.isEmpty()) { toast(getString(R.string.t_no_add_on_catalogs)); return@load }
+            val names = offers.map { (provider, found) -> "${found.first.ifBlank { provider.name }}  ·  ${found.second.size}" }
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_catalogs_from_your_add_ons))
+                .setItems(names.toTypedArray()) { _, index ->
+                    val (provider, found) = offers[index]
+                    pickAddonCatalogs(null, provider.address, found.first.ifBlank { provider.name }, found.second)
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
     }
 
@@ -6370,7 +6398,7 @@ class MainActivity : Activity() {
      * their manifests). With only one of them, it opens straight away.
      */
     private fun selectedCloud() {
-        val services = DebridServices.connected(store).filter { it in DebridServices.TRANSFERS }
+        val services = DebridServices.connected(store).filter { it in DebridServices.LIBRARIES }
         current = { selectedCloud() }; destination = "library"; refreshNavigation()
         val id = page(getString(R.string.t_library), getString(R.string.t_your_debrid_clouds_and_add_on))
         val providers = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
@@ -6384,6 +6412,7 @@ class MainActivity : Activity() {
                     nzbLibraries.isNotEmpty() -> openStreamNzbLibrary(nzbLibraries.first(), replace = true)
                     altLibraries.isNotEmpty() -> openAltMountLibrary(altLibraries.first(), replace = true)
                     services.first() == "offcloud" -> offcloudCloud()
+                    services.first() == "premiumize" -> premiumizeCloud(null, DebridServices.name("premiumize"))
                     else -> cloud("torrents")
                 }
                 return@read
@@ -6391,7 +6420,7 @@ class MainActivity : Activity() {
             if (services.isEmpty() && libraries.isEmpty() && nzbLibraries.isEmpty() && altLibraries.isEmpty()) body.addView(button(getString(R.string.t_connect_a_debrid_service_in_settings)) { navigate { debridServicesPage() } }, margin(-1, 44))
             services.forEach { service ->
                 body.addView(button(getString(R.string.t_x_cloud, DebridServices.name(service))) {
-                    navigate { if (service == "offcloud") offcloudCloud() else cloud("torrents") }
+                    navigate { when (service) { "offcloud" -> offcloudCloud(); "premiumize" -> premiumizeCloud(null, DebridServices.name(service)); else -> cloud("torrents") } }
                 }, margin(-1, 44, bottom = 8))
             }
             libraries.forEach { library ->
@@ -6709,6 +6738,27 @@ class MainActivity : Activity() {
             }) else {
                 val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
                 downloads.forEach { download -> choices.addChoice(cloudRow("offcloud:${download.id}", download.name, download.status) { open(download) }) }
+            }
+            focusAfterRender(id)
+        }
+    }
+
+    /** A Premiumize cloud folder ([folderId] null: the top one): folders open, video files play. */
+    private fun premiumizeCloud(folderId: String?, title: String) {
+        current = { premiumizeCloud(folderId, title) }
+        if (folderId == null) { destination = "library"; refreshNavigation() }
+        val id = page(title, getString(R.string.t_choose_a_video_file))
+        val api = LinkDebrids(store)
+        read(id, { api.premiumizeFolder(folderId) }) { items ->
+            val shown = items.filter { it.folder || Regex("\\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mpg|mpeg)$", RegexOption.IGNORE_CASE).containsMatchIn(it.name) }
+            if (shown.isEmpty()) body.addView(text(getString(R.string.t_no_playable_video_files_are_available), 15, muted))
+            val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
+            shown.forEach { item ->
+                choices.addChoice(cloudRow("premiumize:${item.id}", item.name,
+                    if (item.folder) "📁" else if (item.size > 0) "${item.size / (1024 * 1024)} MB" else DebridServices.name("premiumize")) {
+                    if (item.folder) navigate { premiumizeCloud(item.id, item.name) }
+                    else play(item.link, item.name, null, "premiumize:${item.id}", "premiumize")
+                })
             }
             focusAfterRender(id)
         }
@@ -9017,6 +9067,14 @@ class MainActivity : Activity() {
                     }.setNegativeButton(getString(R.string.t_cancel), null).show()
             }
 
+            val skipStep = SkipStepPreferences(this)
+            settingsRow(playback, getString(R.string.t_skip_step), getString(R.string.t_x_seconds_short, skipStep.seconds), getString(R.string.t_skip_step_hint)) {
+                val options = SkipStepPreferences.OPTIONS
+                AlertDialog.Builder(this).setTitle(getString(R.string.t_skip_step))
+                    .setSingleChoiceItems(options.map { getString(R.string.t_x_seconds_short, it) }.toTypedArray(), options.indexOf(skipStep.seconds)) { dialog, index ->
+                        SkipStepPreferences(this).seconds = options[index]; dialog.dismiss(); refreshSettings()
+                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
+            }
             settingsToggle(playback, getString(R.string.t_mini_player), getString(R.string.t_leaving_the_player_keeps_the_video),
                 MiniPlayerPreferences(this).enabled) { on -> MiniPlayerPreferences(this).enabled = on }
             settingsToggle(playback, getString(R.string.t_skip_buttons_2), getString(R.string.t_skip_intro_skip_recap_and_skip) +

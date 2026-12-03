@@ -406,7 +406,7 @@ object InAppPlaybackSession {
                 quickStartIf = ::heavyVideo).also { guard -> loadGuard = guard.takeIf { dev.pov.tv.data.UsenetLinks.isNzb(playing) } })
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
-            .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
+            .setSeekBackIncrementMs(SkipStepPreferences(application!!).milliseconds).setSeekForwardIncrementMs(SkipStepPreferences(application!!).milliseconds).build()
         player = exo
         // Match frame rate: Off keeps the TV as it is; otherwise Android may switch where it's seamless. "Always" is
         // done by the player screen itself (FrameRateMatch), which asks the TV for a fitting display mode.

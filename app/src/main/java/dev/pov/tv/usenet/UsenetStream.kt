@@ -61,6 +61,9 @@ class UsenetStream(
     private var readSinceJump = 0L
     /** After a far jump: the article the player waits on; once it has come, the read-ahead opens ([read]). */
     private var firstPending = -1
+    /** Where the last far jump landed, and whether the line was fast then ([FAST_LINE]): the next few articles get early backup copies. */
+    private var jumpedAt = -1
+    private var jumpedFast = false
     /** Second copies of the articles right after the last jump, asked at once ([schedule]); [await] takes them. */
     private val early = HashMap<Int, Fetch>()
     /** Diagnostics: the last far jump (article, when), to log how soon the articles after it arrive. */
@@ -199,7 +202,7 @@ class UsenetStream(
             // and seek-preview peeks keep the usual delay before a backup copy.
             val cold = !PeekReads.active && synchronized(lock) { slots[index]?.cancelled ?: true }
             val (segment, ready) = synchronized(lock) { filled[index] }?.let { it to it.size }
-                ?: try { await(index, hedgeMs = if (cold) 0 else HEDGE_MS, position = position, length = length) }
+                ?: try { await(index, hedgeMs = if (cold) 0 else jumpHedge(index), position = position, length = length) }
                     catch (error: MissingArticleException) { fillHole(index, error) }
             // The jump's first article is here: now the rest of the read-ahead goes out ([schedule], JUMP_FIRST).
             if (synchronized(lock) { (firstPending == index).also { if (it) firstPending = -1 } }) schedule(index, force = true)
@@ -267,6 +270,15 @@ class UsenetStream(
         if (widen) schedule(index, force = true)
     }
 
+    /**
+     * Backup-copy delay for an article the player waits on. On a fast line the few articles right after a far jump
+     * get their copy after FAST_JUMP_HEDGE_MS: one slow connection (700 KB in 4.4 s, 6871 logs) held a 4K seek's
+     * next five articles until 5.2 s while the line had room for a second copy.
+     */
+    private fun jumpHedge(index: Int): Long = synchronized(lock) {
+        if (jumpedFast && jumpedAt >= 0 && index - jumpedAt in 1..JUMP_BATCH_MIN) FAST_JUMP_HEDGE_MS else HEDGE_MS
+    }
+
     /** Keeps the articles after [index] downloading and lets go of those far from it. */
     private fun schedule(index: Int, force: Boolean = false) {
         synchronized(lock) {
@@ -291,7 +303,10 @@ class UsenetStream(
             //    and with 40 read-ahead articles out on a 30 Mbit/s line the awaited one took 5–9 s; with 3 the next
             //    ones came too late (6765). A fast line asks the whole window at once. Then the window opens ([read]).
             val ahead = when {
-                !near && index > 1 && !force -> { firstPending = index; jumpBatch(pool.lineRate(), pool.pingMs(), partSize, window) }
+                !near && index > 1 && !force -> {
+                    firstPending = index; jumpedAt = index; jumpedFast = pool.lineRate() >= FAST_LINE
+                    jumpBatch(pool.lineRate(), pool.pingMs(), partSize, window, pool.connections)
+                }
                 widened -> window
                 else -> minOf(window, if (scheduled < 0 && index == 0) START_WINDOW else JUMP_WINDOW)
             }
@@ -411,6 +426,10 @@ class UsenetStream(
         // 1 s, not 2.5: every article in flight shares the line, so 22 out at a jump (a 2.5 s batch plus copies) made
         // the awaited one take 3.7–4.8 s on a 38 Mbit/s line (6767, 2026-11-29); the player waits on about six.
         private const val JUMP_BATCH_MS = 1_000L
+        /** A line this fast (bytes/s, 50 Mbit/s) is held back by each far server connection, not by its own speed. */
+        internal const val FAST_LINE = 50_000_000L / 8
+        /** Backup-copy delay for the articles right after a jump on a [FAST_LINE]. */
+        private const val FAST_JUMP_HEDGE_MS = 1_500L
         /** The first batch before the line's speed is known (the first seek of a session). */
         private const val JUMP_BATCH_UNKNOWN = 8
         /** About what the player reads after a jump before it plays (+0…+5 in the logs). */
@@ -424,11 +443,14 @@ class UsenetStream(
          * travel, and again when the window opens), at least [JUMP_BATCH_MIN], at most the whole [window] (a fast line
          * gets everything at once). Measured speeds and pings, so it fits any line, not one person's.
          */
-        internal fun jumpBatch(rateBytesPerSecond: Long, pingMs: Long, partSize: Long, window: Int): Int {
+        internal fun jumpBatch(rateBytesPerSecond: Long, pingMs: Long, partSize: Long, window: Int, connections: Int = 0): Int {
             if (window <= JUMP_BATCH_MIN) return window
             if (rateBytesPerSecond <= 0 || partSize <= 0) return minOf(window, JUMP_BATCH_UNKNOWN)
             val fits = rateBytesPerSecond * (JUMP_BATCH_MS + pingMs.coerceIn(0, MAX_PING_MS)) / 1000 / partSize
-            return fits.coerceIn(JUMP_BATCH_MIN.toLong(), window.toLong()).toInt()
+            // A fast line: each connection to a far server brings only 1–5 Mbit/s (a 4K seek got 28 Mbit/s of a
+            // 64 Mbit/s line with 13 of 20 connections busy, 2026-12-04), so every connection gets an article.
+            val floor = if (rateBytesPerSecond >= FAST_LINE) maxOf(JUMP_BATCH_MIN, connections) else JUMP_BATCH_MIN
+            return fits.coerceIn(floor.toLong(), maxOf(floor, window).toLong()).toInt().coerceAtMost(window)
         }
     }
 }

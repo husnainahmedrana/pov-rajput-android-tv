@@ -1962,4 +1962,10 @@
     <string name="t_fill_missing_pieces_hint">Quand quelques morceaux d\'une version manquent chez tous les fournisseurs, la lecture continue avec un bref défaut au lieu de s\'arrêter (jusqu\'à 5 par vidéo).</string>
     <string name="t_search_audio_language">Chercher dans votre langue audio</string>
     <string name="t_search_audio_language_hint">Trouve plus de versions dans votre langue audio (ex. french). Coûte des requêtes API en plus. Mieux avec TMDB connecté.</string>
+    <string name="t_skip_step">Saut</string>
+    <string name="t_skip_step_hint">De combien un appui sur Gauche ou Droite saute dans le lecteur (double appui sur téléphone). Maintenir la touche accélère toujours.</string>
+    <string name="t_x_seconds_short">%1$d s</string>
+    <string name="t_catalogs_from_your_add_ons">Catalogues de vos add-ons</string>
+    <string name="t_catalogs_from_your_add_ons_hint">Des rangées à partir des catalogues que vos add-ons de sources installés proposent déjà, sans les ajouter à nouveau.</string>
+    <string name="t_no_add_on_catalogs">Aucun de vos add-ons ne propose de catalogue de films ou de séries.</string>
 </resources>

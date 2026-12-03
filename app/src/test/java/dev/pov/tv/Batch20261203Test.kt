@@ -138,4 +138,43 @@ class Batch20261203Test {
         assertTrue("es" in SourceLanguages.detect("Film.2024.1080p.SPANiSH.WEB-DL.x264").audio)
         assertTrue("es" in SourceLanguages.detect("Film.2024.MULTi.Spanish.English.Subs.1080p").audio)
     }
+
+    @Test fun `the Premiumize cloud lists folders first, then files with links, and opens subfolders by id`() {
+        val asked = ArrayList<String>()
+        val transport = object : dev.pov.tv.data.LinkTransport {
+            override fun get(url: String, headers: Map<String, String>): String {
+                asked += url
+                return if ("id=" in url) """{"status":"success","content":[{"id":"f9","name":"Episode 1.mkv","type":"file","size":1073741824,"link":"https://dl.premiumize.me/x/ep1.mkv"}]}"""
+                else """{"status":"success","content":[
+                    {"id":"a1","name":"zeta.mkv","type":"file","size":2147483648,"link":"https://dl.premiumize.me/x/zeta.mkv"},
+                    {"id":"d1","name":"Show S01","type":"folder"},
+                    {"id":"bad","name":"plain.mkv","type":"file","size":1,"link":"http://insecure.example/plain.mkv"}]}"""
+            }
+            override fun delete(url: String, headers: Map<String, String>) = error("Unexpected request")
+            override fun form(method: String, url: String, headers: Map<String, String>, fields: List<Pair<String, String>>) = error("Unexpected request")
+            override fun json(method: String, url: String, headers: Map<String, String>, body: org.json.JSONObject) = error("Unexpected request")
+        }
+        val api = dev.pov.tv.data.LinkDebrids({ if (it == "premiumize") "synthetic-key" else "" }, { _, _ -> }, transport)
+        val top = api.premiumizeFolder(null)
+        assertEquals(listOf("Show S01", "zeta.mkv"), top.map { it.name })
+        assertTrue(top[0].folder); assertEquals("https://dl.premiumize.me/x/zeta.mkv", top[1].link)
+        assertEquals("https://www.premiumize.me/api/folder/list?apikey=synthetic-key", asked[0])
+        assertEquals(listOf("Episode 1.mkv"), api.premiumizeFolder("d1").map { it.name })
+        assertEquals("https://www.premiumize.me/api/folder/list?id=d1&apikey=synthetic-key", asked[1])
+        assertTrue("premiumize" in dev.pov.tv.data.DebridServices.LIBRARIES)
+        assertFalse("premiumize" in dev.pov.tv.data.DebridServices.TRANSFERS)
+    }
+
+    @Test fun `the skip step sets one press, and a held key still climbs to 20 and 30 seconds`() {
+        val seek = DpadSeekPreview().apply { stepMs = 30_000L }
+        seek.begin(0, 3_600_000)
+        assertEquals(30_000L, seek.step(1))
+        val small = DpadSeekPreview().apply { stepMs = 5_000L }
+        small.begin(0, 3_600_000)
+        assertEquals(5_000L, small.step(1))
+        repeat(80) { small.step(1) }                                      // past five minutes held
+        val before = small.position; small.step(1)
+        assertEquals(20_000L, small.position - before)
+        assertEquals(listOf(5, 10, 15, 30, 60), SkipStepPreferences.OPTIONS)
+    }
 }
