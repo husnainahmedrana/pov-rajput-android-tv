@@ -1950,4 +1950,16 @@
     <string name="t_trailer_language">"Langue des bandes-annonces"</string>
     <string name="t_trailer_language_hint">"Bandes-annonces dans cette langue quand il y en a, sinon l\'anglaise. Avec une clé TMDB, elles viennent de TMDB ; sans, de la recherche YouTube."</string>
     <string name="t_trailer_language_auto">"Automatique · anglais"</string>
+    <string name="t_forced_only_subtitles">Forcés uniquement (panneaux et répliques étrangères)</string>
+    <string name="t_not_released_yet">Pas encore sorti</string>
+    <string name="t_search_unreleased_message">La date de diffusion de cet épisode n\'est pas encore arrivée. Les saisons sortent parfois en entier d\'un coup, il y a donc peut-être déjà des liens.</string>
+    <string name="t_search_anyway">Chercher quand même</string>
+    <string name="t_up_next_x">À suivre · %1$s</string>
+    <string name="t_up_next_on_home">À suivre sur l\'accueil</string>
+    <string name="t_up_next_on_home_hint">Une rangée sous Reprendre avec l\'épisode suivant de chaque série que vous regardez sur Trakt, WeTrakr ou Simkl.</string>
+    <string name="t_usenet_holes_filled">Quelques secondes endommagées de cette version ont été sautées.</string>
+    <string name="t_fill_missing_pieces">Combler les morceaux manquants</string>
+    <string name="t_fill_missing_pieces_hint">Quand quelques morceaux d\'une version manquent chez tous les fournisseurs, la lecture continue avec un bref défaut au lieu de s\'arrêter (jusqu\'à 5 par vidéo).</string>
+    <string name="t_search_audio_language">Chercher dans votre langue audio</string>
+    <string name="t_search_audio_language_hint">Trouve plus de versions dans votre langue audio (ex. french). Coûte des requêtes API en plus. Mieux avec TMDB connecté.</string>
 </resources>

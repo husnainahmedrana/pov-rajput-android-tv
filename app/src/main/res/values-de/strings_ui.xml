@@ -1950,4 +1950,16 @@
     <string name="t_trailer_language">"Trailer-Sprache"</string>
     <string name="t_trailer_language_hint">"Trailer in dieser Sprache, wenn es einen gibt, sonst der englische. Mit einem TMDB-Schlüssel von TMDB, ohne über die YouTube-Suche."</string>
     <string name="t_trailer_language_auto">"Automatisch · Englisch"</string>
+    <string name="t_forced_only_subtitles">Nur erzwungene (Schilder und fremdsprachige Stellen)</string>
+    <string name="t_not_released_yet">Noch nicht erschienen</string>
+    <string name="t_search_unreleased_message">Das angegebene Ausstrahlungsdatum dieser Folge liegt noch in der Zukunft. Manchmal erscheinen ganze Staffeln auf einmal, daher gibt es vielleicht schon Links.</string>
+    <string name="t_search_anyway">Trotzdem suchen</string>
+    <string name="t_up_next_x">Als Nächstes · %1$s</string>
+    <string name="t_up_next_on_home">Als Nächstes auf der Startseite</string>
+    <string name="t_up_next_on_home_hint">Eine Reihe unter Weiterschauen mit der nächsten Folge jeder Serie, die du auf Trakt, WeTrakr oder Simkl schaust.</string>
+    <string name="t_usenet_holes_filled">Ein paar beschädigte Sekunden dieses Releases wurden übersprungen.</string>
+    <string name="t_fill_missing_pieces">Fehlende Teile auffüllen</string>
+    <string name="t_fill_missing_pieces_hint">Wenn bei allen Anbietern ein paar Teile eines Releases fehlen, läuft das Video mit einem kurzen Aussetzer weiter, statt anzuhalten (bis zu 5 pro Video).</string>
+    <string name="t_search_audio_language">In deiner Audiosprache suchen</string>
+    <string name="t_search_audio_language_hint">Findet mehr Releases in deiner Audiosprache (z. B. german). Kostet zusätzliche API-Abrufe. Besser mit verbundenem TMDB.</string>
 </resources>

@@ -170,16 +170,53 @@ class TraktApi internal constructor(
             }.sortedByDescending { it.third }.map { (identity, progress, _) -> identity to progress }
         } finally { pool.shutdownNow() }
     }
-    /** Trakt's Up Next. Apps without that access get an empty row instead of an error. */
-    override fun nextEpisodes(): List<PlaybackIdentity> = try {
-        pages(UP_NEXT, maxPages = 2).mapNotNull { row ->
-            val show = row.optJSONObject("show") ?: return@mapNotNull null
-            val next = row.optJSONObject("progress")?.optJSONObject("next_episode") ?: return@mapNotNull null
-            val media = media(show, "series") ?: return@mapNotNull null
-            val season = next.optInt("season", -1); val number = next.optInt("number", -1)
-            if (season < 0 || number <= 0) null else PlaybackIdentity(media.imdbId, "series", media.title, season, number)
+    /**
+     * Up Next: the next episode of each show being watched. Trakt's own Up Next list is only open to some apps; for the
+     * rest it is built from the public calls Trakt's own site uses: the shows watched most recently, then each one's
+     * watched progress, whose next episode is the one to play.
+     */
+    override fun nextEpisodes(): List<PlaybackIdentity> {
+        fun log(message: String) { runCatching { android.util.Log.i("PovUpNext", message) } }
+        if (!upNextRefused) try {
+            val listed = pages(UP_NEXT, maxPages = 2).mapNotNull { row ->
+                nextEpisode(row.optJSONObject("show"), row.optJSONObject("progress")?.optJSONObject("next_episode"))
+            }.also { log("Trakt up_next: ${it.size} episodes") }
+            // Trakt answers this list empty for most apps (it isn't refused, just empty): build it from watched shows then.
+            if (listed.isNotEmpty()) return listed
+        } catch (error: ApiException) {
+            log("Trakt up_next refused (${error.code}): building it from watched shows")
+            if (error.code in setOf(401, 403, 404, 405, 501)) upNextRefused = true else throw error
         }
-    } catch (error: ApiException) { if (error.code in setOf(401, 403, 404, 501)) emptyList() else throw error }
+        return try { builtUpNext().also { log("Trakt built up next: ${it.size} episodes") } }
+        catch (error: Exception) { log("Trakt built up next failed: ${error.message}"); throw error }
+    }
+
+    private fun nextEpisode(show: JSONObject?, next: JSONObject?): PlaybackIdentity? {
+        val media = media(show ?: return null, "series") ?: return null
+        val season = next?.optInt("season", -1) ?: return null; val number = next.optInt("number", -1)
+        return if (season <= 0 || number <= 0) null else PlaybackIdentity(media.imdbId, "series", media.title, season, number)
+    }
+
+    /** The [UP_NEXT_SHOWS] shows watched last, newest first, each with its next unwatched episode (finished shows drop out). */
+    private fun builtUpNext(): List<PlaybackIdentity> {
+        val shows = pages(WATCHED_SHOWS, paginated = false)
+            .sortedByDescending { it.optString("last_watched_at") }
+            .mapNotNull { row -> row.optJSONObject("show")?.takeIf { it.optJSONObject("ids")?.optLong("trakt", 0L) ?: 0L > 0 } }
+            .take(UP_NEXT_SHOWS)
+        if (shows.isEmpty()) return emptyList()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            return shows.map { show -> pool.submit(java.util.concurrent.Callable {
+                val path = "$SHOW_PROGRESS${show.getJSONObject("ids").getLong("trakt")}/progress/watched?hidden=false&specials=false&count_specials=false"
+                val progress = once(path) { listOf(parseObject(request(path))) }.firstOrNull()
+                nextEpisode(show, progress?.optJSONObject("next_episode"))
+            }) }.mapNotNull { task ->
+                // One show failing (removed from Trakt, a hiccup) costs only its card; a pause from Trakt stops the row.
+                try { task.get() } catch (error: java.util.concurrent.ExecutionException) {
+                    val cause = error.cause; if (cause is ApiException && cause.code == 429) throw cause; null }
+            }
+        } finally { pool.shutdownNow() }
+    }
 
     /** Playback rows carry `movie`, or `episode` plus its `show`. */
     internal fun identity(item: JSONObject): PlaybackIdentity? {
@@ -204,7 +241,7 @@ class TraktApi internal constructor(
         return MediaItemData(id, type, title, year)
     }
     override fun refreshCaches() = cache.clear()
-    override fun refreshContinueWatching() = forget(PLAYING, UP_NEXT)
+    override fun refreshContinueWatching() = forget(PLAYING, UP_NEXT, WATCHED_SHOWS, SHOW_PROGRESS)
 
     override fun watchedStamp(): String {
         val activity = parseObject(request("/sync/last_activities"))
@@ -300,7 +337,7 @@ class TraktApi internal constructor(
         val accepted = if (action == "stop") setOf("pause", "scrobble") else setOf(action)
         if (result.optString("action") !in accepted) throw ApiException(422, L10n.tr(R.string.t_trakt_did_not_accept_this_playback, "Trakt did not accept this playback update."))
         // A finished play changes watched history and watchlists; a start or pause only the progress rows.
-        if (result.optString("action") == "scrobble") cache.clear() else forget(PLAYING, UP_NEXT)
+        if (result.optString("action") == "scrobble") cache.clear() else forget(PLAYING, UP_NEXT, WATCHED_SHOWS, SHOW_PROGRESS)
     }
 
     private fun ids(identity: PlaybackIdentity) = JSONObject().put("ids", JSONObject().put("imdb", identity.imdbId))
@@ -423,7 +460,12 @@ class TraktApi internal constructor(
         else throw ApiException(0, L10n.tr(R.string.t_this_trakt_list_is_too_large, "This Trakt list is too large to load at once. Open it on trakt.tv."))
     }
     private fun forget(vararg prefixes: String) { cache.keys.removeIf { key -> prefixes.any { key.substringAfter(':').startsWith(it) } } }
-    private fun ttl(path: String) = if (path.startsWith(PLAYING) || path.startsWith(UP_NEXT)) 120_000L else 15 * 60_000L
+    private fun ttl(path: String) = when {
+        path.startsWith(PLAYING) || path.startsWith(UP_NEXT) -> 120_000L
+        // Up Next built by hand: about 21 reads, so kept longer; watching or scrobbling clears it anyway.
+        path.startsWith(WATCHED_SHOWS) || path.startsWith(SHOW_PROGRESS) -> 10 * 60_000L
+        else -> 15 * 60_000L
+    }
 
     private fun validate(identity: PlaybackIdentity) {
         require(identity.imdbId.matches(Regex("tt[0-9]{5,12}")) && identity.type in setOf("movie", "series")) { "A matched movie or TV episode is required for Trakt." }
@@ -450,6 +492,12 @@ class TraktApi internal constructor(
         private const val PAGE = 100
         private const val PLAYING = "/sync/playback/"
         private const val UP_NEXT = "/sync/progress/up_next"
+        private const val WATCHED_SHOWS = "/sync/watched/shows?extended=noseasons"
+        private const val SHOW_PROGRESS = "/shows/"
+        /** Shows read for a built Up Next: one progress read each, well inside Trakt's 500 reads per 5 minutes. */
+        internal const val UP_NEXT_SHOWS = 20
+        /** Trakt refused its Up Next list to this app (it is not open to every app); asked again after a restart. */
+        @Volatile private var upNextRefused = false
         private val stateLock = Any()
         private val refreshLock = Any()
         private val writeLock = Any()

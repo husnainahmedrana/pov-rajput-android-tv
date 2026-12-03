@@ -70,17 +70,33 @@ class UsenetStream(
     private var assumed = false
     @Volatile private var closed = false
     private val last = segments.size - 1
+    /** Set once the video is open (never while opening reads headers): may fill articles lost everywhere ([HolePolicy]). */
+    @Volatile var holes: HolePolicy? = null
+    /** Articles filled with zeros, by index: later reads of them get the same zeros at once. */
+    private val filled = HashMap<Int, Segment>()
     val prepared: Boolean get() = size >= 0
 
     /** Fetches the first article to learn the file's size and part size. */
-    fun prepare() {
+    fun prepare() = prepare(hedgeMs = 0)
+
+    /**
+     * The first [count] bytes, from the first article alone (no read-ahead), asked on one connection with the usual
+     * delay before a backup copy: for telling many files apart cheaply ([Par2Names]).
+     */
+    fun head(count: Int): ByteArray {
+        prepare(hedgeMs = HEDGE_MS)
+        val first = synchronized(lock) { slots[0]?.result } ?: await(0, hedgeMs = HEDGE_MS).first
+        return first.data.copyOf(minOf(count, first.size))
+    }
+
+    private fun prepare(hedgeMs: Long) {
         if (prepared) return
         require(segments.isNotEmpty()) { "The NZB lists no articles." }
         // The first article on two connections at once: whichever arrives first is used. Nothing plays before it,
         // and the connection that takes it is often one signed in ahead of time, whose first answer after sitting
         // idle comes 1.7–2.3 s late (fresh ones answer in 0.2 s); one extra article is cheap next to that.
         // Whole, checksum checked: a provider sending broken articles is found here, before anything plays.
-        val first = await(0, hedgeMs = 0).first
+        val first = await(0, hedgeMs = hedgeMs).first
         synchronized(lock) {
             if (prepared) return
             if (first.begin != 0L || first.fileSize <= 0 || first.size <= 0) throw IOException(L10n.tr(R.string.t_the_first_article_doesn_t_describe, "The first article doesn't describe the file."))
@@ -182,7 +198,9 @@ class UsenetStream(
             // is: the player waits on it, and one slow connection made a jump take 4 s (2026-11-28). Read-ahead hits
             // and seek-preview peeks keep the usual delay before a backup copy.
             val cold = !PeekReads.active && synchronized(lock) { slots[index]?.cancelled ?: true }
-            val (segment, ready) = await(index, hedgeMs = if (cold) 0 else HEDGE_MS, position = position, length = length)
+            val (segment, ready) = synchronized(lock) { filled[index] }?.let { it to it.size }
+                ?: try { await(index, hedgeMs = if (cold) 0 else HEDGE_MS, position = position, length = length) }
+                    catch (error: MissingArticleException) { fillHole(index, error) }
             // The jump's first article is here: now the rest of the read-ahead goes out ([schedule], JUMP_FIRST).
             if (synchronized(lock) { (firstPending == index).also { if (it) firstPending = -1 } }) schedule(index, force = true)
             if (assumed && segment.fileSize != size) throw IOException(L10n.tr(R.string.t_this_part_of_the_set_is, "This part of the set is not the size the others are."))
@@ -211,6 +229,25 @@ class UsenetStream(
             }
         }
         throw IOException(L10n.tr(R.string.t_the_file_s_articles_don_t, "The file's articles don't line up; position %1\$s can't be found.", position))
+    }
+
+    /**
+     * Article [index] is gone from every provider: zeros of its size, when [holes] allows (else [error] goes on). Its place
+     * is the part size times its number, checked against the next article, which states where it begins.
+     */
+    private fun fillHole(index: Int, error: MissingArticleException): Pair<Segment, Int> {
+        val policy = holes ?: throw error
+        if (index == 0 || index >= last - 1 || partSize <= 0) throw error
+        val begin = index * partSize
+        val length = minOf(partSize, size - begin).toInt()
+        if (length <= 0) throw error
+        // The next article must begin where this one ends; one that is missing too is a hole of its own (the run limit).
+        val next = try { await(index + 1).first } catch (_: MissingArticleException) { null }
+        if (next != null && next.begin != begin + length) throw error
+        if (!policy.accept(this, index)) throw error
+        val segment = Segment(ByteArray(length), length, begin, size, name, crcOk = true)
+        synchronized(lock) { filled[index] = segment }
+        return segment to length
     }
 
     /** A peek at [index]: the next couple of articles too, leaving the player's read-ahead as it is. */

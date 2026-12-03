@@ -36,7 +36,8 @@ internal object SevenZipMedia {
             if (entry.size <= 0) throw IOException(L10n.tr(R.string.t_the_7z_video_is_empty, "The 7z video is empty."))
             SevenZipAes.open(source, archive, entry, password)?.also { log("7z: encrypted video, key ready at ${ms()} ms") }?.let { direct ->
                 try {
-                    val head = ByteArray(16)
+                    // Long enough for a second MPEG-TS/M2TS sync byte: a wrong password must not pass as a video.
+                    val head = ByteArray(minOf(256L, entry.size).toInt())
                     var count = 0
                     while (count < head.size) {
                         val n = direct.read(count.toLong(), head, count, head.size - count)

@@ -735,4 +735,80 @@ BODY evil</segment>
         assertTrue("the seek article waited for a busy connection ($ms ms)", ms < 1_000)
         readAhead.forEach { it.cancel() }
     }
+
+    // ---- Hole filling and PAR2 names ----
+
+    @Test fun `a hole is filled with zeros of its size within the budget, then reads fail again`() {
+        val file = Random(41).nextBytes(500_000)
+        val server = server(missing = setOf("f1-p4@test", "f1-p7@test", "f1-p8@test"))
+        val stream = UsenetStream(pool(server, 2), server.post(file, even(file.size, 50_000), "a.mkv").segments)
+        stream.prepare()
+        stream.holes = dev.pov.tv.usenet.HolePolicy(maxTotal = 2, maxRun = 1)
+        // Article 4 (150 000–199 999) is gone everywhere: zeros, and everything around it is the real file.
+        val read = readAll(stream, 100_000, 200_000)
+        assertArrayEquals(file.copyOfRange(100_000, 150_000), read.copyOfRange(0, 50_000))
+        assertArrayEquals(ByteArray(50_000), read.copyOfRange(50_000, 100_000))
+        assertArrayEquals(file.copyOfRange(200_000, 300_000), read.copyOfRange(100_000, 200_000))
+        // Articles 7 and 8 in a row: over the run limit of one, so the read fails as before.
+        try { readAll(stream, 300_000, 120_000); fail("expected a missing article") } catch (_: MissingArticleException) {}
+    }
+
+    @Test fun `without hole filling a missing article still fails the read`() {
+        val file = Random(42).nextBytes(300_000)
+        val server = server(missing = setOf("f1-p3@test"))
+        val stream = UsenetStream(pool(server, 2), server.post(file, even(file.size, 50_000), "a.mkv").segments)
+        try { readAll(stream, 90_000, 30_000); fail("expected a missing article") } catch (_: MissingArticleException) {}
+    }
+
+    @Test fun `a RAR set posted with scrambled names and out of order is opened by its PAR2 names`() {
+        val inner = Random(43).nextBytes(900_000)
+        val volumes = rar4(inner, "Film.2020.1080p.mkv", 250_000)
+        assertTrue(volumes.size >= 3)
+        val real = volumes.indices.map { "Film.2020.1080p.part${it + 1}.rar" }
+        val par2 = Par2Fixture.index(real.zip(volumes))
+        val server = server()
+        val random = Random(44)
+        fun hidden() = (1..16).joinToString("") { "0123456789abcdef"[random.nextInt(16)].toString() }
+        // Every name random (subject and yEnc), the second volume listed first, the PAR2 index among them.
+        val order = listOf(1, 0) + (2 until volumes.size)
+        val files = order.map { index -> hidden().let { name -> server.post(volumes[index], even(volumes[index].size, 60_000), name, "\"$name\" yEnc") } } +
+            hidden().let { name -> server.post(par2, listOf(par2.size), name, "\"$name\" yEnc") }
+        val opened = UsenetMedia.open(pool(server, 3), Nzb(files, null))
+        assertEquals("Film.2020.1080p.mkv", opened.name)
+        assertReadsLike(inner, opened.source, 8)
+    }
+
+    @Test fun `scrambled names are told from real ones`() {
+        assertTrue(dev.pov.tv.usenet.Par2Names.scrambled(null))
+        assertTrue(dev.pov.tv.usenet.Par2Names.scrambled("8f3a9c1d2e7b4f60"))
+        assertTrue(dev.pov.tv.usenet.Par2Names.scrambled("8f3a9c1d2e7b4f60.001"))
+        assertTrue(dev.pov.tv.usenet.Par2Names.scrambled("abc.x7k2q9w"))
+        assertTrue(!dev.pov.tv.usenet.Par2Names.scrambled("Film.2020.part01.rar"))
+        assertTrue(!dev.pov.tv.usenet.Par2Names.scrambled("Film.2020.r00"))
+        assertTrue(!dev.pov.tv.usenet.Par2Names.scrambled("Film.2020.mkv.001"))
+        assertTrue(!dev.pov.tv.usenet.Par2Names.scrambled("Film.2020.vol00+01.par2"))
+    }
+
+}
+
+/** Builds a PAR2 index (main FileDesc packets only) the way par2cmdline lays them out. */
+internal object Par2Fixture {
+    private fun le(value: Long, bytes: Int) = ByteArray(bytes) { (value shr (8 * it)).toByte() }
+    private fun md5(bytes: ByteArray, from: Int = 0, to: Int = bytes.size) =
+        java.security.MessageDigest.getInstance("MD5").apply { update(bytes, from, to - from) }.digest()
+
+    fun index(files: List<Pair<String, ByteArray>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        val set = ByteArray(16) { it.toByte() }
+        for ((name, data) in files) {
+            val nameBytes = name.toByteArray(Charsets.UTF_8).let { it.copyOf((it.size + 3) / 4 * 4) }
+            val body = md5(name.toByteArray() + le(data.size.toLong(), 8)) + md5(data) + md5(data, 0, minOf(16 * 1024, data.size)) +
+                le(data.size.toLong(), 8) + nameBytes
+            val type = "PAR 2.0\u0000FileDesc".toByteArray(Charsets.ISO_8859_1)
+            val tail = set + type + body
+            val length = 32L + tail.size
+            out.write("PAR2\u0000PKT".toByteArray(Charsets.ISO_8859_1)); out.write(le(length, 8)); out.write(md5(tail)); out.write(tail)
+        }
+        return out.toByteArray()
+    }
 }

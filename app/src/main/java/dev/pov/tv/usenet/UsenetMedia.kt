@@ -46,9 +46,12 @@ object UsenetMedia {
     /** Whether a file starts like a video the player can read: Matroska/WebM, MP4/MOV, AVI, MPEG-TS (also M2TS), MPEG-PS, FLV. */
     internal fun looksLikeVideo(head: ByteArray): Boolean {
         fun at(index: Int, vararg bytes: Int) = head.size >= index + bytes.size && bytes.indices.all { head[index + it] == bytes[it].toByte() }
+        // MPEG-TS (188-byte packets) / M2TS (192): one sync byte alone matches 1 in 256 random heads, so when the head is
+        // long enough the next packet's sync byte must be there too.
+        fun ts(index: Int, next: Int) = at(index, 0x47) && (head.size <= next || head[next] == 0x47.toByte())
         return at(0, 0x1A, 0x45, 0xDF, 0xA3) || at(4, 'f'.code, 't'.code, 'y'.code, 'p'.code) || at(4, 'm'.code, 'o'.code, 'o'.code, 'v'.code) ||
             at(4, 'm'.code, 'd'.code, 'a'.code, 't'.code) || at(4, 'f'.code, 'r'.code, 'e'.code, 'e'.code) || at(4, 'w'.code, 'i'.code, 'd'.code, 'e'.code) ||
-            at(0, 'R'.code, 'I'.code, 'F'.code, 'F'.code) || at(0, 0x47) || at(4, 0x47) || at(0, 0x00, 0x00, 0x01, 0xBA) || at(0, 'F'.code, 'L'.code, 'V'.code)
+            at(0, 'R'.code, 'I'.code, 'F'.code, 'F'.code) || ts(0, 188) || ts(4, 196) || at(0, 0x00, 0x00, 0x01, 0xBA) || at(0, 'F'.code, 'L'.code, 'V'.code)
     }
 
     /** 7z sets are opened before this is reached, so anything here is neither a video nor an archive the app plays. */
@@ -61,16 +64,44 @@ object UsenetMedia {
      * its own RAR or split set); otherwise the archive's entry named for it. Never the biggest file of a pack.
      */
     fun open(pool: ArticleSource, nzb: Nzb, cache: java.io.File? = null, log: (String) -> Unit = {}, episode: Pair<Int, Int>? = null): Opened {
+        val made = java.util.Collections.synchronizedList(ArrayList<UsenetStream>())
+        val subjects = nzb.files.map { subjectName(it.subject) }
+        // A season pack whose names are hidden: without them the wrong episode could play, so PAR2 is read first.
+        val early = if (episode != null && subjects.size >= 2 && subjects.any(Par2Names::scrambled) &&
+            subjects.none { name -> name?.let { dev.pov.tv.data.SeasonPacks.isEpisode(it, episode.first, episode.second) } == true }) {
+            log("season pack with hidden file names; reading the real ones from the release's PAR2 index")
+            try { Par2Names.recover(pool, nzb.files, log) } catch (error: java.io.IOException) { if (isCancellation(error)) throw error; null }
+        } else null
+        val opened = try { openNamed(pool, nzb, cache, log, episode, early, made) } catch (error: java.io.IOException) {
+            // Scrambled names (some posters hide every file name): the release's PAR2 index still has the real ones.
+            if (early != null || !Par2Names.worth(error, subjects)) throw error
+            log("opening failed (${error.message}); trying the real file names from the release's PAR2 index")
+            val real = try { Par2Names.recover(pool, nzb.files, log) } catch (other: java.io.IOException) { if (isCancellation(other)) throw other; null }
+            if (real == null) throw error
+            synchronized(made) { made.forEach { it.close() }; made.clear() }
+            openNamed(pool, nzb, cache, log, episode, real, made)
+        }
+        // Opening is done: from now on the video's reads may fill articles lost on every provider.
+        if (HoleFilling.enabled && "temporary cache" !in opened.kind) {
+            val policy = HolePolicy(log = log)
+            synchronized(made) { made.forEach { it.holes = policy } }
+        }
+        return opened
+    }
+
+    /** [known]: file names to use instead of the subjects' (from PAR2), one per NZB file; null entries keep the subject's. */
+    private fun openNamed(pool: ArticleSource, nzb: Nzb, cache: java.io.File?, log: (String) -> Unit, episode: Pair<Int, Int>?,
+                          known: List<String?>?, made: MutableList<UsenetStream>): Opened {
         val files = nzb.files
         if (files.isEmpty()) throw UnsupportedSetException(L10n.tr(R.string.t_the_article_list_is_empty, "The article list is empty."))
-        fun stream(file: NzbFile, pin: Boolean) = UsenetStream(pool, file.segments, pinEnds = pin, log = log)
-        val names = files.map { subjectName(it.subject) }
+        fun stream(file: NzbFile, pin: Boolean) = UsenetStream(pool, file.segments, pinEnds = pin, log = log).also { made += it }
+        val names = files.indices.map { known?.getOrNull(it) ?: subjectName(files[it].subject) }
         if (episode != null) {
             val (season, number) = episode
             val mine = files.indices.filter { names[it]?.let { name -> dev.pov.tv.data.SeasonPacks.isEpisode(name, season, number) } == true }
             if (mine.isNotEmpty()) {
                 log("season pack: S${season}E$number is ${mine.size} of ${files.size} files")
-                return open(pool, Nzb(mine.map { files[it] }, nzb.password), cache, log, null)
+                return openNamed(pool, Nzb(mine.map { files[it] }, nzb.password), cache, log, null, known?.let { names -> mine.map { names.getOrNull(it) } }, made)
             }
             // Not in the file names (one archive holding the season, or scrambled subjects): the entry inside is chosen
             // by name below. A pack of several videos with no names can't be played at the right episode.

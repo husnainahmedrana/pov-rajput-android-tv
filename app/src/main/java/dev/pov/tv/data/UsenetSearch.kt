@@ -49,6 +49,38 @@ object UsenetSearch {
         return found
     }
 
+    /** Settings → Usenet → Search in your audio language: on unless turned off; does nothing for English or automatic audio. */
+    const val LOCAL_SEARCH = "usenet.local_search"
+    fun localSearchOn(store: SecureStore) = store.get(LOCAL_SEARCH) != "false"
+    /** The viewer's audio language ("" automatic), set by the app (it lives in the audio settings, not the secure store). */
+    @Volatile var audioLanguage: () -> String = { "" }
+    /** A title in a language (imdb id, type, BCP 47 tag), from TMDB when the viewer has a key; set by the app. */
+    @Volatile var localTitle: ((String, String, String) -> String?)? = null
+    private val localTitles = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The words releases in a language carry in their names, each searched beside the title (Spanish posts say SPANiSH or Castellano). */
+    internal fun languageWords(language: String): List<String> = when (language) {
+        "es" -> listOf("castellano", "spanish"); SourceLanguages.LATIN_SPANISH -> listOf("latino", "spanish")
+        "fr" -> listOf("french"); "de" -> listOf("german"); "it" -> listOf("italian"); "nl" -> listOf("dutch"); "pt" -> listOf("portuguese")
+        "pl" -> listOf("polish"); "ru" -> listOf("russian"); "tr" -> listOf("turkish"); "hi" -> listOf("hindi")
+        else -> emptyList()
+    }
+    internal fun tmdbLanguage(language: String) = when (language) { "es" -> "es-ES"; SourceLanguages.LATIN_SPANISH -> "es-MX"; "pt" -> "pt-PT"; else -> language }
+
+    /** What a search adds for the audio language, or null when it adds nothing (off, English, automatic, a name search). */
+    private fun local(store: SecureStore, identity: PlaybackIdentity): Newznab.LocalSearch? {
+        val language = audioLanguage()
+        if (!localSearchOn(store) || language.isEmpty() || language == "en" || isNameSearch(identity)) {
+            if (!isNameSearch(identity)) Newznab.log("audio language search off (setting ${localSearchOn(store)}, audio '${language}')")
+            return null
+        }
+        val key = "${identity.imdbId}|${identity.type}|$language"
+        val title = localTitles[key] ?: runCatching { localTitle?.invoke(identity.imdbId, identity.type, tmdbLanguage(language)) }.getOrNull()
+            ?.also { localTitles[key] = it }
+        Newznab.log("audio language $language: title ${title ?: "unknown (no TMDB key or not found)"} · words ${languageWords(language)}")
+        return Newznab.LocalSearch(title, languageWords(language)).takeIf { it.title != null || it.words.isNotEmpty() }
+    }
+
     fun sources(store: SecureStore): List<SourceResolver.IndexerSearch> {
         val providers = try { NewsProviders(store).active() } catch (_: Exception) { emptyList() }
         if (providers.isEmpty()) return emptyList()
@@ -69,7 +101,8 @@ object UsenetSearch {
             if (config.exhausted(indexer)) throw IllegalStateException(L10n.tr(R.string.t_x_used_today_s_searches, "%1\$s has used today's searches", indexer.name))
             config.noteSearch(indexer.id)
             if (EasynewsIndexer.isEasynews(indexer)) return EasynewsIndexer.search(indexer, identity, provider)
-            return client.search(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, provider) { usage -> config.noteUsage(indexer.id, usage) }
+            return client.search(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, provider, local(store, identity)) { usage ->
+                config.noteUsage(indexer.id, usage) }
         }
         val tiers = tiers(indexers)
         // One priority and no backups: every indexer is its own search, as before.

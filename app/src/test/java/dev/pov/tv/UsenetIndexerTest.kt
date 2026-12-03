@@ -178,4 +178,57 @@ class UsenetIndexerTest {
         try { UsenetHeaders.refresh(get, put, now) { throw java.io.IOException("offline") }; fail("expected a failure") } catch (_: java.io.IOException) {}
         assertEquals("Linebreak removed", UsenetHeaders.clean("Line\nbreak removed"))
     }
+
+    @Test fun `audio language search adds releases under the local title and the language tag, matched to the film`() {
+        val recorder = Recorder { address ->
+            when {
+                "t=caps" in address -> caps
+                "t=movie&imdbid" in address -> rss(item("Dune.Part.Two.2024.2160p.WEB-DL-GRP", 20_000_000_000, link = "https://api.example.com/getnzb/1.nzb"))
+                "q=Dune%20Parte%20Dos%202024" in address ->
+                    rss(item("Dune.Parte.Dos.2024.1080p.Castellano.WEB-DL", 6_000_000_000, link = "https://api.example.com/getnzb/2.nzb") +
+                        item("Dune.1984.1080p.Castellano", 5_000_000_000, link = "https://api.example.com/getnzb/3.nzb"))
+                "castellano" in address -> rss(item("Dune.Parte.Dos.2024.1080p.Castellano.WEB-DL", 6_000_000_000, link = "https://api.example.com/getnzb/2.nzb") +
+                    item("Dune.Parte.Dos.2024.2160p.Castellano.HDR", 15_000_000_000, link = "https://api.example.com/getnzb/4.nzb"))
+                else -> rss("")
+            }
+        }
+        val found = Newznab(recorder::get) { now }.search(indexer.copy(id = "local"), PlaybackIdentity("tt15239678", "movie", "Dune: Part Two"), 2024, "A/1", "",
+            Newznab.LocalSearch("Dune: Parte Dos", listOf("castellano", "spanish")))
+        assertEquals(listOf("Dune.Part.Two.2024.2160p.WEB-DL-GRP", "Dune.Parte.Dos.2024.1080p.Castellano.WEB-DL", "Dune.Parte.Dos.2024.2160p.Castellano.HDR"),
+            found.map { it.title })
+        // The id search, the Spanish title, then each word with both titles; punctuation out.
+        assertEquals(6, recorder.asked.count { "t=caps" !in it.first })
+        assertTrue(recorder.asked.any { "q=Dune%20Parte%20Dos%20spanish%202024" in it.first })
+        assertTrue(recorder.asked.any { "q=Dune%20Part%20Two%20spanish%202024" in it.first })
+        // Without the setting (no LocalSearch) only the id search runs.
+        val plain = Recorder { address -> if ("t=caps" in address) caps else rss(item("Dune.Part.Two.2024.2160p.WEB-DL-GRP", 20_000_000_000)) }
+        Newznab(plain::get) { now }.search(indexer.copy(id = "plain"), PlaybackIdentity("tt15239678", "movie", "Dune: Part Two"), 2024, "A/1")
+        assertEquals(1, plain.asked.count { "t=caps" !in it.first })
+    }
+
+    @Test fun `the indexer's language tag makes a MULTi release Spanish, and other-language viewers get later pages`() {
+        fun page(from: Int, count: Int) = rss((from until from + count).joinToString("") { n ->
+            item("The.Odyssey.2026.2160p.WEB-DL.MULTi-GRP$n", 10_000_000_000, if (n == 150) """<newznab:attr name="language" value="Spanish - English"/>""" else "",
+                link = "https://api.example.com/getnzb/$n.nzb") })
+        val recorder = Recorder { address ->
+            when {
+                "t=caps" in address -> caps
+                "imdbid" in address && "offset=200" in address -> page(200, 18)
+                "imdbid" in address && "offset=100" in address -> page(100, 100)
+                "imdbid" in address -> page(0, 100)
+                else -> rss("")
+            }
+        }
+        val identity = PlaybackIdentity("tt33764258", "movie", "The Odyssey")
+        val found = Newznab(recorder::get) { now }.search(indexer.copy(id = "pages"), identity, 2026, "A/1", "", Newznab.LocalSearch(null, listOf("spanish")))
+        assertEquals(218, found.size)
+        val spanish = found.single { it.title.endsWith("GRP150") }
+        assertTrue(spanish.detail, spanish.detail.endsWith("🌐 Spanish, English"))
+        val languages = dev.pov.tv.data.SourceLanguages.detect("${spanish.title} · ${spanish.detail}")
+        assertTrue(languages.audio.toString(), "es" in languages.audio)
+        // English audio: only the first page, as before.
+        val plain = Recorder { address -> if ("t=caps" in address) caps else page(0, 100) }
+        assertEquals(100, Newznab(plain::get) { now }.search(indexer.copy(id = "plain2"), identity, 2026, "A/1").size)
+        assertEquals(1, plain.asked.count { "t=caps" !in it.first })
+    }
 }

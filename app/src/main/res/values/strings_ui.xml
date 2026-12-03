@@ -1950,4 +1950,16 @@
     <string name="t_trailer_language">"Trailer language"</string>
     <string name="t_trailer_language_hint">"Trailers in this language when one exists, else the English one. With a TMDB key they come from TMDB; without one, from YouTube\'s search."</string>
     <string name="t_trailer_language_auto">"Automatic · English"</string>
+    <string name="t_forced_only_subtitles">Forced only (signs and foreign lines)</string>
+    <string name="t_not_released_yet">Not released yet</string>
+    <string name="t_search_unreleased_message">This episode\'s listed air date hasn\'t come yet. Whole seasons sometimes come out at once, so links may already exist.</string>
+    <string name="t_search_anyway">Search anyway</string>
+    <string name="t_up_next_x">Up Next · %1$s</string>
+    <string name="t_up_next_on_home">Up Next on Home</string>
+    <string name="t_up_next_on_home_hint">A row under Continue Watching with the next episode of each show you\'re watching on Trakt, WeTrakr or Simkl.</string>
+    <string name="t_usenet_holes_filled">A few damaged seconds of this release were skipped.</string>
+    <string name="t_fill_missing_pieces">Fill missing pieces</string>
+    <string name="t_fill_missing_pieces_hint">When a few pieces of a release are gone from every provider, play on with a short glitch instead of stopping (up to 5 per video).</string>
+    <string name="t_search_audio_language">Search in your audio language</string>
+    <string name="t_search_audio_language_hint">Finds more releases in your audio language (e.g. castellano). Costs extra API hits. Better with TMDB connected.</string>
 </resources>

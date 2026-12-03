@@ -199,6 +199,8 @@ internal object UsenetPlayback {
     /** The stream for [address]: null when it isn't a Usenet link (or that way is off), an exception when it is one that can't play. */
     fun session(address: String, store: SecureStore, cache: java.io.File?, notify: (String) -> Unit): UsenetSessions.Session? {
         if (cache != null) UsenetLog.file = java.io.File(cache, "usenet-log.txt")
+        dev.pov.tv.usenet.HoleFilling.enabled = store.get(dev.pov.tv.usenet.HoleFilling.SETTING) != "false"
+        dev.pov.tv.usenet.HoleFilling.notice = notify
         if (!UsenetLinks.isNzb(address)) return EasynewsNntp.session(address, store, cache, notify)
         val key = sha1(address)
         // Tried before this session: fail at once. The reason is shown once, not on each of the player's own retries

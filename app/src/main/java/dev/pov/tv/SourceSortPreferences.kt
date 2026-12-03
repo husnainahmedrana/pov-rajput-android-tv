@@ -73,7 +73,7 @@ internal class SourceSortPreferences(private val context: Context) {
     val languages: SourceLanguageOrder?
         get() = if (!languageFirst) null
             else AudioPreferences(context).let { audio ->
-                SourceLanguageOrder(audio.language, SubtitlePreferences(context).language, if (audio.englishFallback) "en" else "",
+                SourceLanguageOrder(audio.language, SubtitlePreferences(context).language.takeUnless(SubtitlePreferences::noFullSubtitles).orEmpty(), if (audio.englishFallback) "en" else "",
                     // Latino first, then the other Spanish links, unless the viewer chose a second language.
                     second = audio.secondLanguage.takeIf { audio.language.isNotEmpty() }.orEmpty()
                         .ifEmpty { if (audio.language == dev.pov.tv.data.SourceLanguages.LATIN_SPANISH) "es" else "" })
@@ -202,7 +202,7 @@ internal class SourceSortPreferences(private val context: Context) {
             val preferences = SourceSortPreferences(context)
             val density = context.resources.displayMetrics.density
             fun dp(value: Int) = (value * density).roundToInt()
-            val audio = AudioPreferences(context).language; val subtitle = SubtitlePreferences(context).language.takeUnless { it == "off" }.orEmpty()
+            val audio = AudioPreferences(context).language; val subtitle = SubtitlePreferences(context).language.takeUnless(SubtitlePreferences::noFullSubtitles).orEmpty()
             val languageSummary = listOfNotNull(audio.takeIf { it.isNotEmpty() }?.let { "${languageName(it)} audio" },
                 subtitle.takeIf { it.isNotEmpty() }?.let { "${languageName(it)} subtitles" }).joinToString(", ").ifEmpty { L10n.tr(R.string.t_set_an_audio_or_subtitle_language, "set an audio or subtitle language in Settings") }
             fun name(key: String) = when (key) { SourceSortOrder.LIBRARY -> L10n.tr(R.string.t_library, "Library"); SourceSortOrder.LANGUAGE -> L10n.tr(R.string.t_language, "Language"); SourceSortOrder.PREFERRED -> L10n.tr(R.string.t_preferred, "Preferred"); SourceSortOrder.QUALITY -> L10n.tr(R.string.t_quality, "Quality"); SourceSortOrder.AGE -> L10n.tr(R.string.t_age, "NZB age"); SourceSortOrder.GRABS -> L10n.tr(R.string.gs_grabs, "Grabs"); SourceSortOrder.SOURCE -> L10n.tr(R.string.t_source, "Source"); else -> L10n.tr(R.string.t_file_size, "File size") }

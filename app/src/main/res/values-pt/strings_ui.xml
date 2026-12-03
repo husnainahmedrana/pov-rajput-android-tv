@@ -1950,4 +1950,16 @@
     <string name="t_trailer_language">"Idioma dos trailers"</string>
     <string name="t_trailer_language_hint">"Trailers neste idioma quando existirem, senão o em inglês. Com uma chave TMDB vêm do TMDB; sem ela, da pesquisa do YouTube."</string>
     <string name="t_trailer_language_auto">"Automático · inglês"</string>
+    <string name="t_forced_only_subtitles">Só forçadas (placas e falas noutra língua)</string>
+    <string name="t_not_released_yet">Ainda não lançado</string>
+    <string name="t_search_unreleased_message">A data de estreia deste episódio ainda não chegou. Às vezes as temporadas saem inteiras de uma vez, por isso pode já haver links.</string>
+    <string name="t_search_anyway">Procurar mesmo assim</string>
+    <string name="t_up_next_x">A seguir · %1$s</string>
+    <string name="t_up_next_on_home">A seguir no Início</string>
+    <string name="t_up_next_on_home_hint">Uma fila abaixo de Continuar a ver com o próximo episódio de cada série que vês no Trakt, WeTrakr ou Simkl.</string>
+    <string name="t_usenet_holes_filled">Foram saltados alguns segundos danificados deste lançamento.</string>
+    <string name="t_fill_missing_pieces">Preencher partes em falta</string>
+    <string name="t_fill_missing_pieces_hint">Quando faltam algumas partes de um lançamento em todos os fornecedores, continua com uma breve falha em vez de parar (até 5 por vídeo).</string>
+    <string name="t_search_audio_language">Procurar no teu idioma de áudio</string>
+    <string name="t_search_audio_language_hint">Encontra mais lançamentos no teu idioma de áudio (ex. portuguese). Gasta pedidos de API extra. Melhor com o TMDB ligado.</string>
 </resources>

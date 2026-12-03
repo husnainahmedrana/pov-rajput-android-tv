@@ -22,28 +22,57 @@ class Newznab(
     private val episodesIn: (String, Int) -> Int? = SeasonPacks::episodeCount,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    class Release(val title: String, val link: String, val size: Long?, val postedAt: Long?, val grabs: Int?)
+    /**
+     * The viewer's audio language for Usenet searches: [title] in that language (from TMDB, when known) and the word
+     * releases in it are tagged with ("castellano", "latino"), if any.
+     */
+    data class LocalSearch(val title: String?, val words: List<String> = emptyList())
+
+    /** [languages]: the audio languages the indexer tags the release with ("Spanish"), when it does (NZBGeek and others). */
+    class Release(val title: String, val link: String, val size: Long?, val postedAt: Long?, val grabs: Int?,
+                  val languages: List<String> = emptyList())
     class Answer(val releases: List<Release>, /** "API 12/100 · grabs 1/50", when the indexer says. */ val usage: String)
     private class Caps(val movie: Set<String>, val tv: Set<String>)
 
     /** The indexer's releases for [identity] as playable links. [year] is a movie's release year, when known. */
     fun search(indexer: NewznabIndexer, identity: PlaybackIdentity, year: Int?, agent: String, newsProvider: String = "",
-               noteUsage: (String) -> Unit = {}): List<SourceItem> {
+               local: LocalSearch? = null, noteUsage: (String) -> Unit = {}): List<SourceItem> {
         val caps = caps(indexer, agent)
         val imdb = identity.imdbId.removePrefix("tt")
         val series = identity.type == "series"
-        fun ask(parameters: String) = parse(get(address(indexer, parameters), agent)).also { noteUsage(it.usage) }.releases
+        fun ask(parameters: String) = try {
+            parse(get(address(indexer, parameters), agent)).also { noteUsage(it.usage) }.releases
+                .also { found -> log("${indexer.name}: $parameters → ${found.size}" +
+                    found.count { it.languages.isNotEmpty() }.let { tagged -> if (tagged > 0) " ($tagged language-tagged)" else "" }) }
+        } catch (error: Exception) { log("${indexer.name}: $parameters failed: ${error.message}"); throw error }
+        // Viewers who want another audio language get the id search's later pages too (a film can have 300 posts, its
+        // other-language ones often past the first 100). Each page is one more API hit; a failing page keeps what came.
+        fun askAll(parameters: String): List<Release> {
+            val first = ask(parameters)
+            if (local == null || first.size < PAGE) return first
+            val more = ArrayList(first)
+            for (offset in PAGE until MAX_ID_RESULTS step PAGE) {
+                val page = try { ask("$parameters&offset=$offset") } catch (error: Exception) {
+                    if (error is ApiException && error.code == 429) throw error; break }
+                more += page
+                if (page.size < PAGE) break
+            }
+            return more.distinctBy { it.link }
+        }
         var releases = emptyList<Release>()
         if (series) {
             val episode = "&season=${identity.season}&ep=${identity.episode}"
-            if ("imdbid" in caps.tv) releases = ask("t=tvsearch&imdbid=$imdb$episode&cat=5000")
+            if ("imdbid" in caps.tv) releases = askAll("t=tvsearch&imdbid=$imdb$episode&cat=5000")
             if (releases.isEmpty() && identity.title.isNotBlank())
                 releases = ask("t=tvsearch&q=${Net.encode(identity.title)}$episode&cat=5000").filter { named(it.title, identity, null) }
         } else {
-            if ("imdbid" in caps.movie) releases = ask("t=movie&imdbid=$imdb&cat=2000")
+            if ("imdbid" in caps.movie) releases = askAll("t=movie&imdbid=$imdb&cat=2000")
             if (releases.isEmpty() && identity.title.isNotBlank())
                 releases = ask("t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000").filter { named(it.title, identity, year) }
         }
+        // The viewer's audio language (Settings → Usenet): releases posted under the title in that language, or tagged
+        // with it, are often not linked to the IMDb id, so the id search never returns them. One or two more searches.
+        if (local != null) releases = (releases + localSearch(identity, year, local, ::ask)).distinctBy { it.link }
         if (!series) return links(indexer, releases, newsProvider)
         // Whole-season packs: those this answer already has, and one season search per indexer (kept 2 hours, so the
         // season's other episodes cost no more searches). An indexer that refuses a season-only search just gives none.
@@ -53,6 +82,29 @@ class Newznab(
         releases = releases.filter { episodeOf(it.title)?.let { (season, episode) -> season == identity.season && episode == identity.episode } == true }
         val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season)
         return links(indexer, releases, newsProvider) + links(indexer, packs, newsProvider, identity.season to identity.episode, episodes)
+    }
+
+    /**
+     * The searches for [local]: its title (when it isn't the English one), then the English or local title with the
+     * language's own word ("castellano"). Results must start with either title, as the title search's do.
+     */
+    private fun localSearch(identity: PlaybackIdentity, year: Int?, local: LocalSearch, ask: (String) -> List<Release>): List<Release> {
+        val series = identity.type == "series"
+        val titles = listOfNotNull(identity.title.takeIf { it.isNotBlank() }, local.title?.takeIf { it.isNotBlank() }).distinctBy { normalize(it) }
+        fun matches(release: Release) = titles.any { named(release.title, identity.copy(title = it), if (series) null else year) }
+        // Punctuation out: "Spider-Man: Brand New Day" as "Spider Man Brand New Day", which indexers match more surely.
+        fun clean(text: String) = text.replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        fun query(raw: String) = clean(raw).let { text -> if (series) "t=tvsearch&q=${Net.encode(text)}&season=${identity.season}&ep=${identity.episode}&cat=5000"
+            else "t=search&q=${Net.encode(listOfNotNull(text, year?.toString()).joinToString(" "))}&cat=2000" }
+        val asks = buildList {
+            local.title?.takeIf { title -> titles.size > 1 && normalize(title) != normalize(identity.title) }?.let { add(query(it)) }
+            // Each word with both titles: Spanish posts are named "La.Odisea.Castellano" as often as "The.Odyssey.SPANiSH".
+            titles.reversed().forEach { title -> local.words.forEach { word -> add(query("$title $word")) } }
+        }.take(MAX_LOCAL_SEARCHES)
+        if (asks.isEmpty()) log("audio language: nothing to ask (title ${local.title} · words ${local.words})")
+        return asks.flatMap { parameters -> try { ask(parameters).let { all -> all.filter(::matches).also { log("audio language: ${it.size} of ${all.size} match ${titles.joinToString(" / ")}") } } } catch (error: Exception) {
+            // An indexer refusing the extra search (a bad request, a hiccup) keeps what the id search found.
+            if (error is ApiException && error.code == 429) throw error; emptyList() } }
     }
 
     private fun seasonSearch(indexer: NewznabIndexer, identity: PlaybackIdentity, caps: Caps, agent: String, noteUsage: (String) -> Unit): List<Release> {
@@ -86,7 +138,8 @@ class Newznab(
         val array = json.getJSONArray("releases")
         at to (0 until array.length()).map { index -> array.getJSONObject(index).let { item ->
             Release(item.getString("title"), item.getString("link"), item.optLong("size", -1L).takeIf { it > 0 },
-                item.optLong("posted", -1L).takeIf { it > 0 }, item.optInt("grabs", -1).takeIf { it >= 0 })
+                item.optLong("posted", -1L).takeIf { it > 0 }, item.optInt("grabs", -1).takeIf { it >= 0 },
+                item.optString("languages").split(',').filter { it.isNotBlank() })
         } }
     }.getOrNull()
 
@@ -96,7 +149,7 @@ class Newznab(
             file.parentFile?.mkdirs()
             val array = org.json.JSONArray()
             releases.take(100).forEach { array.put(org.json.JSONObject().put("title", it.title).put("link", it.link).put("size", it.size ?: -1L)
-                .put("posted", it.postedAt ?: -1L).put("grabs", it.grabs ?: -1)) }
+                .put("posted", it.postedAt ?: -1L).put("grabs", it.grabs ?: -1).put("languages", it.languages.joinToString(","))) }
             file.writeText(org.json.JSONObject().put("at", now()).put("releases", array).toString())
             // Old seasons go; the folder never holds more than the last 200.
             file.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(200)?.forEach { it.delete() }
@@ -128,14 +181,17 @@ class Newznab(
      */
     private fun links(indexer: NewznabIndexer, releases: List<Release>, newsProvider: String, pack: Pair<Int, Int>? = null,
                       episodes: Int? = null): List<SourceItem> {
-        return releases.take(150).map { release ->
+        return releases.take(MAX_LINKS).map { release ->
             val age = release.postedAt?.let { ((now() - it) / 86_400_000L).coerceAtLeast(0) }
             val share = if (pack != null && episodes != null && release.size != null) release.size / episodes else release.size
             SourceItem(title = release.title.take(500), provider = indexer.name, directUrl = UsenetLinks.mark(release.link, pack),
                 sizeBytes = share, qualityHeight = SourceMetadata.qualityHeight(release.title), grabs = release.grabs?.takeIf { it > 0 }, usenet = true, indexer = indexer.name, newsProvider = newsProvider, ageDays = age,
                 seasonPack = pack != null, packBytes = release.size.takeIf { pack != null },
                 detail = listOfNotNull("Usenet", indexer.name, age?.let { if (it == 0L) L10n.tr(R.string.t_today_lower, "today") else if (it == 1L) L10n.tr(R.string.t_1_day_old, "1 day old") else L10n.tr(R.string.t_x_days_old, "%1\$s days old", it) },
-                    release.grabs?.takeIf { it > 0 }?.let { "$it grabs" }).joinToString(" · "))
+                    release.grabs?.takeIf { it > 0 }?.let { "$it grabs" },
+                    // The indexer's language tag goes in the detail, where the language sort and badges read it: a
+                    // "MULTi" release the indexer knows is Spanish then counts as Spanish.
+                    release.languages.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "🌐 ")).joinToString(" · "))
         }
     }
 
@@ -187,7 +243,10 @@ class Newznab(
             if (title.isEmpty() || !(link.startsWith("https://") || link.startsWith("http://"))) continue
             val size = attribute("size")?.toLongOrNull() ?: enclosure?.let { Regex("\\blength=\"(\\d+)\"").find(it)?.groupValues?.get(1)?.toLongOrNull() }
             val posted = (attribute("usenetdate") ?: Regex("<pubDate>(.*?)</pubDate>").find(item)?.groupValues?.get(1))?.let(::date)
-            releases += Release(title, link, size?.takeIf { it > 0 }, posted, attribute("grabs")?.toIntOrNull())
+            val languages = attributes.filter { it.first == "language" || it.first == "audio_language" }
+                .flatMap { it.second.split(Regex("\\s*(?:[,/|]|\\s-\\s)\\s*")) }.map { it.trim() }
+                .filter { it.length in 2..30 && !it.equals("unknown", true) }.distinct()
+            releases += Release(title, link, size?.takeIf { it > 0 }, posted, attribute("grabs")?.toIntOrNull(), languages)
         }
         val limits = Regex("<(?:newznab:)?apilimits\\b[^>]*>").find(text)?.value
         fun limit(name: String) = limits?.let { Regex("\\b$name=\"(\\d+)\"").find(it)?.groupValues?.get(1) }
@@ -216,6 +275,14 @@ class Newznab(
     }
 
     companion object {
+        /** Extra searches for the audio language, per indexer and title: each costs one of the indexer's API hits. */
+        const val MAX_LOCAL_SEARCHES = 5
+        /** The id search reads this many results at most (three pages) when the viewer wants another audio language. */
+        const val MAX_ID_RESULTS = 300
+        /** Links one indexer answer may give. */
+        const val MAX_LINKS = 400
+        /** Logcat (tag PovUsenetSearch): each query an indexer was asked (never the API key) and how many results came back. */
+        internal fun log(message: String) { runCatching { android.util.Log.i("PovUsenetSearch", message) } }
         private val capsCache = ConcurrentHashMap<String, Caps>()
         /** Season searches per indexer, show and season: (when, releases). */
         private val seasonCache = ConcurrentHashMap<String, Pair<Long, List<Release>>>()

@@ -1950,4 +1950,16 @@
     <string name="t_trailer_language">"Taal van trailers"</string>
     <string name="t_trailer_language_hint">"Trailers in deze taal als die er is, anders de Engelse. Met een TMDB-sleutel komen ze van TMDB; zonder via de zoekfunctie van YouTube."</string>
     <string name="t_trailer_language_auto">"Automatisch · Engels"</string>
+    <string name="t_forced_only_subtitles">Alleen geforceerd (borden en anderstalige zinnen)</string>
+    <string name="t_not_released_yet">Nog niet uitgebracht</string>
+    <string name="t_search_unreleased_message">De uitzenddatum van deze aflevering is nog niet bereikt. Soms verschijnen hele seizoenen tegelijk, dus er kunnen al links zijn.</string>
+    <string name="t_search_anyway">Toch zoeken</string>
+    <string name="t_up_next_x">Hierna · %1$s</string>
+    <string name="t_up_next_on_home">Hierna op Home</string>
+    <string name="t_up_next_on_home_hint">Een rij onder Verder kijken met de volgende aflevering van elke serie die je op Trakt, WeTrakr of Simkl kijkt.</string>
+    <string name="t_usenet_holes_filled">Een paar beschadigde seconden van deze release zijn overgeslagen.</string>
+    <string name="t_fill_missing_pieces">Ontbrekende stukjes opvullen</string>
+    <string name="t_fill_missing_pieces_hint">Als een paar stukjes van een release bij alle providers ontbreken, speelt het verder met een korte hapering in plaats van te stoppen (tot 5 per video).</string>
+    <string name="t_search_audio_language">Zoeken in je audiotaal</string>
+    <string name="t_search_audio_language_hint">Vindt meer releases in je audiotaal (bijv. dutch). Kost extra API-verzoeken. Beter met TMDB gekoppeld.</string>
 </resources>

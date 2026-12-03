@@ -5,7 +5,12 @@ import java.util.Locale
 
 /** Language claims read from release names and provider text; nothing is probed until the viewer plays a link. */
 object SourceLanguages {
-    data class Detected(val audio: Set<String>, val subtitles: Set<String>, val multiAudio: Boolean)
+    /**
+     * [latinOnlyAudio] / [latinOnlySubtitles]: the Spanish found is only Latin American ("Latino"), with no Spain
+     * Spanish (Castellano) beside it; such links still count as Spanish, but come after Spain's for plain Spanish.
+     */
+    data class Detected(val audio: Set<String>, val subtitles: Set<String>, val multiAudio: Boolean,
+        val latinOnlyAudio: Boolean = false, val latinOnlySubtitles: Boolean = false)
 
     // Extra release-name spellings. Two-letter codes are too ambiguous on their own and only appear with a region.
     private val AUDIO_WORDS = mapOf(
@@ -41,7 +46,10 @@ object SourceLanguages {
     // StremThru labels audio 🎙️ when it also prints a 💬 subtitle line.
     private val audioLine = Regex("^\\s*(?:🌐|🌎|🌍|🗣|🔊|🎙)")
     private val subtitleBefore = Regex("(?i)(?:sub(?:title)?s?|💬|📝)[\\s:._\\-\\[(]{0,3}$")
-    private val subtitleAfter = Regex("(?i)^[\\s._\\-\\])]{0,3}(?:sub(?:title)?s?|subbed|legendado)$EDGE_AFTER")
+    // "Spanish Subs", "Dutch HC Subs" (burned into the picture), "Spanish and Dutch HC Subs": a list of languages before
+    // the word subs is subtitles, not audio.
+    private val subtitleAfter = Regex("(?i)^(?:[\\s._\\-]+(?:and|y|e|und|et|&|\\+|,)[\\s._\\-]+\\p{L}{2,12})*[\\s._\\-\\])]{0,3}" +
+        "(?:(?:hc|hard[\\s._-]?coded|hard[\\s._-]?sub(?:bed|s)?|burn(?:ed|t)[\\s._-]?in)[\\s._\\-]{0,3})?(?:sub(?:title)?s?|subbed|legendado)$EDGE_AFTER")
     private val multi = Regex("(?i)$EDGE_BEFORE(?:multi|dual)(?:[ ._-]?audio)?$EDGE_AFTER(?![ ._-]?sub)")
     private val vostfr = Regex("(?i)${EDGE_BEFORE}vostfr$EDGE_AFTER")
     /**
@@ -71,7 +79,8 @@ object SourceLanguages {
     }
 
     private fun scanner(extra: Collection<String>): Scanner {
-        val codes = (AUDIO_WORDS.keys + extra).filter { it.isNotEmpty() && it != "off" }.toSet()
+        // Latino first: "Spanish Latino" / "Español Latino" are one Latin American claim, not Spanish plus Latino.
+        val codes = (AUDIO_WORDS.keys + extra).filter { it.isNotEmpty() && it != "off" }.sortedBy { it != LATIN_SPANISH }.toSet()
         return synchronized(scanners) {
             scanners.getOrPut(codes) {
                 val ordered = codes.toList().filter { alternatives(it).isNotEmpty() }
@@ -116,7 +125,7 @@ object SourceLanguages {
                     longList -> match !== matches.first()
                     kind == 2 -> false
                     else -> subtitleBefore.containsMatchIn(segment.substring(maxOf(0, match.range.first - 12), match.range.first)) ||
-                        subtitleAfter.containsMatchIn(segment.substring(match.range.last + 1, minOf(segment.length, match.range.last + 13))) ||
+                        subtitleAfter.containsMatchIn(segment.substring(match.range.last + 1, minOf(segment.length, match.range.last + 48))) ||
                         (listEnd >= 0 && subtitleListGap.matches(segment.substring(listEnd, match.range.first)))
                 }
                 listEnd = if (subtitle && kind == 0) match.range.last + 1 else -1
@@ -127,9 +136,11 @@ object SourceLanguages {
         // "VOSTFR" releases keep the original audio; French belongs to the subtitles only.
         if (vostfr.containsMatchIn(sample)) audio -= "fr"
         // A Latino dub (or subtitle) is Spanish too, for viewers who chose plain Spanish.
+        val latinOnlyAudio = LATIN_SPANISH in audio && "es" !in audio
+        val latinOnlySubtitles = LATIN_SPANISH in subtitles && "es" !in subtitles
         if (LATIN_SPANISH in audio) audio += "es"
         if (LATIN_SPANISH in subtitles) subtitles += "es"
-        return Detected(audio, subtitles, multi.containsMatchIn(sample))
+        return Detected(audio, subtitles, multi.containsMatchIn(sample), latinOnlyAudio, latinOnlySubtitles)
     }
 }
 
@@ -160,7 +171,13 @@ data class SourceLanguageOrder(val audio: String, val subtitle: String, val fall
             counts.filterValues { it == top }.keys.let { if ("en" in it) "en" else it.first() }
         }
 
+    /** Plain Spanish means Spain's: a Latino-only link comes right after the Castellano ones, before every other group. */
     private fun audioGroup(found: SourceLanguages.Detected, original: String): Int = when {
+        audio == "es" && found.latinOnlyAudio -> 1
+        else -> otherAudioGroup(found, original).let { if (it == 0) 0 else it + 1 }
+    }
+
+    private fun otherAudioGroup(found: SourceLanguages.Detected, original: String): Int = when {
         audio.isEmpty() || audio in found.audio -> 0
         found.audio.isEmpty() && !found.multiAudio && original == audio -> 1
         found.multiAudio -> 2
@@ -180,6 +197,7 @@ data class SourceLanguageOrder(val audio: String, val subtitle: String, val fall
         fun rank(source: SourceItem): Int = ranks.getOrPut(source) {
             val found = detect(source)
             val subtitles = when {
+                subtitleCode == "es" && found.latinOnlySubtitles -> 1
                 subtitleCode.isEmpty() || subtitleCode in found.subtitles -> 0
                 fallback.isNotEmpty() && fallback in found.subtitles -> 1
                 else -> 2

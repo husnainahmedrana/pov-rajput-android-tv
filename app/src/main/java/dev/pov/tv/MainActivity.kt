@@ -333,6 +333,11 @@ class MainActivity : Activity() {
         }
         applyMetadataLanguage()
         PlayerShowInfo.tmdb = { if (publicPreview) null else store.get(TMDB_KEY).takeIf { it.isNotBlank() }?.let { TmdbCatalog(this, it, tmdbRegion()) } }
+        // Usenet searches in the audio language: the language and the title in it (TMDB, with the viewer's key).
+        val appContext = applicationContext; val secure = store
+        dev.pov.tv.data.UsenetSearch.audioLanguage = { AudioPreferences(appContext).language }
+        dev.pov.tv.data.UsenetSearch.localTitle = { imdb, type, language ->
+            secure.get(TMDB_KEY).takeIf { it.isNotBlank() }?.let { TmdbCatalog(appContext, it, "US").localTitle(imdb, type, language) } }
         themePreferences = ThemePreferences(this); ThemeSpec.posterSize = themePreferences.posterSize; theme = themePreferences.selected()
         // Retire the old tracker locally; never replay its queued updates after this upgrade.
         if (store.get("tracking.wetrakr_only") != "true") {
@@ -1297,7 +1302,10 @@ class MainActivity : Activity() {
             val series = (shelves.firstOrNull { it.title == TOP10_SHOWS } ?: shelves.firstOrNull { it.title == "Popular Shows" })?.items.orEmpty()
             val rotation = if (flix) (0 until 10).flatMap { listOfNotNull(movies.getOrNull(it), series.getOrNull(it)) } else emptyList()
             (movies.firstOrNull() ?: shelves.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull())?.let { if (flix) streamingHero(it, true, rotation, compact) else hero(it) }
-            if (remoteHome) homeContinueWatching(id) else if (recent.isNotEmpty()) resumeRow(recent)
+            if (remoteHome) { homeContinueWatching(id); homeUpNext(id) } else {
+                runCatching { android.util.Log.i("PovUpNext", "no tracker connected: no Up Next row") }
+                if (recent.isNotEmpty()) resumeRow(recent)
+            }
             if (flix && !compact) {
                 rankedRow(getString(R.string.t_top_10_movies), movies)
                 rankedRow(getString(R.string.t_top_10_shows), series)
@@ -1749,6 +1757,29 @@ class MainActivity : Activity() {
             if (progress != cached && !row.hasFocus()) fill(progress)
         }
     }
+
+    /**
+     * Up Next on Home, under Continue Watching: the next episode of each show being watched on the tracker (Trakt,
+     * WeTrakr or Simkl). Shown only when there is something; Settings → Home can turn it off.
+     */
+    private fun homeUpNext(id: Int) {
+        if (!upNextOnHome()) { runCatching { android.util.Log.i("PovUpNext", "Up Next on Home is off") }; return }
+        val host = column().apply { tag = "wetrakr-home-up-next" }
+        body.addView(host, margin(-1, -2, top = 10))
+        read(id, { try { wetrakr.nextEpisodes() } catch (error: Exception) {
+            runCatching { android.util.Log.w("PovUpNext", "${wetrakr.name}: ${error.message}", error) }; throw error } }) { next ->
+            runCatching { android.util.Log.i("PovUpNext", "${wetrakr.name}: ${next.size} next episodes for Home") }
+            if (next.isEmpty()) return@read
+            host.addView(text(getString(R.string.t_up_next_x, wetrakr.name), if (flix) theme.layout.sectionTitleSizeSp else 20, ink, true),
+                margin(-1, -2, bottom = if (flix) 6 else 8))
+            val row = horizontalRow(host)
+            next.take(CONTINUE_LIMIT).forEach { identity ->
+                row.addView(tile(MediaItemData(identity.imdbId, "series", identity.title), caption = "S${identity.season} E${identity.episode}") { navigate { showSources(identity) } },
+                    margin(cardWidth(), theme.layout.cardHeightDp, right = theme.layout.cardGapDp))
+            }
+        }
+    }
+    private fun upNextOnHome() = store.get(UP_NEXT_HOME) != "false"  // on unless the viewer turns it off
 
     private fun homeLikedLists(id: Int) {
         if (!likedOnHome()) return
@@ -3986,7 +4017,7 @@ class MainActivity : Activity() {
         const val ROW_LATEST_MOVIES = "latest:movie"; const val ROW_LATEST_SHOWS = "latest:series"; const val ROW_CINEMAS = "tmdb:now_playing"
         const val ROW_POPULAR_MOVIES = "popular:movie"; const val ROW_POPULAR_SHOWS = "popular:series"
         const val ROW_FEATURED_MOVIES = "featured:movie"; const val ROW_FEATURED_SHOWS = "featured:series"
-        const val RESUME_CARD_WIDTH = 300; const val RESUME_CARDS = "home.resume_cards"
+        const val RESUME_CARD_WIDTH = 300; const val RESUME_CARDS = "home.resume_cards"; const val UP_NEXT_HOME = "home.up_next"
         const val SYNOPSIS_MORE_CHARS = 220; const val CONTINUE_LIMIT = 30
         const val PHONE_INLINE_VALUE = 18; const val BOTTOM_BAR_HEIGHT = 74; const val PILL_BAR_HEIGHT = 58; const val PHONE_BAR_COLOR = 0xFF0B0B0B.toInt()
         /** Where the phone's feature copy starts: over the foot of the 225-unit banner. */
@@ -5217,7 +5248,7 @@ class MainActivity : Activity() {
             view.animate().scaleX(if (focused) 1.05f else 1f).scaleY(if (focused) 1.05f else 1f).setDuration(130).start()
             if (focused) { episodeFocused(identity, episode, show); revealEpisodeTabs(); keepCardInRow(view) }
         }
-        frame.setOnClickListener { if (future) toast(getString(R.string.t_this_episode_has_not_been_released)) else navigate { showSources(identity) } }
+        frame.setOnClickListener { if (future) searchUnreleased { navigate { showSources(identity) } } else navigate { showSources(identity) } }
         if (!future) frame.setOnLongClickListener { episodeMenu(identity, "S${identity.season} E${identity.episode}"); true }
         return frame.pressable(8)
     }
@@ -5292,7 +5323,7 @@ class MainActivity : Activity() {
             listGlide(view)?.focusChanged(view, focused)
             FadeDrawable.foreground(still, if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null)
         }
-        row.setOnClickListener { if (future) toast(getString(R.string.t_this_episode_has_not_been_released)) else navigate { showSources(identity) } }
+        row.setOnClickListener { if (future) searchUnreleased { navigate { showSources(identity) } } else navigate { showSources(identity) } }
         row.pressable(6)
         if (!future) row.setOnLongClickListener { episodeMenu(identity, "S${identity.season} E${identity.episode}"); true }
         return row
@@ -5304,7 +5335,7 @@ class MainActivity : Activity() {
         val number = if (identity.season == 0) getString(R.string.t_special_x, identity.episode) else "S${identity.season} · E${identity.episode}"
         val base = "$number   $title\n${if (future) "Not yet released" else detail}"
         return button(base) {
-            if (future) toast(getString(R.string.t_this_episode_has_not_been_released)) else navigate { showSources(identity) }
+            if (future) searchUnreleased { navigate { showSources(identity) } } else navigate { showSources(identity) }
         }.apply {
             tag = "episode:${identity.imdbId}:${identity.season}:${identity.episode}"
             if (!future) {
@@ -5758,6 +5789,16 @@ class MainActivity : Activity() {
         val fullOrder = playable.distinctBy(TvChoiceKeys::source).let { unique -> languages?.sorted(unique, sorting.order) ?: sorting.order.sorted(unique) }.let(::cachedFirst)
             .let { all -> overLimit?.let { over -> all.filterNot(over) + all.filter(over) } ?: all }
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
+        // Logcat (PovSourceOrder): the first links and the languages read from each, and any link in the audio language
+        // that went down because this device can't play it or it is over the auto-play limit.
+        languages?.let { order -> runCatching {
+            fullOrder.take(15).forEachIndexed { index, source -> val found = order.detect(source)
+                android.util.Log.i("PovSourceOrder", "${index + 1}. ${source.title.take(70)} · audio ${found.audio} subs ${found.subtitles}" +
+                    (problem(source)?.let { " · moved down: $it" } ?: "")) }
+            val down = fullOrder.filter { order.audioMatch(it) && (tooTall(it) || overLimit?.invoke(it) == true) }
+            if (down.isNotEmpty()) android.util.Log.i("PovSourceOrder", "${down.size} links in the audio language moved down: " +
+                down.take(5).joinToString(" | ") { "${it.title.take(50)} (${problem(it) ?: "over the auto-play limit"})" })
+        } }
         // Best per quality: the first few of each quality in this order; More links shows the rest.
         val ordered = if (allLinks || search?.showAll == true) fullOrder else SourceSortPreferences.bestPerQuality(fullOrder, sorting.bestPerQuality)
         val moreLinks = fullOrder.size - ordered.size
@@ -6849,8 +6890,8 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this).setTitle(if (season == 0) getString(R.string.t_choose_a_special) else getString(R.string.t_choose_a_season_x_episode, season))
                     .setItems(episodes.map { "${if (season == 0) "Special" else "Episode"} ${it.episode}  ${it.title}" }.toTypedArray()) { _, e ->
                         val episode = episodes[e]
-                        if (EpisodePresentation.future(episode.released)) toast(getString(R.string.t_this_episode_has_not_been_released))
-                        else playCloud(folder, file, PlaybackIdentity(detail.imdbId, "series", detail.title, season, episode.episode))
+                        val play = { playCloud(folder, file, PlaybackIdentity(detail.imdbId, "series", detail.title, season, episode.episode)) }
+                        if (EpisodePresentation.future(episode.released)) searchUnreleased(play) else play()
                     }.setNeutralButton(getString(R.string.t_seasons)) { _, _ -> chooseCloudEpisode(folder, file, detail) }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -7334,6 +7375,18 @@ class MainActivity : Activity() {
         settingsRow(providerCard, getString(R.string.t_prefetch_top_nzb), if (prefetch) getString(R.string.t_on) else getString(R.string.t_off),
             getString(R.string.t_prefetch_top_nzb_hint)) {
             UsenetPlayback.setPrefetch(store, !prefetch); usenetPage("setting:" + getString(R.string.t_prefetch_top_nzb))
+        }
+        // Releases posted under the title in the audio language (or tagged with it) are often missing from the id search.
+        val localSearch = dev.pov.tv.data.UsenetSearch.localSearchOn(store)
+        settingsRow(providerCard, getString(R.string.t_search_audio_language), if (localSearch) getString(R.string.t_on) else getString(R.string.t_off),
+            getString(R.string.t_search_audio_language_hint)) {
+            store.put(dev.pov.tv.data.UsenetSearch.LOCAL_SEARCH, (!localSearch).toString()); usenetPage("setting:" + getString(R.string.t_search_audio_language))
+        }
+        // An article lost on every provider becomes a short glitch instead of the end of the film (5 at most per video).
+        val fillHoles = store.get(dev.pov.tv.usenet.HoleFilling.SETTING) != "false"
+        settingsRow(providerCard, getString(R.string.t_fill_missing_pieces), if (fillHoles) getString(R.string.t_on) else getString(R.string.t_off),
+            getString(R.string.t_fill_missing_pieces_hint)) {
+            store.put(dev.pov.tv.usenet.HoleFilling.SETTING, (!fillHoles).toString()); usenetPage("setting:" + getString(R.string.t_fill_missing_pieces))
         }
         settingsRow(providerCard, getString(R.string.t_add_news_provider), "", getString(R.string.t_pick_yours_from_the_list_or)) { chooseNewsProviderPreset() }
         // Play Usenet links with (TorBox and Deepbrid are experimental): the news providers, TorBox (Pro) or Deepbrid.
@@ -8275,6 +8328,8 @@ class MainActivity : Activity() {
             settingsRow(home, getString(R.string.t_home_rows), "", getString(R.string.t_reorder_or_hide_the_rows_after)) { navigate { homeRowsPage() } }
             settingsToggle(home, getString(R.string.t_resume_cards), getString(R.string.t_continue_watching_as_wide_cards_with),
                 store.get(RESUME_CARDS) != "false") { on -> store.put(RESUME_CARDS, on.toString()) }
+            settingsToggle(home, getString(R.string.t_up_next_on_home), getString(R.string.t_up_next_on_home_hint),
+                upNextOnHome()) { on -> store.put(UP_NEXT_HOME, on.toString()) }
             if (tmdbKey.isNotBlank()) settingsRow(home, getString(R.string.t_remove_tmdb_key), danger = true) {
                 confirm(getString(R.string.t_remove_your_tmdb_key_home_will)) { store.remove(TMDB_KEY); refreshSettings() }
             }
@@ -11179,6 +11234,17 @@ class MainActivity : Activity() {
                 super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
         }.apply { isFocusable = true; addView(body) }
         AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton(getString(R.string.t_close), null).show()
+    }
+
+    /**
+     * An episode whose listed air date is still ahead: whole seasons often come out at once while the listing keeps
+     * weekly dates, so the viewer may look for links anyway.
+     */
+    private fun searchUnreleased(search: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(getString(R.string.t_not_released_yet))
+            .setMessage(getString(R.string.t_search_unreleased_message))
+            .setPositiveButton(getString(R.string.t_search_anyway)) { _, _ -> search() }
+            .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
     private fun confirm(message: String, action: () -> Unit)

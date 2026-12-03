@@ -429,9 +429,10 @@ object InAppPlaybackSession {
             }
             override fun onTracksChanged(tracks: Tracks) {
                 if (!isCurrent(exo) || enforceVideoCompatibility(exo, tracks)) return
-                preferFullSubtitles(exo, tracks)
+                // The Spanish audio choice comes first: a changed audio track reports its tracks again, and the subtitle
+                // choice (Forced only follows the audio's language and variant) waits for that.
+                if (!preferLatinSpanishAudio(exo, tracks)) preferFullSubtitles(exo, tracks)
                 autoSyncSubtitles(exo, tracks)
-                preferLatinSpanishAudio(exo, tracks)
                 findMissingSubtitles(exo, tracks)
                 notifyChanged()
             }
@@ -883,7 +884,7 @@ object InAppPlaybackSession {
         val wanted = preferences.language
         val media = identity ?: return
         // Header-bound links send their headers with every request, so no other host is asked for files.
-        if (wanted.isEmpty() || wanted == "off" || sourceHeaders.isNotEmpty()) return
+        if (wanted.isEmpty() || SubtitlePreferences.noFullSubtitles(wanted) || sourceHeaders.isNotEmpty()) return
         val embedded = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { group ->
             (0 until group.length).filter(group::isTrackSupported).map { group.getTrackFormat(it) }
         }.filter { it.selectionFlags and C.SELECTION_FLAG_FORCED == 0 && it.label?.contains("forced", true) != true }
@@ -964,26 +965,68 @@ object InAppPlaybackSession {
     private var latinAudioChecked = false
 
     /**
-     * Spanish (Latin America) chosen: files often tag both Spanish tracks "spa", so among several Spanish audio tracks
-     * the one named Latino / Latin / LAT / México / es-419 is chosen. Once per video, never over the viewer's own pick.
+     * Several Spanish audio tracks, often all tagged "spa": Spanish (Latin America) gets the one named Latino / Latin /
+     * LAT / México / es-419, plain Spanish (Spain) the one named Castellano / España / Spain / es-ES (else the one that
+     * isn't Latino). Once per video, never over the viewer's own pick. In mpv too: an override sets its audio id.
      */
-    private fun preferLatinSpanishAudio(exo: Player, tracks: Tracks) {
-        if (latinAudioChecked) return
+    /** True when it changed the audio track (its tracks are reported again). */
+    private fun preferLatinSpanishAudio(exo: Player, tracks: Tracks): Boolean {
+        if (latinAudioChecked) return false
         val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-        if (audio.isEmpty()) return
+        if (audio.isEmpty()) return false
         latinAudioChecked = true
-        if (AudioPreferences(application!!).language != dev.pov.tv.data.SourceLanguages.LATIN_SPANISH) return
+        val wanted = AudioPreferences(application!!).language
+        if (wanted != dev.pov.tv.data.SourceLanguages.LATIN_SPANISH && wanted != "es") return false
         val parameters = exo.trackSelectionParameters
-        if (parameters.overrides.keys.any { it.type == C.TRACK_TYPE_AUDIO }) return
-        val spanish = audio.flatMap { group -> (0 until group.length).map { group to it } }.filter { (group, index) ->
-            group.isTrackSupported(index) && group.getTrackFormat(index).language?.lowercase()?.let { it.startsWith("es") || it == "spa" } == true
-        }
-        if (spanish.size < 2) return
-        val latin = Regex("(?i)latin|latam|(?<![a-z])lat(?![a-z])|m[eé]xico|es-419|es-mx")
-        val pick = spanish.firstOrNull { (group, index) -> group.getTrackFormat(index).let { latin.containsMatchIn("${it.label} ${it.language}") } } ?: return
-        if (pick.first.isTrackSelected(pick.second)) return
-        android.util.Log.i("PovAudio", "Spanish (Latin America): choosing the ${pick.first.getTrackFormat(pick.second).label} track")
+        if (parameters.overrides.keys.any { it.type == C.TRACK_TYPE_AUDIO }) return false
+        val all = audio.flatMap { group -> (0 until group.length).filter(group::isTrackSupported).map { group to it } }
+        val pick = SubtitleChoice.spanishVariant(all.map { (group, index) -> group.getTrackFormat(index) },
+            latinAmerica = wanted == dev.pov.tv.data.SourceLanguages.LATIN_SPANISH)?.let(all::get) ?: return false
+        if (pick.first.isTrackSelected(pick.second)) return false
+        android.util.Log.i("PovAudio", "Spanish (${if (wanted == "es") "Spain" else "Latin America"}): choosing the ${pick.first.getTrackFormat(pick.second).label} track")
         exo.trackSelectionParameters = parameters.buildUpon()
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
+        return true
+    }
+
+    /**
+     * Subtitles "Forced only": the forced track (signs, foreign-language lines) in the language of the audio playing is
+     * turned on; a video without one keeps subtitles off. Full subtitles are never chosen. Runs once per video, and a
+     * subtitle the viewer picks in the player stays theirs.
+     */
+    private fun chooseForcedSubtitles(exo: Player, tracks: Tracks) {
+        val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            .flatMap { group -> (0 until group.length).filter(group::isTrackSupported).map { group to it } }
+        val playing = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+        val audio = playing?.language?.takeUnless { it.isBlank() || it == "und" } ?: AudioPreferences(application!!).language.ifEmpty { null }
+        val pick = SubtitleChoice.forcedFor(text.map { (group, index) -> group.getTrackFormat(index) }, audio, playing)?.let(text::get)
+        val parameters = exo.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (pick == null) {
+            android.util.Log.i("PovSubtitles", "forced only: no forced track for audio ${audio ?: "?"}; subtitles stay off")
+            if (C.TRACK_TYPE_TEXT !in exo.trackSelectionParameters.disabledTrackTypes)
+                exo.trackSelectionParameters = parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            return
+        }
+        android.util.Log.i("PovSubtitles", "forced only: ${pick.first.getTrackFormat(pick.second).label ?: pick.first.getTrackFormat(pick.second).language} for audio ${audio ?: "?"}")
+        exo.trackSelectionParameters = parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
+    }
+
+    /**
+     * A full Spanish subtitle was chosen and the file has several: the Spain one (Castellano / España / es-ES) for viewers
+     * whose audio is plain Spanish, the Latino one for Spanish (Latin America). Other languages are left alone.
+     */
+    private fun preferSpanishSubtitleVariant(exo: Player, text: List<Tracks.Group>, chosen: Format) {
+        if (!SubtitleChoice.spanish(chosen)) return
+        val audio = AudioPreferences(application!!).language
+        val latinAmerica = audio == dev.pov.tv.data.SourceLanguages.LATIN_SPANISH
+        if (!latinAmerica && audio != "es" && audio.isNotEmpty()) return
+        val full = text.flatMap { group -> (0 until group.length).filter { group.isTrackSupported(it) && !SubtitleChoice.forced(group.getTrackFormat(it)) }.map { group to it } }
+        val pick = SubtitleChoice.spanishVariant(full.map { (group, index) -> group.getTrackFormat(index) }, latinAmerica)?.let(full::get) ?: return
+        if (pick.first.isTrackSelected(pick.second)) return
+        android.util.Log.i("PovSubtitles", "Spanish (${if (latinAmerica) "Latin America" else "Spain"}) subtitles: ${pick.first.getTrackFormat(pick.second).label}")
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
     }
 
@@ -996,10 +1039,12 @@ object InAppPlaybackSession {
             android.util.Log.i("PovSubtitles", "track lang=${format.language} label=${format.label} flags=${format.selectionFlags} " +
                 "mime=${format.sampleMimeType ?: format.codecs} supported=${group.isTrackSupported(index)} selected=${group.isTrackSelected(index)}") } }
         val parameters = exo.trackSelectionParameters
-        if (C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes || parameters.overrides.keys.any { it.type == C.TRACK_TYPE_TEXT }) return
-        fun forced(format: Format) = format.selectionFlags and C.SELECTION_FLAG_FORCED != 0 || format.label?.contains("forced", ignoreCase = true) == true
+        if (parameters.overrides.keys.any { it.type == C.TRACK_TYPE_TEXT }) return
+        if (SubtitlePreferences(application!!).language == SubtitlePreferences.FORCED_ONLY) { chooseForcedSubtitles(exo, tracks); return }
+        if (C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes) return
+        fun forced(format: Format) = SubtitleChoice.forced(format)
         val chosen = text.firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } } ?: return
-        if (!forced(chosen)) return
+        if (!forced(chosen)) { preferSpanishSubtitleVariant(exo, text, chosen); return }
         val full = text.flatMap { group -> (0 until group.length).map { group to it } }.firstOrNull { (group, index) ->
             val format = group.getTrackFormat(index)
             group.isTrackSupported(index) && !forced(format) && (chosen.language == null || format.language == chosen.language)

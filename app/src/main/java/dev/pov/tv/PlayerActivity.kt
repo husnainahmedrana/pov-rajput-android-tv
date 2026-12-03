@@ -485,7 +485,8 @@ class PlayerActivity : Activity() {
             }
         }, FrameLayout.LayoutParams(-1, -1))
         splashLogo = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }
-        splash.addView(splashLogo, FrameLayout.LayoutParams(dp(420), dp(160), Gravity.CENTER))
+        splash.addView(splashLogo, if (DeviceLayout.phone) FrameLayout.LayoutParams(dp(320), dp(110), Gravity.CENTER).apply { bottomMargin = dp(40) }
+            else FrameLayout.LayoutParams(dp(420), dp(160), Gravity.CENTER))
         splashTitle = TextView(this).apply {
             textSize = 40f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; maxLines = 2
             typeface = android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.BOLD)
@@ -511,9 +512,11 @@ class PlayerActivity : Activity() {
                 })
                 addView(TextView(this@PlayerActivity).apply { text = getString(R.string.t_leave); setTextColor(0xFF9AA3AF.toInt()); textSize = 14f },
                     LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
-            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(22) })
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (DeviceLayout.phone) 14 else 22) })
         }
-        splash.addView(loadingPanel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(150) })
+        // A phone held sideways is short: the panel sits closer under the logo so the format line ("7z · 29 parts")
+        // doesn't push the Back hint off the bottom of the screen.
+        splash.addView(loadingPanel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(if (DeviceLayout.phone) 110 else 150) })
         requireNotNull(view.overlayFrameLayout).addView(splash, 0, FrameLayout.LayoutParams(-1, -1))
         pauseLogoArt = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; adjustViewBounds = true; maxWidth = dp(190); maxHeight = dp(70) }
         pauseEpisode = TextView(this).apply {
@@ -1180,18 +1183,30 @@ class PlayerActivity : Activity() {
         controls.userInteraction()
     }
 
+    /** The speed the viewer last chose: a later choice cancels the check on an earlier one. */
+    private var requestedSpeed = 1f
     private fun applySpeed(speed: Float) {
         val exo = player ?: return
         if (stopped) return
         InAppPlaybackSession.setPlaybackSpeed(speed)
+        requestedSpeed = speed
         updateControls()
-        // Passthrough is switched to in-app decoding first; if the audio clock still keeps 1x, say so.
+        // Passthrough is switched to in-app decoding first; if the video still moves at 1x, say so. Judged by how far it
+        // actually went in 3 s of playing (the player's own speed value can lag behind a change that worked).
+        if (speed == 1f) return
+        val fromPosition = exo.currentPosition; val fromTime = android.os.SystemClock.elapsedRealtime()
         view.postDelayed({
-            if (player === exo && !stopped && speed != 1f && exo.playbackParameters.speed != speed) {
+            if (player !== exo || stopped || !exo.isPlaying || requestedSpeed != speed) return@postDelayed
+            val wall = android.os.SystemClock.elapsedRealtime() - fromTime
+            val moved = exo.currentPosition - fromPosition
+            // Halfway between 1x and the chosen speed: clearly still at 1x when below it (above it for slow speeds).
+            val expected = wall * (1f + (speed - 1f) / 2f)
+            val stuck = if (speed > 1f) moved < expected else moved > expected
+            if (wall > 0 && moved >= 0 && stuck) {
                 updateControls()
                 Toast.makeText(this, getString(R.string.t_this_audio_can_t_be_played), Toast.LENGTH_LONG).show()
             }
-        }, 2_000)
+        }, 3_000)
     }
 
     private fun speedLabel(speed: Float) =

@@ -359,6 +359,14 @@ class TmdbCatalog internal constructor(
     /** A YouTube video TMDB lists for a title: [official] when the studio's own channel posted it. */
     data class Video(val key: String, val name: String, val official: Boolean)
 
+    /** The title as known in [language] (a BCP 47 tag such as es-ES), or null when TMDB doesn't know the title. */
+    fun localTitle(imdbId: String, type: String, language: String): String? {
+        val tv = type == "series"
+        val found = json("/find/$imdbId?external_source=imdb_id", languageOverride = language)
+            .optJSONArray(if (tv) "tv_results" else "movie_results")?.optJSONObject(0) ?: return null
+        return found.optString(if (tv) "name" else "title").takeIf { it.isNotBlank() }
+    }
+
     fun trailers(imdbId: String, type: String, videoLanguage: String): List<Video> {
         if (!imdbId.matches(Regex("tt\\d{5,12}"))) return emptyList()
         val kind = if (type == "movie") "movie" else "tv"

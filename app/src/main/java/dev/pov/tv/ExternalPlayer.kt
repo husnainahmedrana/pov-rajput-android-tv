@@ -194,7 +194,7 @@ internal object ExternalPlayer {
      * "off" sends none). Subtitles inside the video file need nothing: every player shows those itself.
      */
     fun orderSubtitles(subtitles: List<StreamSubtitle>, language: String): List<StreamSubtitle> {
-        if (language == "off") return emptyList()
+        if (SubtitlePreferences.noFullSubtitles(language)) return emptyList()
         val usable = subtitles.filter { Uri.parse(it.url).scheme in setOf("http", "https") }.distinctBy { it.url }.take(MAX_SUBTITLES)
         if (language.isEmpty()) return usable
         fun matches(code: String) = code.isNotBlank() && (code.equals(language, true) ||

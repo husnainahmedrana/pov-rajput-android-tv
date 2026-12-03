@@ -147,4 +147,6 @@ internal object CastSubtitles {
 
     /** The viewer's subtitle language from Settings ("" = automatic, "off" = none). */
     fun language(context: Context): String = SubtitlePreferences(context).language
+        // Forced tracks live inside the video file; the subtitles a cast adds are full ones, so none.
+        .let { if (it == SubtitlePreferences.FORCED_ONLY) "off" else it }
 }

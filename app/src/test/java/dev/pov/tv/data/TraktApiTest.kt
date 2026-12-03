@@ -81,4 +81,28 @@ class TraktApiTest {
         h.handler = { _, _ -> """{"action":"pause","progress":50}""" }
         assertTrue(h.api.progressForAccount(movie, 50.0, "pause", h.api.accountRevision(), h.api.scrobbleRevision()))
     }
+
+    @Test fun `Up Next is built from watched shows when Trakt refuses its own list to the app`() {
+        val h = Harness(); h.connect()
+        h.handler = { path, _ ->
+            when {
+                path.startsWith("/sync/progress/up_next") -> throw ApiException(403, "not for this app")
+                path.startsWith("/sync/watched/shows") -> """[
+                    {"last_watched_at":"2026-11-01T10:00:00.000Z","show":{"title":"Older","ids":{"trakt":2,"imdb":"tt0000002"}}},
+                    {"last_watched_at":"2026-12-01T10:00:00.000Z","show":{"title":"Newer","ids":{"trakt":1,"imdb":"tt0000001"}}},
+                    {"last_watched_at":"2026-10-01T10:00:00.000Z","show":{"title":"Finished","ids":{"trakt":3,"imdb":"tt0000003"}}}]"""
+                path.startsWith("/shows/1/") -> """{"aired":10,"completed":4,"next_episode":{"season":1,"number":5,"title":"Five"}}"""
+                path.startsWith("/shows/2/") -> """{"aired":8,"completed":2,"next_episode":{"season":2,"number":1}}"""
+                path.startsWith("/shows/3/") -> """{"aired":6,"completed":6,"next_episode":null}"""
+                else -> "[]"
+            }
+        }
+        val next = h.api.nextEpisodes()
+        assertEquals(listOf("tt0000001" to 5, "tt0000002" to 1), next.map { it.imdbId to it.episode })
+        assertEquals(listOf(1, 2), next.map { it.season })
+        // Read again within the cache time: no new requests.
+        val before = h.calls.size
+        h.api.nextEpisodes()
+        assertEquals(before, h.calls.size)
+    }
 }
