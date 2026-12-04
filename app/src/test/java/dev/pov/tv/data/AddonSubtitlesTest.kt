@@ -92,4 +92,46 @@ class AddonSubtitlesTest {
         assertEquals(listOf(StreamSubtitle("https://cdn.example/a.srt", "eng", "Alpha")), result.items.single().subtitles)
         assertEquals(result.items.single().subtitles, StreamSubtitle.fromJson(StreamSubtitle.toJson(result.items.single().subtitles)))
     }
+
+    @Test fun `add-on language codes match in every spelling`() {
+        listOf("ro", "ron", "rum", "RUM", "Romanian", "ro-RO", "ro_RO", "mol").forEach { assertEquals(it, "ron", ExternalSubtitles.iso3(it)) }
+        assertEquals("fra", ExternalSubtitles.iso3("fre"))
+        assertEquals("deu", ExternalSubtitles.iso3("German"))
+        assertEquals("por", ExternalSubtitles.iso3("pob"))
+        assertEquals("por", ExternalSubtitles.iso3("Portuguese (BR)"))
+        assertEquals("eng", ExternalSubtitles.iso3("en"))
+        assertEquals("", ExternalSubtitles.iso3(""))
+    }
+
+    @Test fun `a Romanian add-on subtitle tagged rum is found for ro`() {
+        val finder = ExternalSubtitles { url ->
+            when {
+                url.endsWith("/manifest.json") -> """{"resources":["subtitles"],"types":["movie","series"]}"""
+                url.contains("subs.example") -> """{"subtitles":[{"url":"https://subs.example/ro.srt","lang":"rum"},{"url":"https://subs.example/ro2.srt","lang":"Romanian"}]}"""
+                else -> """{"subtitles":[]}"""
+            }
+        }
+        val found = finder.find(PlaybackIdentity("tt0111161", "movie", "The Shawshank Redemption"), "ro", "",
+            addons = listOf(SubtitleAddon("Subs", "https://subs.example/cfg")), builtIn = false)
+        assertEquals(listOf("https://subs.example/ro.srt", "https://subs.example/ro2.srt"), found.map { it.url })
+    }
+
+    @Test fun `language tags with extras still match`() {
+        listOf("ron #1 original", "ron #1 25→23.976", "rum", "Make Romanian", "xSync Romanian", "Romanian (AI)").forEach {
+            assertTrue(it, ExternalSubtitles.sameLanguage(it, "ron"))
+        }
+        listOf("eng #1 original", "Make English", "", "Romansh").forEach { assertFalse(it, ExternalSubtitles.sameLanguage(it, "ron")) }
+    }
+
+    @Test fun `subtitles for header-bound links are saved on the device first`() {
+        val dir = java.nio.file.Files.createTempDirectory("subs").toFile()
+        val finder = ExternalSubtitles(download = { url -> if (url.endsWith("bad.srt")) throw java.io.IOException("404") else "1\n00:00:01,000 --> 00:00:02,000\nSalut\n".toByteArray() }) { error("unused") }
+        val found = listOf(ExternalSubtitle("https://subs.example/ro.srt", "ro", "Romanian · Subs", ExternalSubtitles.SUBRIP, 1),
+            ExternalSubtitle("https://subs.example/bad.srt", "ro", "Romanian · Subs", ExternalSubtitles.SUBRIP, 0),
+            ExternalSubtitle("http://203.0.113.5/plain.srt", "ro", "Romanian · Subs", ExternalSubtitles.SUBRIP, 0))
+        val local = finder.localCopies(found, dir)
+        assertEquals(1, local.size)
+        assertTrue(local.single().url.startsWith("file://"))
+        assertEquals("Salut", java.io.File(local.single().url.removePrefix("file://")).readText().lines()[2])
+    }
 }

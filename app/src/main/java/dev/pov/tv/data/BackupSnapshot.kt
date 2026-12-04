@@ -34,10 +34,10 @@ object BackupSnapshot {
         // Which debrid services are on, and the Usenet choices that hold no login (the providers and indexers
         // themselves, with their on/off, order and priorities, hold passwords and keys, so they stay with the secrets).
         "debrid.off.", "usenet.warm", "usenet.via", "usenet.nextTierQuality", "usenet.fallbackOnly", "usenet.header.",
-        "torznab.nextTierQuality", "torznab.resultLimit")
+        "torznab.nextTierQuality", "torznab.resultLimit", "sources.kind_off.")
     /** Never backed up: the account's own keys, caches, and per-device daily counters (indexer searches and grabs today). */
     private val EXCLUDED_PREFIXES = listOf("account.", "wetrakr.continue_cache", "playback.last_links", "offcloud.transfers",
-        "usenet.searches.", "usenet.grabs.", "usenet.usage.")
+        "usenet.searches.", "usenet.grabs.", "usenet.usage.", "sources.kinds_seen.")
 
     fun excluded(key: String) = EXCLUDED_PREFIXES.any(key::startsWith)
     fun isSetting(key: String) = !excluded(key) && SETTING_PREFIXES.any(key::startsWith)

@@ -1968,4 +1968,11 @@
     <string name="t_catalogs_from_your_add_ons">Catálogos de tus complementos</string>
     <string name="t_catalogs_from_your_add_ons_hint">Filas de los catálogos que ya ofrecen tus complementos de fuentes instalados, sin añadirlos otra vez.</string>
     <string name="t_no_add_on_catalogs">Ninguno de tus complementos ofrece catálogos de películas o series.</string>
+    <string name="t_link_types">Tipos de enlace</string>
+    <string name="t_debrid_links">Enlaces debrid</string>
+    <string name="t_debrid_links_hint">Torrents a través de tus servicios debrid, enlaces debrid de complementos y Torznab. Desactivado los oculta todos; tus servicios siguen configurados.</string>
+    <string name="t_usenet_links">Enlaces Usenet</string>
+    <string name="t_usenet_links_hint">Tus proveedores de noticias e indexadores, Easynews y enlaces Usenet de complementos. Desactivado los oculta todos; no se borra nada.</string>
+    <string name="t_direct_links">Enlaces directos</string>
+    <string name="t_direct_links_hint">Complementos que transmiten enlaces web por sí mismos, sin debrid ni Usenet (PenguPlay, CNCVerse…). Desactivado los oculta.</string>
 </resources>

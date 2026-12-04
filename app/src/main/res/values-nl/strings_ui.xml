@@ -1968,4 +1968,11 @@
     <string name="t_catalogs_from_your_add_ons">Catalogi van je add-ons</string>
     <string name="t_catalogs_from_your_add_ons_hint">Rijen uit catalogi die je geïnstalleerde bron-add-ons al aanbieden, zonder ze opnieuw toe te voegen.</string>
     <string name="t_no_add_on_catalogs">Geen van je add-ons biedt film- of seriecatalogi aan.</string>
+    <string name="t_link_types">Soorten links</string>
+    <string name="t_debrid_links">Debrid-links</string>
+    <string name="t_debrid_links_hint">Torrents via je debrid-diensten, debrid-links van add-ons en Torznab. Uit verbergt ze allemaal; je diensten blijven ingesteld.</string>
+    <string name="t_usenet_links">Usenet-links</string>
+    <string name="t_usenet_links_hint">Je nieuwsproviders en indexers, Easynews en Usenet-links van add-ons. Uit verbergt ze allemaal; er wordt niets verwijderd.</string>
+    <string name="t_direct_links">Directe links</string>
+    <string name="t_direct_links_hint">Add-ons die zelf weblinks streamen, zonder debrid of Usenet (PenguPlay, CNCVerse…). Uit verbergt ze.</string>
 </resources>

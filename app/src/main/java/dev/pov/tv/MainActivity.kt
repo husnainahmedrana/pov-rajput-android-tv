@@ -613,7 +613,12 @@ class MainActivity : Activity() {
             if (cached != null && cached.revision == pageRevision() && saved.destination != "settings") {
                 restorePage(cached)
                 wantsContentFocus = true; focusAfterRender(generation)
-            } else current()
+            } else {
+                current()
+                // A redrawn page that doesn't restore focus itself (Settings) gets the row the viewer left from;
+                // without this nothing was focused and the next key press jumped to the first tab.
+                if (pendingFocus != null) focusAfterRender(generation)
+            }
             refreshNavigation()
         } else AlertDialog.Builder(this).setTitle(getString(R.string.t_leave_x, BuildConfig.APP_SHORT))
             .setPositiveButton(if (InAppPlaybackSession.hasActive()) getString(R.string.t_stop_and_leave) else getString(R.string.t_leave)) { _, _ -> InAppPlaybackSession.stop(); finish() }
@@ -8489,6 +8494,16 @@ class MainActivity : Activity() {
             }
                 }
                 "sources" -> {
+            // One switch per kind of link: off hides every link of that kind and skips its searches, while the
+            // services, add-ons and indexers behind it stay set up for when it is turned back on.
+            val kinds = settingsGroup(getString(R.string.t_link_types), "library")
+            listOf(SourceKinds.DEBRID to (R.string.t_debrid_links to R.string.t_debrid_links_hint),
+                SourceKinds.USENET to (R.string.t_usenet_links to R.string.t_usenet_links_hint),
+                SourceKinds.DIRECT to (R.string.t_direct_links to R.string.t_direct_links_hint)).forEach { (kind, text) ->
+                settingsToggle(kinds, getString(text.first), getString(text.second), SourceKinds.enabled(store, kind)) { on ->
+                    SourceKinds.setEnabled(store, kind, on)
+                }
+            }
             val sources = settingsGroup(getString(R.string.t_sources), "library")
             val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
             settingsRow(sources, getString(R.string.t_debrid_services), if (linkedDebrids.isEmpty()) getString(R.string.t_none_connected) else getString(R.string.t_x_of_x_on, activeDebrids.size, linkedDebrids.size),

@@ -21,7 +21,12 @@ class SourceResolver internal constructor(
     /** Easynews when connected and switched on; its results are direct links like an add-on's. */
     private val easynews: () -> EasynewsApi? = { null },
     /** The viewer's Usenet indexers, each with its id, name and search; their results are links like an add-on's. */
-    private val indexers: () -> List<IndexerSearch> = { emptyList() }
+    private val indexers: () -> List<IndexerSearch> = { emptyList() },
+    /** The master switches (Settings → Sources): links of a kind switched off ([SourceKinds]) are dropped. */
+    private val kindOn: (String) -> Boolean = { true },
+    /** The kinds of link an add-on gave last time (null: not known yet), and where a new answer's kinds are kept. */
+    private val seenKinds: (SourceProvider) -> Set<String>? = { null },
+    private val rememberKinds: (SourceProvider, Set<String>) -> Unit = { _, _ -> }
 ) {
     class IndexerSearch(val id: String, val name: String,
                         /** Searched only when every other source has answered (or run out of time) with no links at all. */
@@ -34,9 +39,16 @@ class SourceResolver internal constructor(
         override fun folder(kind: String, id: Long) = torbox.folder(kind, id)
         override fun streamUrl(kind: String, folderId: Long, fileId: Long) = torbox.streamUrl(kind, folderId, fileId)
         override fun prepareCached(source: SourceItem, identity: PlaybackIdentity) = torbox.prepareCached(source, identity)
-    }, offcloud = { OffcloudApi(store) }, serviceOrder = { DebridServices.connected(store) }, configuredProviders = { SourceProviders(store).load() },
-        links = LinkDebrids(store), easynews = { if (Easynews.active(store)) EasynewsApi(store) else null },
-        indexers = { UsenetSearch.sources(store) + TorznabSearch.sources(store) })
+    }, offcloud = { OffcloudApi(store) },
+        // Debrid switched off: no cache checks either, so nothing is asked of the services.
+        serviceOrder = { if (SourceKinds.enabled(store, SourceKinds.DEBRID)) DebridServices.connected(store) else emptyList() },
+        configuredProviders = { SourceProviders(store).load() },
+        links = LinkDebrids(store),
+        easynews = { if (Easynews.active(store) && SourceKinds.enabled(store, SourceKinds.USENET)) EasynewsApi(store) else null },
+        indexers = { (if (SourceKinds.enabled(store, SourceKinds.USENET)) UsenetSearch.sources(store) else emptyList()) +
+            (if (SourceKinds.enabled(store, SourceKinds.DEBRID)) TorznabSearch.sources(store) else emptyList()) },
+        kindOn = { SourceKinds.enabled(store, it) },
+        seenKinds = { SourceKinds.seen(store, it.id) }, rememberKinds = { provider, kinds -> SourceKinds.remember(store, provider.id, kinds) })
     fun sources(identity: PlaybackIdentity): List<SourceItem> = search(identity).items
 
     internal data class SearchResult(val items: List<SourceItem>, val unavailableProviders: List<String>, val lateProviders: List<String> = emptyList(),
@@ -60,11 +72,14 @@ class SourceResolver internal constructor(
         validateIdentity(identity)
         // A link is about to be chosen: the player's one-time setup runs now instead of after pressing play.
         dev.pov.tv.PlayerPrewarm.run()
-        val providers = (configuredProviders?.invoke()
+        val configured = (configuredProviders?.invoke()
             ?: listOf(SourceProvider("legacy", "Source 1", sourceEndpoint()))).filter { it.enabled }
+        // An add-on whose links were all of kinds now switched off (Settings → Sources → Link types) isn't asked at all;
+        // one not seen yet, or with a kind still on, is.
+        val providers = configured.filter { provider -> seenKinds(provider)?.takeIf { it.isNotEmpty() }?.any(kindOn) ?: true }
         // Searches that are not add-ons: Easynews' own search, then each Usenet indexer.
         val extras = listOfNotNull(easynews()?.let { api -> IndexerSearch("easynews", "Easynews", search = api::search) }) + indexers()
-        require(providers.isNotEmpty() || extras.isNotEmpty()) { "Add or enable a source provider in Settings before searching for links." }
+        require(configured.isNotEmpty() || extras.isNotEmpty()) { "Add or enable a source provider in Settings before searching for links." }
         // Validate before starting any requests; an empty legacy endpoint has the same setup guidance.
         val endpoints = providers.map { SourceProviders.endpoint(it.address) }
         val id = if (identity.type == "series") "${identity.imdbId}:${identity.season}:${identity.episode}" else identity.imdbId
@@ -134,10 +149,13 @@ class SourceResolver internal constructor(
                 if (pending.isEmpty()) continue                           // done, or time for the fallback searches
                 val nearest = pending.minOf { deadlines[it] }
                 val next = (if (nearest == Long.MAX_VALUE) done.take() else done.poll(nearest - elapsed, java.util.concurrent.TimeUnit.MILLISECONDS)) ?: continue
-                val (index, items) = try { next.get() }
+                val (index, found) = try { next.get() }
                     catch (error: java.util.concurrent.ExecutionException) { throw (error.cause as? Exception ?: error) }
                 if (index !in pending) continue
                 pending -= index
+                // What kinds this add-on gives, kept so a later search can skip it while those kinds are off.
+                if (index < providers.size && !found.isNullOrEmpty()) runCatching { rememberKinds(providers[index], found.map(SourceKinds::of).toSet()) }
+                val items = found?.filter { kindOn(SourceKinds.of(it)) }
                 if (items == null) { failures += names[index]; continue }
                 successful++; answers[index] = items
                 // Only hashes not checked yet: each add-on's links are checked once, as they arrive.

@@ -1968,4 +1968,11 @@
     <string name="t_catalogs_from_your_add_ons">Cataloghi dei tuoi add-on</string>
     <string name="t_catalogs_from_your_add_ons_hint">Righe dai cataloghi che i tuoi add-on di sorgenti installati offrono già, senza aggiungerli di nuovo.</string>
     <string name="t_no_add_on_catalogs">Nessuno dei tuoi add-on offre cataloghi di film o serie.</string>
+    <string name="t_link_types">Tipi di link</string>
+    <string name="t_debrid_links">Link debrid</string>
+    <string name="t_debrid_links_hint">Torrent tramite i tuoi servizi debrid, link debrid dei componenti aggiuntivi e Torznab. Disattivato li nasconde tutti; i servizi restano configurati.</string>
+    <string name="t_usenet_links">Link Usenet</string>
+    <string name="t_usenet_links_hint">I tuoi provider news e indexer, Easynews e link Usenet dei componenti aggiuntivi. Disattivato li nasconde tutti; non viene rimosso nulla.</string>
+    <string name="t_direct_links">Link diretti</string>
+    <string name="t_direct_links_hint">Componenti aggiuntivi che trasmettono link web da soli, senza debrid né Usenet (PenguPlay, CNCVerse…). Disattivato li nasconde.</string>
 </resources>

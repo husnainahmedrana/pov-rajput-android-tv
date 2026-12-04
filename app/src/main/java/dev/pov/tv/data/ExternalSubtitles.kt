@@ -36,7 +36,7 @@ internal class ExternalSubtitles(
              builtIn: Boolean = true): List<ExternalSubtitle> {
         if (language.length != 2) return emptyList()
         val wanted = iso3(language)
-        val withStream = attached.filter { iso3(it.language) == wanted && safeUrl(it.url) }.distinctBy { it.url }.take(limit)
+        val withStream = attached.filter { sameLanguage(it.language, wanted) && safeUrl(it.url) }.distinctBy { it.url }.take(limit)
             .map { ExternalSubtitle(it.url, language, label(language, it.source.ifBlank { "Stream" }), mimeOf(it.url), Int.MAX_VALUE) }
         if (!IMDB.matches(identity.imdbId)) return withStream
         val found = if (!builtIn) emptyList() else runCatching { openSubtitles(identity, language, fileName) }.getOrDefault(emptyList()) +
@@ -44,10 +44,37 @@ internal class ExternalSubtitles(
             (cacheDir?.takeIf { subdlKey.isNotBlank() }?.let { dir -> runCatching { subdl(identity, language, fileName, subdlKey, dir) }.getOrDefault(emptyList()) } ?: emptyList())
         val builtIn = found.distinctBy { it.url }.sortedByDescending { it.score }.take(limit)
         // Each add-on keeps its own best two, so the viewer's own subtitle add-ons are never crowded out.
-        val fromAddons = addons.distinctBy { it.base }.filterNot { it.base.trimEnd('/').equals(OPEN_SUBTITLES, ignoreCase = true) }.flatMap { addon ->
-            runCatching { addonSubtitles(addon, identity, language, fileName) }.getOrDefault(emptyList()).sortedByDescending { it.score }.take(2)
+        // Asked all at once (six at a time): one slow add-on (subs.ro unpacks archives) no longer holds up the rest.
+        val asked = addons.distinctBy { it.base }.filterNot { it.base.trimEnd('/').equals(OPEN_SUBTITLES, ignoreCase = true) }
+        val fromAddons = if (asked.isEmpty()) emptyList() else {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(asked.size.coerceIn(1, 6))
+            try {
+                asked.map { addon -> pool.submit(java.util.concurrent.Callable {
+                    runCatching { addonSubtitles(addon, identity, language, fileName) }.getOrDefault(emptyList()).sortedByDescending { it.score }.take(2)
+                }) }.flatMap { runCatching { it.get(ADDON_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList()) }
+            } finally { pool.shutdownNow() }
         }
         return (withStream + builtIn + fromAddons).distinctBy { it.url }
+    }
+
+    /**
+     * [found] with each online subtitle saved to [dir] first and pointing at that file. For links that need their own
+     * request headers: the player sends those headers with every web request, so subtitles must not be fetched by it
+     * from other sites. Subtitles that can't be saved are left out; files already local stay as they are.
+     */
+    fun localCopies(found: List<ExternalSubtitle>, dir: File): List<ExternalSubtitle> {
+        dir.mkdirs()
+        return found.mapNotNull { subtitle ->
+            if (subtitle.url.startsWith("file://")) return@mapNotNull subtitle
+            if (!safeUrl(subtitle.url)) return@mapNotNull null
+            runCatching {
+                val bytes = download(subtitle.url)
+                check(bytes.size in 1..MAX_SUBTITLE_BYTES)
+                val ext = when (subtitle.mime) { VTT -> "vtt"; SSA -> "ass"; else -> "srt" }
+                val file = File(dir, "local-${subtitle.url.hashCode().toUInt()}.$ext").apply { writeBytes(bytes) }
+                subtitle.copy(url = "file://${file.absolutePath}")
+            }.getOrNull()
+        }
     }
 
     /** An installed add-on's subtitles, when its manifest offers them for this title. */
@@ -125,7 +152,7 @@ internal class ExternalSubtitles(
         return (0 until minOf(subtitles.length(), 500)).mapNotNull { index ->
             val item = subtitles.optJSONObject(index) ?: return@mapNotNull null
             val url = item.optString("url")
-            if (!safeUrl(url) || iso3(item.optString("lang")) != wanted) return@mapNotNull null
+            if (!safeUrl(url) || !sameLanguage(item.optString("lang"), wanted)) return@mapNotNull null
             // Season packs can list other episodes' files.
             if (episode && item.optInt("season") > 0 && (item.optInt("season") != identity.season || item.optInt("episode") != identity.episode)) return@mapNotNull null
             val name = listOf("subtitleFileName", "movieReleaseName", "release", "title").map(item::optString).firstOrNull { it.isNotBlank() }.orEmpty()
@@ -156,6 +183,8 @@ internal class ExternalSubtitles(
         private const val SUBDL = "https://api.subdl.com"
         private const val SUBDL_FILES = "https://dl.subdl.com"
         private const val MAX_SUBTITLE_BYTES = 3 * 1024 * 1024
+        /** How long one add-on's subtitles are waited for (counted from when the results are collected). */
+        private const val ADDON_WAIT_SECONDS = 25L
 
         /** A subtitle zip, even a whole season's, is far below this; anything bigger isn't one. */
         private const val MAX_ZIP_BYTES = 20 * 1024 * 1024
@@ -205,10 +234,44 @@ internal class ExternalSubtitles(
             "${Locale.forLanguageTag(language).getDisplayLanguage(Locale.ENGLISH).ifBlank { language }} · $source"
 
         /** ISO 639-2 code for comparing "en", "eng" and "en-US"; OpenSubtitles writes Brazilian Portuguese as "pob". */
-        fun iso3(code: String): String = when (val clean = code.trim().lowercase(Locale.ROOT)) {
+        fun iso3(code: String): String = when (val clean = code.trim().lowercase(Locale.ROOT).replace('_', '-')) {
             "pob", "pb" -> "por"
             "" -> ""
-            else -> runCatching { Locale.forLanguageTag(clean).isO3Language }.getOrDefault(clean).ifBlank { clean }
+            // Add-ons also write the older bibliographic codes ("rum", "fre", "ger") or the language's English name
+            // ("Romanian", "Portuguese (BR)"): all of them are the same language as "ro" / "ron".
+            in BIBLIOGRAPHIC -> BIBLIOGRAPHIC.getValue(clean)
+            else -> NAMES[clean.substringBefore(" (").substringBefore(" -").trim()]
+                ?: runCatching { Locale.forLanguageTag(clean).isO3Language }.getOrDefault(clean).ifBlank { clean }
+        }
+
+        /**
+         * Whether an add-on's language tag [raw] is the language [wanted] (ISO 639-2). Besides plain codes and names,
+         * add-ons write extras into it: SubSync "ron #1 original" / "ron #1 25→23.976", SubMaker "Make Romanian" or
+         * "xSync Romanian". The leading code counts, and so does the language's English name as a word anywhere.
+         */
+        fun sameLanguage(raw: String, wanted: String): Boolean {
+            if (wanted.isEmpty()) return false
+            if (iso3(raw) == wanted) return true
+            val lead = raw.trim().split(Regex("[\\s#|·,]+")).firstOrNull().orEmpty()
+            if (lead.isNotEmpty() && lead != raw.trim() && iso3(lead) == wanted) return true
+            val text = raw.lowercase(Locale.ROOT)
+            return NAMES.filter { it.value == wanted && it.key.length > 3 }.keys
+                .any { name -> Regex("(?<![a-z])${Regex.escape(name)}(?![a-z])").containsMatchIn(text) }
+        }
+
+        /** ISO 639-2/B codes that differ from the /T ones Locale returns. */
+        private val BIBLIOGRAPHIC = mapOf("alb" to "sqi", "arm" to "hye", "baq" to "eus", "bur" to "mya", "chi" to "zho",
+            "cze" to "ces", "dut" to "nld", "fre" to "fra", "geo" to "kat", "ger" to "deu", "gre" to "ell", "ice" to "isl",
+            "mac" to "mkd", "mao" to "mri", "may" to "msa", "per" to "fas", "rum" to "ron", "slo" to "slk", "tib" to "bod",
+            "wel" to "cym", "scc" to "srp", "scr" to "hrv", "mol" to "ron")
+
+        /** English language names ("romanian") to ISO 639-2/T, for add-ons that send names instead of codes. */
+        private val NAMES: Map<String, String> by lazy {
+            Locale.getISOLanguages().mapNotNull { code ->
+                val locale = Locale.forLanguageTag(code)
+                val name = locale.getDisplayLanguage(Locale.ENGLISH).lowercase(Locale.ROOT)
+                runCatching { locale.isO3Language }.getOrNull()?.takeIf { it.isNotBlank() && name.isNotBlank() && name != code }?.let { name to it }
+            }.toMap() + mapOf("brazilian" to "por", "portuguese-br" to "por", "farsi" to "fas", "moldavian" to "ron")
         }
 
         /** Words the subtitle's release name shares with the playing file's name. */

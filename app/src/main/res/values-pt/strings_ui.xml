@@ -1968,4 +1968,11 @@
     <string name="t_catalogs_from_your_add_ons">Catálogos dos teus add-ons</string>
     <string name="t_catalogs_from_your_add_ons_hint">Filas dos catálogos que os teus add-ons de fontes instalados já oferecem, sem os adicionar outra vez.</string>
     <string name="t_no_add_on_catalogs">Nenhum dos teus add-ons oferece catálogos de filmes ou séries.</string>
+    <string name="t_link_types">Tipos de ligação</string>
+    <string name="t_debrid_links">Ligações debrid</string>
+    <string name="t_debrid_links_hint">Torrents através dos teus serviços debrid, ligações debrid de extras e Torznab. Desligado oculta-as todas; os serviços continuam configurados.</string>
+    <string name="t_usenet_links">Ligações Usenet</string>
+    <string name="t_usenet_links_hint">Os teus fornecedores de notícias e indexadores, Easynews e ligações Usenet de extras. Desligado oculta-as todas; nada é removido.</string>
+    <string name="t_direct_links">Ligações diretas</string>
+    <string name="t_direct_links_hint">Extras que transmitem ligações web por si próprios, sem debrid nem Usenet (PenguPlay, CNCVerse…). Desligado oculta-as.</string>
 </resources>

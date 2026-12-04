@@ -1968,4 +1968,11 @@
     <string name="t_catalogs_from_your_add_ons">Kataloge deiner Add-ons</string>
     <string name="t_catalogs_from_your_add_ons_hint">Zeilen aus Katalogen, die deine installierten Quellen-Add-ons schon anbieten, ohne sie erneut hinzuzufügen.</string>
     <string name="t_no_add_on_catalogs">Keines deiner Add-ons bietet Film- oder Serienkataloge an.</string>
+    <string name="t_link_types">Linkarten</string>
+    <string name="t_debrid_links">Debrid-Links</string>
+    <string name="t_debrid_links_hint">Torrents über deine Debrid-Dienste, Debrid-Links von Add-ons und Torznab. Aus blendet alle aus; deine Dienste bleiben eingerichtet.</string>
+    <string name="t_usenet_links">Usenet-Links</string>
+    <string name="t_usenet_links_hint">Deine News-Anbieter und Indexer, Easynews und Usenet-Links von Add-ons. Aus blendet alle aus; nichts wird entfernt.</string>
+    <string name="t_direct_links">Direkte Links</string>
+    <string name="t_direct_links_hint">Add-ons, die Weblinks selbst streamen, ohne Debrid oder Usenet (PenguPlay, CNCVerse…). Aus blendet sie aus.</string>
 </resources>

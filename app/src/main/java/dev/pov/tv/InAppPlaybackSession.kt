@@ -883,8 +883,10 @@ object InAppPlaybackSession {
         val preferences = SubtitlePreferences(app)
         val wanted = preferences.language
         val media = identity ?: return
-        // Header-bound links send their headers with every request, so no other host is asked for files.
-        if (wanted.isEmpty() || SubtitlePreferences.noFullSubtitles(wanted) || sourceHeaders.isNotEmpty()) return
+        if (wanted.isEmpty() || SubtitlePreferences.noFullSubtitles(wanted)) return
+        // Header-bound links: the player sends their headers with every web request, so the subtitles found are saved
+        // on the device first and played from there (they used to be skipped, leaving such links with none at all).
+        val headerBound = sourceHeaders.isNotEmpty()
         val embedded = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { group ->
             (0 until group.length).filter(group::isTrackSupported).map { group.getTrackFormat(it) }
         }.filter { it.selectionFlags and C.SELECTION_FLAG_FORCED == 0 && it.label?.contains("forced", true) != true }
@@ -902,9 +904,10 @@ object InAppPlaybackSession {
         Thread {
             val finder = dev.pov.tv.data.ExternalSubtitles(cacheDir = subtitleCache)
             val addons = subtitleAddons()
-            val found = candidates.firstNotNullOfOrNull { language ->
+            val online = candidates.firstNotNullOfOrNull { language ->
                 runCatching { finder.find(media, language, fileName, key, subdlKey = subdlKey, addons = addons, attached = attached, builtIn = !extrasOnly) }.getOrNull()?.takeIf { it.isNotEmpty() }
             }.orEmpty()
+            val found = if (headerBound && online.isNotEmpty()) finder.localCopies(online, java.io.File(subtitleCache, "local")) else online
             handler.post {
                 if (found.isEmpty() || !isCurrent(exo) || sourceUrl != playing) return@post
                 val add = add@{
@@ -932,7 +935,10 @@ object InAppPlaybackSession {
         val sources = runCatching { dev.pov.tv.data.SourceProviders(secureStore).load().filter { it.enabled }
             .map { dev.pov.tv.data.SubtitleAddon(it.name, dev.pov.tv.data.SourceProviders.endpoint(it.address)) } }.getOrDefault(emptyList())
         val catalogs = runCatching { dev.pov.tv.data.CatalogAddons(secureStore).load().map { dev.pov.tv.data.SubtitleAddon(it.name, it.address) } }.getOrDefault(emptyList())
-        return (sources + catalogs).distinctBy { it.base }.take(20)
+        // Add-ons whose manifest is known to offer subtitles come first: with many add-ons installed, subtitle add-ons
+        // (usually added last) were the ones left out by the limit.
+        return (sources + catalogs).distinctBy { it.base }
+            .sortedByDescending { dev.pov.tv.data.AddonManifests.peek(it.base)?.offers("subtitles") == true }.take(40)
     }
 
     /**

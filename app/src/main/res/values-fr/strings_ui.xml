@@ -1968,4 +1968,11 @@
     <string name="t_catalogs_from_your_add_ons">Catalogues de vos add-ons</string>
     <string name="t_catalogs_from_your_add_ons_hint">Des rangées à partir des catalogues que vos add-ons de sources installés proposent déjà, sans les ajouter à nouveau.</string>
     <string name="t_no_add_on_catalogs">Aucun de vos add-ons ne propose de catalogue de films ou de séries.</string>
+    <string name="t_link_types">Types de liens</string>
+    <string name="t_debrid_links">Liens debrid</string>
+    <string name="t_debrid_links_hint">Torrents via vos services debrid, liens debrid des extensions et Torznab. Désactivé les masque tous ; vos services restent configurés.</string>
+    <string name="t_usenet_links">Liens Usenet</string>
+    <string name="t_usenet_links_hint">Vos fournisseurs de news et indexeurs, Easynews et liens Usenet des extensions. Désactivé les masque tous ; rien n’est supprimé.</string>
+    <string name="t_direct_links">Liens directs</string>
+    <string name="t_direct_links_hint">Extensions qui diffusent elles-mêmes des liens web, sans debrid ni Usenet (PenguPlay, CNCVerse…). Désactivé les masque.</string>
 </resources>
