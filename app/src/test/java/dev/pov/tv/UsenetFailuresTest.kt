@@ -5,6 +5,8 @@ import dev.pov.tv.usenet.MissingArticleException
 import dev.pov.tv.usenet.Nzb
 import dev.pov.tv.usenet.isCancellation
 import dev.pov.tv.usenet.isPassingFailure
+import dev.pov.tv.usenet.isReleaseFault
+import dev.pov.tv.usenet.rememberOpeningFailure
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,6 +28,26 @@ class UsenetFailuresTest {
         assertTrue(isPassingFailure(ApiException(429, "slow down")))
         assertFalse(isPassingFailure(ApiException(403, "forbidden")))
         assertFalse(isPassingFailure(MissingArticleException("a@b")))
+    }
+
+    @Test fun `only a release fault is proof the link itself is dead`() {
+        assertTrue(isReleaseFault(MissingArticleException("a@b")))
+        assertTrue(isReleaseFault(IOException("wrapped", dev.pov.tv.usenet.ReleaseIncompleteException("3 of 20 missing"))))
+        assertTrue(isReleaseFault(dev.pov.tv.usenet.UnsupportedSetException("compressed RAR")))
+        assertFalse(isReleaseFault(java.net.SocketTimeoutException("read timed out")))
+        assertFalse(isReleaseFault(IOException("Connection reset")))
+    }
+
+    @Test fun `a failed opening is remembered only when it can't be the connection`() {
+        // Internet trouble never marks a link unplayable.
+        assertFalse(rememberOpeningFailure(java.net.UnknownHostException("news.example.com"), online = true))
+        assertFalse(rememberOpeningFailure(java.net.SocketTimeoutException("timed out"), online = false))
+        // An odd error: remembered while online, not while the device is offline.
+        assertTrue(rememberOpeningFailure(IOException("Something odd"), online = true))
+        assertFalse(rememberOpeningFailure(IOException("Something odd"), online = false))
+        // A release fault is remembered either way; a cancellation never.
+        assertTrue(rememberOpeningFailure(MissingArticleException("a@b"), online = false))
+        assertFalse(rememberOpeningFailure(java.io.InterruptedIOException("cancelled"), online = true))
     }
 
     @Test fun `segments without a bytes attribute still parse, using only their own tag`() {

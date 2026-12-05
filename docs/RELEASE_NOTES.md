@@ -1,12 +1,8 @@
-# Nabrio 0.4.27
+# Nabrio 0.4.28
 
-**Turn whole kinds of links on or off, and subtitles from your add-ons that actually show up.**
-
-## New
-
-- **Link types.** Settings → Sources → Link types: one switch each for debrid, Usenet and direct links. Turning one off hides those links and stops asking the add-ons and searches that only give them. Your services and add-ons stay set up.
+**Usenet links that failed because of your connection can be played again.**
 
 ## Fixed
 
-- **Subtitles from your add-ons.** Subtitle add-ons now show up in more cases: more language tags are understood, more add-ons are asked and all at once, and links that need their own headers get subtitles too.
-- **Back in Settings.** Coming back from a Settings page now keeps the row you came from highlighted instead of jumping to the first tab.
+- **Usenet links after connection trouble.** A link that stopped because your internet dropped is no longer marked as unplayable for the rest of the session. Press Retry, or pick it again from the links, and it plays.
+- **Picking a link yourself always tries it.** A Usenet link you choose from the list or the Streams panel is tried again even if it failed earlier. Automatic switching still skips links whose release is gone.

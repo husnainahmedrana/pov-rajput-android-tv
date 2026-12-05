@@ -5953,7 +5953,7 @@ class MainActivity : Activity() {
                     if (checkOnPlay.isNotEmpty()) resolveFirstCached(ordered.dropWhile { it !== source }.filterNot(::tooTall), identity, source)
                     else offerTransfer(source, identity)
                 }
-                else resolve(source, identity)
+                else { UsenetPlayback.forgive(source.directUrl); resolve(source, identity) }
             }.apply {
                 setOnLongClickListener { debridMenu(source, identity, checkOnPlay) }
                 rowSources[this] = source
@@ -6115,6 +6115,7 @@ class MainActivity : Activity() {
     /** A link picked in the player's Streams panel: prepared like a tap in the source list, continuing at [atMs]. */
     private fun switchStream(identity: PlaybackIdentity, source: SourceItem, atMs: Long) {
         switchResumeMs = atMs
+        UsenetPlayback.forgive(source.directUrl)                     // picked by the viewer: an earlier failure doesn't block it
         val checkOnPlay = DebridServices.connected(store).filter { it in LinkDebrids.CHECK_ON_PLAY }
         if (!source.cached && source.directUrl.isEmpty()) {
             val ordered = StreamChoices.items.orEmpty()

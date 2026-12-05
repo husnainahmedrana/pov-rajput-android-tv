@@ -493,6 +493,27 @@ fun isPassingFailure(error: Throwable): Boolean {
 }
 
 /**
+ * Whether [error] proves the release itself can't play (taken down, incomplete, a set the app can't stream): the only
+ * failures remembered for the session even when the device may be offline. Anything else could be the connection.
+ */
+fun isReleaseFault(error: Throwable): Boolean {
+    var cause: Throwable? = error
+    while (cause != null) {
+        if (cause is MissingArticleException || cause is ReleaseIncompleteException || cause is UnsupportedSetException) return true
+        cause = cause.cause
+    }
+    return false
+}
+
+/**
+ * Whether a failed opening of a link is remembered as unplayable for the rest of the session: never a cancellation or
+ * a passing network fault, always a release fault, and any other error only while the device has a working connection
+ * (with the internet down, an odd error says nothing about the link).
+ */
+fun rememberOpeningFailure(error: Throwable, online: Boolean): Boolean =
+    !isCancellation(error) && !isPassingFailure(error) && (isReleaseFault(error) || online)
+
+/**
  * Whether [error] only means the work was called off: the player interrupts its loader thread on Stop, on a seek and
  * when another link is picked. That is no reason to give up on a link. A socket timeout is an InterruptedIOException
  * too, but a real failure, so it doesn't count.

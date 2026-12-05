@@ -1286,6 +1286,7 @@ class PlayerActivity : Activity() {
         val at = player?.currentPosition ?: 0L
         val ordered = StreamChoices.items.orEmpty()
         activeDialog?.dismiss()
+        UsenetPlayback.forgive(source.directUrl)                     // picked by the viewer: an earlier failure doesn't block it
         runSwitch(media, source, at, getString(R.string.t_preparing_x, source.title.lineSequence().firstOrNull().orEmpty().take(60))) { switcher.prepare(source, media, ordered) }
     }
 
@@ -1296,6 +1297,7 @@ class PlayerActivity : Activity() {
                 if (switching) { Toast.makeText(this, getString(R.string.t_preparing_the_link_you_picked), Toast.LENGTH_SHORT).show(); return@PlayerSheetChoice }
                 val at = player?.currentPosition ?: 0L
                 activeDialog?.dismiss()
+                UsenetPlayback.forgive(source.directUrl)
                 runSwitch(media, source, at, getString(R.string.t_preparing_on_x, dev.pov.tv.data.DebridServices.name(service))) {
                     switcher.prepare(source, media, StreamChoices.items.orEmpty(), only = service)
                 }

@@ -212,6 +212,17 @@ object InAppPlaybackSession {
         (failure.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             failure.errorCode == PlaybackException.ERROR_CODE_TIMEOUT) && !refusedUsenet(failure)
 
+    /**
+     * Whether Android reports a working internet connection (a network that passed its connectivity check). When the
+     * answer can't be had, it counts as online, so failures are remembered as before.
+     */
+    private fun deviceOnline(context: Context): Boolean = runCatching {
+        val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching true
+        val caps = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities) ?: return@runCatching false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(true)
+
     /** A Usenet link already found unplayable this session: no retry of any kind brings it back. */
     private fun refusedUsenet(error: Throwable?): Boolean {
         var cause = error
@@ -223,6 +234,7 @@ object InAppPlaybackSession {
         if (application != null) return
         val app = context.applicationContext as Application
         application = app
+        UsenetSessions.online = { deviceOnline(app) }
         history = PlaybackStore(app)
         secureStore = SecureStore(app)
         dev.pov.tv.data.MediaFlowProxy.install(secureStore)

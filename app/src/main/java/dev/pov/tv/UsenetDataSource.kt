@@ -118,7 +118,11 @@ internal object UsenetStartTimes {
 
 /** The video now streaming from a news server: its connections and read-ahead outlive the player's seeks and reopens. */
 internal object UsenetSessions {
-    class Session(val key: String, val pool: java.io.Closeable, val source: ByteSource)
+    /** [webFallback]: an Easynews link, which moves to the web servers when the news server keeps failing. */
+    class Session(val key: String, val pool: java.io.Closeable, val source: ByteSource, val webFallback: Boolean = false)
+
+    /** Whether the device has a working internet connection now; set once the app starts (true until then, and in tests). */
+    @Volatile var online: () -> Boolean = { true }
 
     /** One stream opens at a time; only [get] holds this, for the whole (possibly long) opening. */
     private val opening = Any()
@@ -137,10 +141,11 @@ internal object UsenetSessions {
         if (refused.containsKey(key)) return null
         closeSession(current)
         stumbles.remove(key)                                         // a fresh session starts with a clean count
-        // A timeout, a dropped connection or a cancelled opening (Stop, another link) isn't remembered: pressing play
-        // again tries afresh.
+        // A timeout, a dropped connection, a cancelled opening (Stop, another link) or any odd error while the device is
+        // offline isn't remembered: pressing play again tries afresh.
         val made = try { create() } catch (error: Exception) {
-            if (!dev.pov.tv.usenet.isCancellation(error) && !dev.pov.tv.usenet.isPassingFailure(error)) refuse(key, error.message.orEmpty())
+            if (dev.pov.tv.usenet.rememberOpeningFailure(error, online())) refuse(key, error.message.orEmpty())
+            else if (!dev.pov.tv.usenet.isCancellation(error)) UsenetLog.i("Usenet opening failed (${error.javaClass.simpleName}); not remembered, play again to retry")
             throw error
         }
         if (made == null) refuse(key, "") else current = made
@@ -169,6 +174,21 @@ internal object UsenetSessions {
         UsenetPlayback.invalidateHealth()
         refuse(key, why)
         current?.takeIf { it.key == key }?.let(::closeSession)
+    }
+
+    /**
+     * The connection kept failing on this video (not the release): its stream is closed, but nothing is remembered, so
+     * Retry or playing the link again opens it afresh.
+     */
+    fun drop(key: String) {
+        stumbles.remove(key)
+        current?.takeIf { it.key == key }?.let(::closeSession)
+    }
+
+    /** The viewer picked [key]'s link themselves: an earlier failure no longer stops it (auto-next still skips dead links). */
+    fun forget(key: String) {
+        if (refused.remove(key) != null) UsenetLog.i("Usenet link picked again by the viewer: trying it afresh")
+        told.remove(key); stumbles.remove(key)
     }
 
     /**
@@ -332,6 +352,9 @@ internal object UsenetPlayback {
     /** The NZB, from this device's small cache when it was played before (so resuming costs no grab), else from the indexer. */
     private const val PREFETCH_KEY = "usenet.prefetch_nzb"
     private const val PREFETCH_MAX_LIMITED_GRABS = 50
+    /** The viewer picked [address] themselves (link list, Streams panel): try it again even when it failed earlier. */
+    fun forgive(address: String) { if (UsenetLinks.isNzb(address)) UsenetSessions.forget(sha1(address)) }
+
     /** [address] is a Usenet link already found unplayable this session (gone, or a set the app can't stream). */
     fun refused(address: String) = UsenetLinks.isNzb(address) && UsenetSessions.reason(sha1(address)) != null
     /** The reason [address] was found unplayable this session, as the error the main player would have had. */
@@ -457,7 +480,7 @@ internal object EasynewsNntp {
                     val opened = UsenetMedia.open(made, nzb, cache, { UsenetLog.i(it) })
                     PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
                     UsenetLog.i("Streaming over NNTP · $count connections · pipeline $depth · ${opened.kind}")
-                    UsenetSessions.Session(key, made, opened.source)
+                    UsenetSessions.Session(key, made, opened.source, webFallback = true)
                 }
             } catch (error: Exception) {
                 pool?.close()
@@ -638,15 +661,23 @@ internal class UsenetDataSource(private val session: UsenetSessions.Session) : B
             if (dev.pov.tv.usenet.isCancellation(error)) throw error
             UsenetLog.w("NNTP read failed at $position: ${error.message}")
             // A timeout or dropped connection: keep the session (its connections and read-ahead) so the player's quiet
-            // retry carries on from here. Only a release fault, or the same trouble again and again, ends the link
-            // (an Easynews link then moves to the web servers).
+            // retry carries on from here. Only a release fault ends the link for the session. The same connection
+            // trouble again and again closes the stream without remembering anything (Retry or playing again opens it
+            // afresh), except that an Easynews link, while the device is online, moves to the web servers.
             val passing = dev.pov.tv.usenet.isPassingFailure(error)
-            if (!passing || UsenetSessions.stumble(session.key) > PASSING_RETRIES)
-                UsenetSessions.giveUp(session.key, when (error) {
-                    is dev.pov.tv.usenet.MissingArticleException -> "Your news providers are missing part of this release. Choose another link."
-                    is dev.pov.tv.usenet.ReleaseIncompleteException -> error.message.orEmpty()
-                    else -> ""
-                })
+            // Offline, an odd error says nothing about the release either: dropped, not remembered.
+            if (!passing && !dev.pov.tv.usenet.isReleaseFault(error) && !UsenetSessions.online()) {
+                UsenetLog.i("read failed while offline; stream closed, link not marked unplayable"); UsenetSessions.drop(session.key)
+            }
+            else if (!passing) UsenetSessions.giveUp(session.key, when (error) {
+                is dev.pov.tv.usenet.MissingArticleException -> "Your news providers are missing part of this release. Choose another link."
+                is dev.pov.tv.usenet.ReleaseIncompleteException -> error.message.orEmpty()
+                else -> ""
+            })
+            else if (UsenetSessions.stumble(session.key) > PASSING_RETRIES) {
+                if (session.webFallback && UsenetSessions.online()) UsenetSessions.giveUp(session.key, "")
+                else { UsenetLog.i("connection kept failing; stream closed, link not marked unplayable"); UsenetSessions.drop(session.key) }
+            }
             throw error
         } finally { ReadWatch.done(watch) }                       // however the read ended (a cancel too)
         if (count < 0) return C.RESULT_END_OF_INPUT
