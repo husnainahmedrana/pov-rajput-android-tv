@@ -98,6 +98,9 @@ internal object SourceBadges {
      * found the link on ("4KHDHub · R2", "VegaMovies · V-Cloud FSL Server"), since their logo already names the add-on.
      */
     fun origin(source: SourceItem): String {
+        // A Jackett result: the tracker it came from, with the indexer manager ("BwTorrents · Jackett").
+        if (source.tracker.isNotBlank()) return listOfNotNull(source.tracker, source.provider, AddonBadges.INDEXER_NAMES[source.aggregator])
+            .filter(String::isNotBlank).distinctBy { it.lowercase() }.joinToString(" · ")
         val addon = PlaybackDebrid.addon(source) ?: return source.provider
         // AIOStreams: the indexer the NZB came from, with the add-on's name.
         if (AddonBadges.usenet(addon)) return listOf(source.indexer, source.provider).filter(String::isNotBlank).joinToString(" · ")
@@ -139,7 +142,8 @@ internal object SourceBadges {
      */
     fun cachedOn(source: SourceItem): List<String> =
         // The viewer's own indexer links: the news provider they stream from, then the indexer.
-        if (UsenetLinks.isNzb(source.directUrl)) listOfNotNull(source.newsProvider.ifBlank { null }, AddonBadges.indexer(source.indexer)).distinct()
+        if (UsenetLinks.isNzb(source.directUrl)) listOfNotNull(source.newsProvider.ifBlank { null },
+            source.aggregator.ifBlank { null } ?: AddonBadges.indexer(source.indexer), AddonBadges.indexer(source.tracker)).distinct()
         else if (source.directUrl.isNotEmpty()) {
             val addon = PlaybackDebrid.addon(source)
             // AIOStreams: its logo, then where it streams from (AltMount and the viewer's news provider, or the debrid), then the indexer.

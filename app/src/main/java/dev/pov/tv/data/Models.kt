@@ -75,6 +75,13 @@ data class SourceItem(
     val servedBy: String? = null,
     /** The news provider the viewer set for this add-on (Easynews, Newshosting), for its logo on Usenet links. */
     val newsProvider: String = "",
+    /**
+     * The tracker or indexer behind an aggregator's result, for the link row: Jackett's (BwTorrents, TorrentLeech) or
+     * NZBHydra2's (NZBgeek, its logo shown beside Hydra's).
+     */
+    val tracker: String = "",
+    /** The aggregator a Usenet result came through, as a logo id ("nzbhydra2", "prowlarr"), shown before [tracker]'s logo. */
+    val aggregator: String = "",
     /** Already in the viewer's library (AIOStreams says so in its stream data): plays at once, nothing new is added. */
     val inLibrary: Boolean = false,
     /**

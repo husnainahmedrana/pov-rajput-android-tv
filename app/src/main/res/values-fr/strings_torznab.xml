@@ -26,4 +26,16 @@
     <string name="tz_saved_unreadable">Les indexeurs Torznab enregistrés n\'ont pas pu être lus. Vérifiez Réglages → Torznab.</string>
     <string name="tz_seeders">%1$s seeders</string>
     <string name="tz_moved_from_addons">C\'est une adresse Torznab, pas un module Stremio : ajoutez-la ici dans Torznab.</string>
+    <string name="tz_private_links">Liens de trackers privés</string>
+    <string name="tz_private_links_desc">Liens sans hash (la plupart des trackers privés) : leur .torrent est téléchargé, jusqu\'à 15 par recherche, pour afficher ceux en cache comme en cache. Désactivé les écarte.</string>
+    <string name="tz_private_torbox_only">Les liens de trackers privés ne peuvent être téléchargés que sur TorBox ou Debrid-Link.</string>
+    <string name="tz_refresh_prowlarr">Actualiser depuis Prowlarr</string>
+    <string name="tz_refresh_prowlarr_desc">Ajoute les indexeurs ajoutés dans Prowlarr et retire ceux supprimés. Se fait aussi tout seul.</string>
+    <string name="tz_prowlarr_synced">Prowlarr : %1$s ajoutés, %2$s retirés</string>
+    <string name="tz_prowlarr_up_to_date">Prowlarr : déjà à jour</string>
+    <string name="tz_prowlarr_no_answer">Prowlarr n\'a pas répondu. Vérifiez qu\'il fonctionne.</string>
+    <string name="tz_download_on_debridlink">Télécharger ceci sur Debrid-Link ? Il reste dans votre seedbox, partagé selon vos réglages Debrid-Link ; relancez-le ici une fois terminé.</string>
+    <string name="tz_added_to_debridlink">Ajouté à Debrid-Link. Relancez-le une fois le téléchargement terminé.</string>
+    <string name="tz_torrent_file_gone">Le .torrent de ce lien n\'est plus sur cet appareil. Relancez la recherche et choisissez-le à nouveau.</string>
+    <string name="tz_debridlink_refused">Debrid-Link n\'a pas accepté ce torrent.</string>
 </resources>

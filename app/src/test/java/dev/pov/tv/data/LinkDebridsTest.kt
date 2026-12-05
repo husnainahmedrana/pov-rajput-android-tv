@@ -38,6 +38,12 @@ class LinkDebridsTest {
             return answer(method, url)
         }
         override fun json(method: String, url: String, headers: Map<String, String>, body: JSONObject) = answer(method, url)
+        /** Uploaded files (address, field, file name, size); never touches the network. */
+        val uploads = mutableListOf<List<Any>>()
+        override fun upload(url: String, headers: Map<String, String>, field: String, fileName: String, bytes: ByteArray): String {
+            uploads += listOf(url, field, fileName, bytes.size)
+            return answer("UPLOAD", url)
+        }
         /** Followed short links and the headers each got; never touches the network. */
         val followed = mutableListOf<Pair<String, Map<String, String>>>()
         override fun follow(url: String, headers: Map<String, String>): Triple<String, String, Long>? {
@@ -220,5 +226,23 @@ class LinkDebridsTest {
         val client = LinkDebrids({ "key-12345678" }, { _, _ -> }, fake, now = { clock }, pause = { clock += it * 1_000_000 })
         assertNull(client.prepare("deepbrid", source, movie))
         assertTrue("DELETE https://www.deepbrid.com/api/v1/torrents/delete/78" in fake.calls)
+    }
+
+    @Test fun `a private torrent goes to the Debrid-Link seedbox as its torrent file`() {
+        val folder = kotlin.io.path.createTempDirectory("torrents").toFile()
+        val before = TorrentFiles.dir
+        try {
+            TorrentFiles.dir = folder
+            java.io.File(folder, "$hash.torrent").writeBytes("d4:infod4:name1:aee".toByteArray())
+            val fake = Fake(mapOf("UPLOAD https://debrid-link.com/api/v2/seedbox/add" to """{"success":true,"value":{"id":"abc"}}"""))
+            api(fake).debridLinkKeep(hash.uppercase())
+            assertEquals(listOf(listOf<Any>("https://debrid-link.com/api/v2/seedbox/add", "file", "$hash.torrent", 19)), fake.uploads)
+            // A refusal is said, not swallowed.
+            val refused = Fake(mapOf("UPLOAD https://debrid-link.com/api/v2/seedbox/add" to """{"success":false,"error":"badToken"}"""))
+            val error = runCatching { api(refused).debridLinkKeep(hash) }.exceptionOrNull()
+            assertEquals("Debrid-Link: badToken", error?.message)
+            // Without its file on the device there is nothing to send.
+            assertTrue(runCatching { api(fake).debridLinkKeep("b".repeat(40)) }.isFailure)
+        } finally { TorrentFiles.dir = before; folder.deleteRecursively() }
     }
 }

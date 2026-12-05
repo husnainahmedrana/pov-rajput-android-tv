@@ -231,4 +231,35 @@ class UsenetIndexerTest {
         assertEquals(100, Newznab(plain::get) { now }.search(indexer.copy(id = "plain2"), identity, 2026, "A/1").size)
         assertEquals(1, plain.asked.count { "t=caps" !in it.first })
     }
+
+    @Test fun `NZBHydra2 results name the indexer behind them, with its logo beside Hydra's`() {
+        val feed = """<rss><channel><item><title>Clayface.2026.1080p.WEB</title>
+            <enclosure url="https://hydra.example/getnzb/api/1?apikey=k" length="2000" type="application/x-nzb"/>
+            <newznab:attr name="hydraIndexerScore" value="0"/><newznab:attr name="hydraIndexerName" value="NZBgeek"/>
+            <newznab:attr name="hydraIndexerHost" value="https://api.nzbgeek.info/"/></item></channel></rss>"""
+        val release = Newznab().parse(feed).releases.single()
+        assertEquals("NZBgeek", release.source)
+        assertEquals("nzbhydra2", release.via)
+        val item = dev.pov.tv.data.SourceItem(release.title, "My Hydra", directUrl = UsenetLinks.mark(release.link, null), usenet = true,
+            indexer = "My Hydra", newsProvider = "easynews", tracker = release.source, aggregator = release.via)
+        assertEquals(listOf("easynews", "nzbhydra2", "nzbgeek"), SourceBadges.cachedOn(item))
+        assertEquals("NZBgeek · My Hydra · NZBHydra2", SourceBadges.origin(item))
+    }
+
+    @Test fun `Prowlarr Usenet results show Prowlarr's logo beside the indexer's, whatever the viewer named it`() {
+        val feed = """<rss><channel><item><title>Clayface.2026.1080p.WEB</title>
+            <prowlarrindexer id="10" type="private">NZBgeek</prowlarrindexer>
+            <enclosure url="https://prowlarr.example/10/download?apikey=k&amp;link=x" length="2000" type="application/x-nzb"/></item></channel></rss>"""
+        val release = Newznab().parse(feed).releases.single()
+        assertEquals("NZBgeek", release.source)
+        assertEquals("prowlarr", release.via)
+        val item = dev.pov.tv.data.SourceItem(release.title, "NZBgeek", directUrl = UsenetLinks.mark(release.link, null), usenet = true,
+            indexer = "NZBgeek", tracker = release.source, aggregator = release.via)
+        assertEquals(listOf("prowlarr", "nzbgeek"), SourceBadges.cachedOn(item))
+        assertEquals("NZBgeek · Prowlarr", SourceBadges.origin(item))
+        // A plain indexer: nothing changes.
+        val plain = Newznab().parse("""<rss><channel><item><title>Clayface.2026.1080p.WEB</title>
+            <enclosure url="https://api.nzbgeek.info/get?x=1" length="2000"/></item></channel></rss>""").releases.single()
+        assertEquals("", plain.source); assertEquals("", plain.via)
+    }
 }

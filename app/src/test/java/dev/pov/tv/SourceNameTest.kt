@@ -32,6 +32,13 @@ class SourceNameTest {
         assertEquals("Torrentio", SourceBadges.origin(other))
     }
 
+    @Test fun `a Jackett link names the tracker it came from`() {
+        val jackett = SourceItem("Clayface.2026.2160p.WEB-DL", "Jackett", infoHash = "a".repeat(40), providerId = "torznab:j", tracker = "BwTorrents")
+        assertEquals("BwTorrents · Jackett", SourceBadges.origin(jackett))
+        // A Prowlarr indexer is already named after its tracker.
+        assertEquals("TorrentLeech", SourceBadges.origin(SourceItem("Clayface.2026.1080p", "TorrentLeech", infoHash = "b".repeat(40), providerId = "torznab:p")))
+    }
+
     @Test fun `AIOStreams links show its logo, the news provider or debrid, and the indexer`() {
         val usenet = SourceItem("Inception.2010.1080p.BluRay.x265-LAMA", "Meeky AIO", directUrl = "https://aio.example/api/v1/debrid/playback/x",
             addon = AddonBadges.AIOSTREAMS, usenet = true, indexer = "NZBgeek", newsProvider = "easynews")

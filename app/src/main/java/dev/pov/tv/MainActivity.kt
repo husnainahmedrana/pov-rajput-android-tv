@@ -6172,6 +6172,20 @@ class MainActivity : Activity() {
 
     /** Offcloud and TorBox can download a link that isn't cached; the other services cannot. */
     private fun offerTransfer(source: SourceItem, identity: PlaybackIdentity) {
+        // A private tracker's torrent downloads only from its .torrent (with the passkey): TorBox streams it when it is
+        // ready; Debrid-Link keeps it in its seedbox to play later. Both seed it back.
+        if (source.infoHash.isNotBlank() && dev.pov.tv.data.TorrentFiles.isPrivate(source.infoHash)) {
+            val connected = DebridServices.connected(store)
+            when {
+                "torbox" in connected ->
+                    confirm(getString(R.string.t_add_this_source_to_your_x, DebridServices.name("torbox"))) { resolve(source.copy(downloadService = "torbox"), identity) }
+                "debridlink" in connected -> confirm(getString(R.string.tz_download_on_debridlink)) {
+                    load(generation, { LinkDebrids(store).debridLinkKeep(source.infoHash) }) { toast(getString(R.string.tz_added_to_debridlink)) }
+                }
+                else -> toast(getString(R.string.tz_private_torbox_only))
+            }
+            return
+        }
         val service = DebridServices.connected(store).firstOrNull { it in DebridServices.TRANSFERS }
         // Deepbrid (no library here): the torrent is added and left downloading there, to play again when it's done.
         if (service == null && "deepbrid" in DebridServices.connected(store) && source.infoHash.isNotBlank()) {
@@ -8014,9 +8028,37 @@ class MainActivity : Activity() {
             store.put(TorznabIndexers.RESULT_LIMIT, choices[(choices.indexOf(limit) + 1) % choices.size].toString())
             torznabPage("setting:" + getString(R.string.tz_results_limit))
         }
+        val lookupOn = dev.pov.tv.data.TorrentFiles.enabled { store.get(it) }
+        settingsRow(options, getString(R.string.tz_private_links), if (lookupOn) getString(R.string.t_on) else getString(R.string.t_off), getString(R.string.tz_private_links_desc)) {
+            store.put(dev.pov.tv.data.TorrentFiles.SETTING, (!lookupOn).toString())
+            torznabPage("setting:" + getString(R.string.tz_private_links))
+        }
+        if (indexers.any { dev.pov.tv.data.ProwlarrSync.serverOf(it) != null })
+            settingsRow(options, getString(R.string.tz_refresh_prowlarr), "", getString(R.string.tz_refresh_prowlarr_desc)) { syncProwlarr(quiet = false) }
         settingsRow(options, getString(R.string.tz_add), "", getString(R.string.tz_add_desc)) { chooseTorznabKind() }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+        // Indexers added or deleted in Prowlarr since: brought in step whenever this page opens.
+        if (focusTag == null && indexers.any { dev.pov.tv.data.ProwlarrSync.serverOf(it) != null }) syncProwlarr(quiet = true)
+    }
+
+    /** Matches the Torznab indexers to their Prowlarr servers; [quiet] (page opened) says something only when it changed them. */
+    private fun syncProwlarr(quiet: Boolean) {
+        val request = generation
+        worker.execute {
+            val result = runCatching { dev.pov.tv.data.ProwlarrSync.sync(store) }
+            runOnUiThread {
+                if (isDestroyed || generation != request) return@runOnUiThread
+                val synced = result.getOrNull()
+                when {
+                    synced == null -> if (!quiet) toast(uiErrorMessage(result.exceptionOrNull() as? Exception ?: IllegalStateException()))
+                    synced.added + synced.removed > 0 -> { toast(getString(R.string.tz_prowlarr_synced, synced.added, synced.removed)); torznabPage("setting:" + getString(R.string.tz_refresh_prowlarr)) }
+                    quiet -> Unit
+                    synced.failed > 0 -> toast(getString(R.string.tz_prowlarr_no_answer))
+                    else -> toast(getString(R.string.tz_prowlarr_up_to_date))
+                }
+            }
+        }
     }
 
     private fun torznabKindName(kind: String) = when (kind) { TorznabIndexers.JACKETT -> "Jackett"; TorznabIndexers.PROWLARR -> "Prowlarr"; else -> "Torznab" }

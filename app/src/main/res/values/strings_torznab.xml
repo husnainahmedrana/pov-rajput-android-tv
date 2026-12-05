@@ -26,4 +26,16 @@
     <string name="tz_saved_unreadable">Saved Torznab indexers could not be read. Check Settings → Torznab.</string>
     <string name="tz_seeders">%1$s seeders</string>
     <string name="tz_moved_from_addons">That\'s a Torznab address, not a Stremio add-on: add it here in Torznab.</string>
+    <string name="tz_private_links">Private tracker links</string>
+    <string name="tz_private_links_desc">Links that come without a hash (most private trackers): their .torrent is downloaded, up to 15 per search, so cached ones show as cached. Off leaves them out.</string>
+    <string name="tz_private_torbox_only">Private tracker links can only be downloaded on TorBox or Debrid-Link.</string>
+    <string name="tz_refresh_prowlarr">Refresh from Prowlarr</string>
+    <string name="tz_refresh_prowlarr_desc">Adds indexers you added in Prowlarr and removes ones you deleted. Also happens by itself.</string>
+    <string name="tz_prowlarr_synced">Prowlarr: %1$s added, %2$s removed</string>
+    <string name="tz_prowlarr_up_to_date">Prowlarr: already up to date</string>
+    <string name="tz_prowlarr_no_answer">Prowlarr didn\'t answer. Check that it is running.</string>
+    <string name="tz_download_on_debridlink">Download this on Debrid-Link? It stays in your seedbox, seeded by your Debrid-Link settings; play it again here when it has finished.</string>
+    <string name="tz_added_to_debridlink">Added to Debrid-Link. Play it again when it has finished downloading.</string>
+    <string name="tz_torrent_file_gone">This link\'s .torrent is no longer on this device. Search again and pick it once more.</string>
+    <string name="tz_debridlink_refused">Debrid-Link did not take this torrent.</string>
 </resources>

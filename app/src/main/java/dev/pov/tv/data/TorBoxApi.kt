@@ -281,7 +281,14 @@ class TorBoxApi internal constructor(
         if (!value.matches(Regex("[A-Fa-f0-9]{40}|[A-Za-z2-7]{32}"))) {
             throw ApiException(0, L10n.tr(R.string.t_a_source_contains_an_invalid_torrent, "A source contains an invalid torrent identifier."))
         }
-        val response = multipart("$BASE/torrents/createtorrent", mapOf(
+        // A private tracker's torrent (Torznab, see TorrentFiles): its .torrent, which carries the passkey; a hash alone
+        // would find no peers there. Seed "2" (always) so the tracker's seeding rules are met as far as TorBox can.
+        val file = TorrentFiles.file(value)
+        if (file == null && TorrentFiles.isPrivate(value))
+            throw ApiException(0, L10n.tr(R.string.tz_torrent_file_gone, "This link's .torrent is no longer on this device. Search again and pick it once more."))
+        val response = if (file != null) upload("$BASE/torrents/createtorrent", mapOf("seed" to "2", "allow_zip" to "false"),
+            authorization(), mapOf("file" to ("${value.lowercase()}.torrent" to file)))
+        else multipart("$BASE/torrents/createtorrent", mapOf(
             "magnet" to "magnet:?xt=urn:btih:$value", "seed" to "3", "allow_zip" to "false"
         ), authorization())
         val data = objectData(unwrap(response))

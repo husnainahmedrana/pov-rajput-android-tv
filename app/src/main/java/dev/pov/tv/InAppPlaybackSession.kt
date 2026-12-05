@@ -235,6 +235,7 @@ object InAppPlaybackSession {
         val app = context.applicationContext as Application
         application = app
         UsenetSessions.online = { deviceOnline(app) }
+        dev.pov.tv.data.TorrentFiles.dir = java.io.File(app.filesDir, "torrents")
         history = PlaybackStore(app)
         secureStore = SecureStore(app)
         dev.pov.tv.data.MediaFlowProxy.install(secureStore)

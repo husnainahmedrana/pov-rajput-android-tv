@@ -143,9 +143,18 @@ class TorznabIndexers(private val get: (String) -> String, private val put: (Str
 /** Searches Torznab indexers for a title's torrents. */
 class Torznab(
     /** One GET: address and User-Agent in, the body out. Injected so tests need no network. */
-    private val get: (String, String) -> String = { address, agent -> Newznab.fetch(address, agent, 8 * 1024 * 1024) }
+    private val get: (String, String) -> String = { address, agent -> Newznab.fetch(address, agent, 8 * 1024 * 1024) },
+    /**
+     * Hashes for results that came with only a .torrent link (key and link in, hash by key out, see [TorrentFiles]);
+     * null leaves such results out.
+     */
+    private val lookup: ((List<Pair<String, String>>, String) -> Map<String, TorrentFiles.Meta>)? = null,
+    /** Episodes in a show's season (a season pack's share per episode); injected so tests need no network. */
+    private val episodesIn: (String, Int) -> Int? = SeasonPacks::episodeCount,
 ) {
-    class Release(val title: String, val hash: String, val size: Long?, val seeders: Int?, val tracker: String)
+    /** [hash] is empty for a result with only a .torrent [link] (most private trackers); [key] names it across searches. */
+    data class Release(val title: String, val hash: String, val size: Long?, val seeders: Int?, val tracker: String,
+                       val link: String? = null, val key: String = "", val private: Boolean = false)
     private class Caps(val movie: Set<String>, val tv: Set<String>)
 
     /** The indexer's torrents for [identity], best-seeded first, at most [limit]. [year] is a movie's release year, when known. */
@@ -156,19 +165,45 @@ class Torznab(
         fun ask(parameters: String) = parse(get(address(indexer, parameters), agent))
         var releases = emptyList<Release>()
         if (series) {
+            // No TV category: trackers file shows under their own ones (BwTorrents puts web series under Movies ›
+            // WEB-DL), and every result's name is checked against the show anyway.
             val episode = "&season=${identity.season}&ep=${identity.episode}"
-            if ("imdbid" in caps.tv) releases = ask("t=tvsearch&imdbid=${identity.imdbId}$episode&cat=5000")
-            if (releases.isEmpty() && identity.title.isNotBlank()) releases = ask("t=tvsearch&q=${Net.encode(identity.title)}$episode&cat=5000")
+            // Season packs, asked beside the episode: private trackers often keep only those, and an aggregate's
+            // other trackers answering the episode would otherwise hide them. A failed season search costs nothing.
+            val packs: java.util.concurrent.CompletableFuture<List<Release>>? = if (identity.title.isBlank()) null else java.util.concurrent.CompletableFuture.supplyAsync {
+                runCatching { ask("t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}") }.getOrDefault(emptyList())
+            }
+            if ("imdbid" in caps.tv) releases = ask("t=tvsearch&imdbid=${identity.imdbId}$episode")
+            if (releases.isEmpty() && identity.title.isNotBlank()) releases = ask("t=tvsearch&q=${Net.encode(identity.title)}$episode")
+            releases = releases + (runCatching { packs?.get(30, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() ?: emptyList())
         } else {
             if ("imdbid" in caps.movie) releases = ask("t=movie&imdbid=${identity.imdbId}&cat=2000")
             if (releases.isEmpty() && identity.title.isNotBlank())
                 releases = ask("t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000")
         }
         // Aggregators match loosely even by id ("Home Before Dark S01E02" for Dark): the name must be this title's.
-        return releases.filter { fits(it.title, identity, year) }.distinctBy { it.hash }
-            .sortedByDescending { it.seeders ?: -1 }.take(limit).map { release ->
+        val matching = releases.filter { fits(it.title, identity, year) }.distinctBy { it.hash.ifEmpty { it.key } }
+        // Only a .torrent link: its hash from the file (remembered after the first time), best-seeded first.
+        val missing = matching.filter { it.hash.isEmpty() && it.link != null }.sortedByDescending { it.seeders ?: -1 }
+        val found = if (missing.isEmpty() || lookup == null) emptyMap() else lookup.invoke(missing.map { it.key to it.link!! }, agent)
+        return matching.mapNotNull { release -> if (release.hash.isNotEmpty()) release else found[release.key]?.let { meta ->
+                // The indexer calling it private counts too, even when the file doesn't say so.
+                if (release.private && !meta.private) TorrentFiles.markPrivate(meta.hash)
+                release.copy(hash = meta.hash, private = release.private || meta.private)
+            } }
+            .distinctBy { it.hash }
+            .sortedByDescending { it.seeders ?: -1 }.take(limit).let { kept ->
+                // A whole season: its size is the season's, so the limit and sorting use the share per episode.
+                val packs = if (series) kept.filter { SeasonPacks.isPackFor(it.title, identity.season) } else emptyList()
+                val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season)
+                kept.map { release -> release to episodes?.takeIf { release in packs && release.size != null } }
+            }.map { (release, episodes) ->
+                val pack = episodes != null
                 SourceItem(title = release.title.take(500), provider = indexer.name, providerId = "torznab:${indexer.id}", infoHash = release.hash, scraper = logo,
-                    torrentName = release.title.take(500), sizeBytes = release.size, qualityHeight = SourceMetadata.qualityHeight(release.title),
+                    tracker = release.tracker.takeIf { it.isNotBlank() && !it.equals(indexer.name, true) }.orEmpty(),
+                    torrentName = release.title.take(500),
+                    sizeBytes = if (episodes != null) release.size?.div(episodes) else release.size,
+                    seasonPack = pack, packBytes = release.size.takeIf { pack }, qualityHeight = SourceMetadata.qualityHeight(release.title),
                     detail = listOfNotNull("Torznab", release.tracker.takeIf { it.isNotBlank() && !it.equals(indexer.name, true) },
                         release.seeders?.let { L10n.tr(R.string.tz_seeders, "%1\$s seeders", it) }).joinToString(" · "))
             }
@@ -229,6 +264,9 @@ class Torznab(
                 .map { it.getInt("id") to it.optString("name").trim() }
         }
 
+        private fun digest(text: String) = java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
         /** The 40-character hex info hash of a magnet link (hex or base32 btih), or null. */
         internal fun hashOf(magnet: String): String? {
             val value = Regex("(?i)xt=urn:btih:([a-z0-9]+)").find(magnet)?.groupValues?.get(1)?.lowercase(Locale.ROOT) ?: return null
@@ -260,14 +298,22 @@ class Torznab(
                 val title = element("title").orEmpty()
                 val enclosure = Regex("<enclosure\\b[^>]*>").find(item)?.value
                 val enclosureUrl = enclosure?.let { Regex("\\burl=\"([^\"]*)\"").find(it)?.groupValues?.get(1) }?.let(::unescape)
-                // The hash: its own attribute, else a magnet link wherever the indexer put it. A .torrent-only result is skipped.
+                // The hash: its own attribute, else a magnet link wherever the indexer put it. A .torrent-only result
+                // keeps its link (its hash is found from the file, see TorrentFiles).
                 val hash = attribute("infohash")?.lowercase(Locale.ROOT)?.takeIf(HEX::matches)
                     ?: listOfNotNull(attribute("magneturl"), element("link"), enclosureUrl, element("guid")).firstNotNullOfOrNull(::hashOf)
-                if (title.isEmpty() || hash == null) continue
+                val link = if (hash != null) null else listOfNotNull(enclosureUrl, element("link"))
+                    .firstOrNull { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                if (title.isEmpty() || (hash == null && link == null)) continue
+                // The same result in every search: the tracker's own address (guid) when it has one, else its link; kept
+                // only as a digest, since some trackers put the passkey in it.
+                val key = (element("guid")?.takeIf { it.isNotBlank() } ?: link)?.let(::digest).orEmpty()
                 val size = attribute("size")?.toLongOrNull() ?: element("size")?.toLongOrNull()
                     ?: enclosure?.let { Regex("\\blength=\"(\\d+)\"").find(it)?.groupValues?.get(1)?.toLongOrNull() }
                 val tracker = (attribute("indexername") ?: element("jackettindexer") ?: element("prowlarrindexer")).orEmpty().take(40)
-                releases += Release(title, hash, size?.takeIf { it > 0 }, attribute("seeders")?.toIntOrNull(), tracker)
+                releases += Release(title, hash.orEmpty(), size?.takeIf { it > 0 }, attribute("seeders")?.toIntOrNull(), tracker,
+                    link, key, element("type").equals("private", true) ||
+                        Regex("<prowlarrindexer\\b[^>]*\\btype=\"private\"", RegexOption.IGNORE_CASE).containsMatchIn(item))
             }
             return releases
         }
@@ -344,7 +390,8 @@ object TorznabSearch {
         if (indexers.isEmpty()) return emptyList()
         val agent = UsenetHeaders.query { store.get(it) }
         val limit = TorznabIndexers.resultLimit { store.get(it) }
-        val client = Torznab()
+        ProwlarrSync.syncIfDue(store)
+        val client = Torznab(lookup = if (TorrentFiles.enabled { store.get(it) }) { wanted, agent -> TorrentFiles.find(wanted, agent) } else null)
         fun search(indexer: TorznabIndexer, identity: PlaybackIdentity) = client.search(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, limit)
         val tiers = tiers(indexers)
         // One priority and no backups: every indexer is its own search, answering as soon as it can.
@@ -356,5 +403,67 @@ object TorznabSearch {
         return listOf(SourceResolver.IndexerSearch("torznab", "Torznab") { identity ->
             UsenetSearch.searchTiers(tiers, backupTier, quality) { indexer -> search(indexer, identity) }
         })
+    }
+}
+
+/**
+ * Keeps the Torznab indexers taken from a Prowlarr server in step with it: indexers switched on there since are added
+ * (switched on, priority 1), ones deleted or switched off there are removed. The viewer's own switches, priorities and
+ * names on the others stay as they are. Runs on the Torznab page, before searches every few hours, and on Refresh.
+ */
+object ProwlarrSync {
+    class Result(val added: Int, val removed: Int, val failed: Int)
+
+    private const val LAST = "torznab.prowlarrSyncedAt"
+    private const val EVERY_MS = 6 * 60 * 60 * 1000L
+    @Volatile private var running = false
+
+    /** The Prowlarr server a saved indexer came from ("…/12/api" → "…"), or null when its address isn't one of those. */
+    internal fun serverOf(indexer: TorznabIndexer): String? {
+        if (indexer.kind != TorznabIndexers.PROWLARR) return null
+        val path = indexer.url.removeSuffix("/api")
+        val id = path.substringAfterLast('/')
+        return path.substringBeforeLast('/').takeIf { id.isNotEmpty() && id.all(Char::isDigit) && it.contains("://") }
+    }
+
+    /** [saved] with [server]'s (and [apiKey]'s) indexers matched to [live], Prowlarr's current list. */
+    internal fun merge(saved: List<TorznabIndexer>, server: String, apiKey: String, live: List<TorznabIndexer>): Triple<List<TorznabIndexer>, Int, Int> {
+        val ours = saved.filter { serverOf(it) == server && it.apiKey == apiKey }
+        val liveUrls = live.map { it.url }.toSet()
+        // An empty answer is more likely a hiccup than every indexer deleted: nothing is removed on it.
+        val removed = if (live.isEmpty()) emptySet() else ours.filter { it.url !in liveUrls }.map { it.id }.toSet()
+        val added = live.filter { new -> ours.none { it.url == new.url } }.distinctBy { it.url }
+        return Triple(saved.filter { it.id !in removed } + added, added.size, removed.size)
+    }
+
+    /** Asks every Prowlarr server behind the saved indexers for its list and saves the changes. A server that doesn't answer is left alone. */
+    fun sync(store: SecureStore): Result {
+        val indexers = TorznabIndexers(store)
+        val servers = indexers.load().mapNotNull { indexer -> serverOf(indexer)?.let { it to indexer.apiKey } }.distinct()
+        if (servers.isEmpty()) return Result(0, 0, 0)
+        val agent = UsenetHeaders.query { store.get(it) }
+        var failed = 0
+        val answers = servers.mapNotNull { (server, key) ->
+            try { Triple(server, key, Torznab().prowlarrIndexers(server, key, agent)) } catch (_: Exception) { failed++; null }
+        }
+        if (failed < servers.size) store.put(LAST, System.currentTimeMillis().toString())
+        // Merged into the list as saved now, not as it was before asking: a switch flipped meanwhile is kept.
+        synchronized(this) {
+            var saved = indexers.load()
+            var added = 0; var removed = 0
+            for ((server, key, live) in answers) {
+                val (merged, plus, minus) = merge(saved, server, key, live)
+                saved = merged; added += plus; removed += minus
+            }
+            if (added + removed > 0) indexers.save(saved)
+            return Result(added, removed, failed)
+        }
+    }
+
+    /** Starts a sync in the background when the last one is a while ago; the search that asked doesn't wait for it. */
+    fun syncIfDue(store: SecureStore) {
+        if (running || System.currentTimeMillis() - (store.get(LAST).toLongOrNull() ?: 0L) < EVERY_MS) return
+        running = true
+        Thread({ try { runCatching { sync(store) } } finally { running = false } }, "prowlarr-sync").apply { isDaemon = true }.start()
     }
 }

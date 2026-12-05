@@ -70,7 +70,8 @@ object Net {
         files.forEach { (key, file) ->
             require(key.matches(Regex("[a-z_]+")))
             val name = file.first.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(180).ifBlank { "file" }
-            text("--$boundary\r\nContent-Disposition: form-data; name=\"$key\"; filename=\"$name\"\r\nContent-Type: application/x-nzb\r\n\r\n")
+            val type = if (name.endsWith(".torrent", true)) "application/x-bittorrent" else "application/x-nzb"
+            text("--$boundary\r\nContent-Disposition: form-data; name=\"$key\"; filename=\"$name\"\r\nContent-Type: $type\r\n\r\n")
             out.write(file.second); text("\r\n")
         }
         text("--$boundary--\r\n")

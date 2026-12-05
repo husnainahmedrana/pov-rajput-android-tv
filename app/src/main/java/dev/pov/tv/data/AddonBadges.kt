@@ -28,6 +28,9 @@ object AddonBadges {
     /** Torznab results from the viewer's Jackett, and from one of their Prowlarr's torrent indexers. */
     const val JACKETT = "jackett"
     const val PROWLARR_TORZNAB = "prowlarrtz"
+    /** Indexer logo ids of the Usenet aggregators, beside the logo of the indexer a result came from. */
+    const val NZBHYDRA2 = "nzbhydra2"
+    const val PROWLARR_INDEXER = "prowlarr"
     val IDS = setOf(PENGUPLAY, CNCVERSE, PLAVIO, AIOSTREAMS, ALTMOUNT, STREAMNZB, DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU)
     /**
      * Torrent scrapers: their logo goes on their own links only (never in the link list's header), on ready-made debrid

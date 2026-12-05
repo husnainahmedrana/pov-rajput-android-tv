@@ -1,8 +1,15 @@
-# Nabrio 0.4.28
+# Nabrio 0.4.29
 
-**Usenet links that failed because of your connection can be played again.**
+**Private tracker links from Jackett and Prowlarr, with their cached status.**
+
+## New
+
+- **Private tracker links.** Torrents from private trackers now show up, marked cached when your debrid already has them. An uncached one can be added to TorBox, or to Debrid-Link if you don't use TorBox. Turn it off in the Torznab settings under "Private tracker links".
+- **Prowlarr sync.** Indexers you add or remove in Prowlarr are picked up automatically, or straight away with "Refresh from Prowlarr".
+- **Where a link came from.** Links through Jackett, Prowlarr and NZBHydra2 name the tracker or indexer behind them, with its logo.
 
 ## Fixed
 
-- **Usenet links after connection trouble.** A link that stopped because your internet dropped is no longer marked as unplayable for the rest of the session. Press Retry, or pick it again from the links, and it plays.
-- **Picking a link yourself always tries it.** A Usenet link you choose from the list or the Streams panel is tried again even if it failed earlier. Automatic switching still skips links whose release is gone.
+- **Season packs from Jackett and Prowlarr.** They're found even when other trackers have the episode, they show up even when a tracker files them outside TV, and their size counts per episode for your auto-play limit.
+- **Slow trackers.** Links from trackers that take a few seconds to answer are no longer left out.
+- **Logos.** Cleaner NZBHydra2 and altHUB logos.

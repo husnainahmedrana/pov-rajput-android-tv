@@ -303,6 +303,21 @@ class LinkDebrids internal constructor(
         }
     }
 
+    /**
+     * A private tracker's torrent added to the Debrid-Link seedbox from its .torrent (with the passkey, see
+     * [TorrentFiles]) and left there downloading; Debrid-Link seeds it by the account's own settings.
+     */
+    fun debridLinkKeep(hash: String) {
+        val value = hash.lowercase(Locale.ROOT)
+        require(HASH.matches(value)) { "This source has no valid torrent hash." }
+        val file = TorrentFiles.file(value) ?: throw IllegalStateException(L10n.tr(R.string.tz_torrent_file_gone, "This link's .torrent is no longer on this device. Search again and pick it once more."))
+        val added = json(transport.upload("$DEBRID_LINK/seedbox/add", bearer(credential("debridlink")), "file", "$value.torrent", file))
+        check(added.optBoolean("success")) {
+            added.optString("error").takeIf { it.isNotBlank() }?.let { "Debrid-Link: $it" }
+                ?: L10n.tr(R.string.tz_debridlink_refused, "Debrid-Link did not take this torrent.")
+        }
+    }
+
     private fun deepbridIds(auth: Map<String, String>): Set<String> = try {
         val list = json(transport.get("$DEEPBRID/torrents/info", auth))
         list.keys().asSequence().mapNotNull { list.optJSONObject(it)?.opt("id")?.toString() }.toSet()

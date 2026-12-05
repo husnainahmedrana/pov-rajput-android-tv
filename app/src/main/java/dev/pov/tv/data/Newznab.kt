@@ -30,7 +30,11 @@ class Newznab(
 
     /** [languages]: the audio languages the indexer tags the release with ("Spanish"), when it does (NZBGeek and others). */
     class Release(val title: String, val link: String, val size: Long?, val postedAt: Long?, val grabs: Int?,
-                  val languages: List<String> = emptyList())
+                  val languages: List<String> = emptyList(),
+                  /** The indexer behind an aggregator (NZBHydra2's hydraIndexerName, Prowlarr's tag: "NZBgeek"), when it says. */
+                  val source: String = "",
+                  /** The aggregator's logo id when the result came through one: "nzbhydra2" or "prowlarr". */
+                  val via: String = "")
     class Answer(val releases: List<Release>, /** "API 12/100 · grabs 1/50", when the indexer says. */ val usage: String)
     private class Caps(val movie: Set<String>, val tv: Set<String>)
 
@@ -139,7 +143,7 @@ class Newznab(
         at to (0 until array.length()).map { index -> array.getJSONObject(index).let { item ->
             Release(item.getString("title"), item.getString("link"), item.optLong("size", -1L).takeIf { it > 0 },
                 item.optLong("posted", -1L).takeIf { it > 0 }, item.optInt("grabs", -1).takeIf { it >= 0 },
-                item.optString("languages").split(',').filter { it.isNotBlank() })
+                item.optString("languages").split(',').filter { it.isNotBlank() }, item.optString("source"), item.optString("via"))
         } }
     }.getOrNull()
 
@@ -149,7 +153,7 @@ class Newznab(
             file.parentFile?.mkdirs()
             val array = org.json.JSONArray()
             releases.take(100).forEach { array.put(org.json.JSONObject().put("title", it.title).put("link", it.link).put("size", it.size ?: -1L)
-                .put("posted", it.postedAt ?: -1L).put("grabs", it.grabs ?: -1).put("languages", it.languages.joinToString(","))) }
+                .put("posted", it.postedAt ?: -1L).put("grabs", it.grabs ?: -1).put("languages", it.languages.joinToString(",")).put("source", it.source).put("via", it.via)) }
             file.writeText(org.json.JSONObject().put("at", now()).put("releases", array).toString())
             // Old seasons go; the folder never holds more than the last 200.
             file.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(200)?.forEach { it.delete() }
@@ -186,6 +190,8 @@ class Newznab(
             val share = if (pack != null && episodes != null && release.size != null) release.size / episodes else release.size
             SourceItem(title = release.title.take(500), provider = indexer.name, directUrl = UsenetLinks.mark(release.link, pack),
                 sizeBytes = share, qualityHeight = SourceMetadata.qualityHeight(release.title), grabs = release.grabs?.takeIf { it > 0 }, usenet = true, indexer = indexer.name, newsProvider = newsProvider, ageDays = age,
+                // Through NZBHydra2 or Prowlarr: the indexer behind it, named and with its logo beside the aggregator's.
+                tracker = release.source, aggregator = release.via,
                 seasonPack = pack != null, packBytes = release.size.takeIf { pack != null },
                 detail = listOfNotNull("Usenet", indexer.name, age?.let { if (it == 0L) L10n.tr(R.string.t_today_lower, "today") else if (it == 1L) L10n.tr(R.string.t_1_day_old, "1 day old") else L10n.tr(R.string.t_x_days_old, "%1\$s days old", it) },
                     release.grabs?.takeIf { it > 0 }?.let { "$it grabs" },
@@ -246,7 +252,12 @@ class Newznab(
             val languages = attributes.filter { it.first == "language" || it.first == "audio_language" }
                 .flatMap { it.second.split(Regex("\\s*(?:[,/|]|\\s-\\s)\\s*")) }.map { it.trim() }
                 .filter { it.length in 2..30 && !it.equals("unknown", true) }.distinct()
-            releases += Release(title, link, size?.takeIf { it > 0 }, posted, attribute("grabs")?.toIntOrNull(), languages)
+            // Through an aggregator: NZBHydra2 adds the indexer as an attribute, Prowlarr as its own tag.
+            val hydra = attribute("hydraindexername")?.trim()
+            val prowlarr = Regex("(?s)<prowlarrindexer\\b[^>]*>(.*?)</prowlarrindexer>").find(item)?.groupValues?.get(1)?.let(::unescape)?.trim()
+            val via = when { hydra != null -> AddonBadges.NZBHYDRA2; prowlarr != null -> AddonBadges.PROWLARR_INDEXER; else -> "" }
+            releases += Release(title, link, size?.takeIf { it > 0 }, posted, attribute("grabs")?.toIntOrNull(), languages,
+                (hydra ?: prowlarr).orEmpty().take(40), via)
         }
         val limits = Regex("<(?:newznab:)?apilimits\\b[^>]*>").find(text)?.value
         fun limit(name: String) = limits?.let { Regex("\\b$name=\"(\\d+)\"").find(it)?.groupValues?.get(1) }

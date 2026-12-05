@@ -24,7 +24,10 @@ class TorznabTest {
             <item><title>Torrent file only</title><link>https://tracker.example/download/1.torrent</link></item>
         </channel></rss>"""
         val releases = Torznab.parse(feed)
-        assertEquals(3, releases.size)
+        assertEquals(4, releases.size)
+        // A .torrent-only result (private trackers) is kept with its link; its hash comes from the file later.
+        assertEquals("", releases[3].hash)
+        assertEquals("https://tracker.example/download/1.torrent", releases[3].link)
         assertEquals("2e6824dff7f62b692323af09383054fc09db129d", releases[0].hash)
         assertEquals(12, releases[0].seeders); assertEquals(1000L, releases[0].size)
         assertEquals("a".repeat(40), releases[1].hash)
@@ -107,5 +110,95 @@ class TorznabTest {
         assertEquals(1, config.add(listOf(one)))
         assertEquals(0, config.add(listOf(one.copy(id = "other"))))
         assertEquals(listOf(one), config.load())
+    }
+
+    private val bwFeed = """<rss><channel>
+        <item><title>The.Matrix.1999.2160p.UHD</title><guid>https://bw.example/download.php/1/a.torrent</guid><type>private</type>
+          <link>https://jackett.example/dl/bw/?jackett_apikey=k&amp;path=xyz</link><torznab:attr name="seeders" value="9"/></item>
+        <item><title>The.Matrix.1999.1080p</title><guid>https://bw.example/download.php/2/b.torrent</guid><type>private</type>
+          <enclosure url="https://jackett.example/dl/bw/?jackett_apikey=k&amp;path=abc" length="5" type="application/x-bittorrent"/></item>
+    </channel></rss>"""
+
+    @Test fun `private tracker results keep their link, a digest key and the private flag`() {
+        val releases = Torznab.parse(bwFeed)
+        assertEquals(2, releases.size)
+        assertTrue(releases.all { it.hash.isEmpty() && it.private })
+        assertEquals("https://jackett.example/dl/bw/?jackett_apikey=k&path=xyz", releases[0].link)
+        assertEquals("https://jackett.example/dl/bw/?jackett_apikey=k&path=abc", releases[1].link)
+        // The key is a digest of the tracker address, never the address (which may hold a passkey) itself.
+        assertEquals(40, releases[0].key.length)
+        assertFalse(releases[0].key.contains("bw.example"))
+        assertTrue(releases[0].key != releases[1].key)
+    }
+
+    @Test fun `results without a hash get it from the lookup, or are left out without one`() {
+        val get: (String, String) -> String = { address, _ -> if ("t=caps" in address) "<caps/>" else bwFeed }
+        val asked = ArrayList<String>()
+        val hash = "b".repeat(40)
+        val withLookup = Torznab(get, lookup = { wanted, _ ->
+            asked += wanted.map { it.second }
+            mapOf(wanted.first().first to TorrentFiles.Meta(hash, true))
+        })
+        val indexer = TorznabIndexers.create("BWT", "https://jackett.example/api/v2.0/indexers/bw/results/torznab/api", "k", TorznabIndexers.JACKETT)
+        val found = withLookup.search(indexer, matrix, 1999, "test")
+        // Best-seeded first is asked first; only the one the lookup answered is listed, with its hash.
+        assertEquals("https://jackett.example/dl/bw/?jackett_apikey=k&path=xyz", asked.first())
+        assertEquals(listOf(hash), found.map { it.infoHash })
+        assertTrue(Torznab(get, episodesIn = { _, _ -> null }).search(indexer, matrix, 1999, "test").isEmpty())
+    }
+
+    @Test fun `an episode search that finds nothing falls back to the season, for private trackers' packs`() {
+        val asked = ArrayList<String>()
+        val pack = """<rss><channel><item><title>Dark.S01.1080p.WEB</title><torznab:attr name="infohash" value="${"d".repeat(40)}"/></item></channel></rss>"""
+        val get: (String, String) -> String = { address, _ ->
+            asked += address
+            when { "t=caps" in address -> "<caps/>"; "&ep=" in address -> "<rss><channel></channel></rss>"; else -> pack }
+        }
+        val indexer = TorznabIndexers.create("TL", "http://prowlarr:9696/45/api", "k", TorznabIndexers.PROWLARR)
+        val found = Torznab(get, episodesIn = { _, _ -> null }).search(indexer, dark, null, "test")
+        assertEquals(listOf("d".repeat(40)), found.map { it.infoHash })
+        assertTrue(asked.any { it.contains("t=tvsearch&q=Dark&season=1") && "&ep=" !in it })
+        // Shows go without a TV category: trackers file them under their own (BwTorrents: Movies › WEB-DL).
+        assertTrue(asked.filter { "t=tvsearch" in it }.none { "cat=" in it })
+    }
+
+    @Test fun `season packs are asked even when other trackers found the episode`() {
+        val episode = """<rss><channel><item><title>Dark.S01E02.1080p.WEB</title><torznab:attr name="infohash" value="${"e".repeat(40)}"/></item></channel></rss>"""
+        val pack = """<rss><channel><item><title>Dark.(2017).S01.2160p.WEB-DL</title><torznab:attr name="infohash" value="${"d".repeat(40)}"/></item>
+            <item><title>Dark.S01E02.1080p.WEB</title><torznab:attr name="infohash" value="${"e".repeat(40)}"/></item></channel></rss>"""
+        val get: (String, String) -> String = { address, _ -> when { "t=caps" in address -> "<caps/>"; "&ep=" in address -> episode; else -> pack } }
+        val indexer = TorznabIndexers.create("All", "https://jackett.example/api/v2.0/indexers/all/results/torznab/api", "k", TorznabIndexers.JACKETT)
+        val found = Torznab(get, episodesIn = { _, _ -> null }).search(indexer, dark, null, "test")
+        assertEquals(setOf("e".repeat(40), "d".repeat(40)), found.map { it.infoHash }.toSet())
+        assertEquals(2, found.size)
+    }
+
+    @Test fun `a season pack's size counts per episode, for the autoplay limit and sorting`() {
+        val feed = """<rss><channel>
+            <item><title>Dark.S01.2160p.WEB</title><size>40000000000</size><torznab:attr name="infohash" value="${"d".repeat(40)}"/></item>
+            <item><title>Dark.S01E02.1080p.WEB</title><size>3000000000</size><torznab:attr name="infohash" value="${"e".repeat(40)}"/></item>
+            </channel></rss>"""
+        val get: (String, String) -> String = { address, _ -> if ("t=caps" in address) "<caps/>" else feed }
+        val indexer = TorznabIndexers.create("TL", "http://prowlarr:9696/45/api", "k", TorznabIndexers.PROWLARR)
+        val found = Torznab(get, episodesIn = { _, season -> if (season == 1) 10 else null }).search(indexer, dark, null, "test").associateBy { it.infoHash }
+        val pack = found.getValue("d".repeat(40))
+        assertTrue(pack.seasonPack)
+        assertEquals(4_000_000_000L, pack.sizeBytes)
+        assertEquals(40_000_000_000L, pack.packBytes)
+        val episode = found.getValue("e".repeat(40))
+        assertFalse(episode.seasonPack)
+        assertEquals(3_000_000_000L, episode.sizeBytes)
+        // Unknown episode count: the whole size stays, as before.
+        val unknown = Torznab(get, episodesIn = { _, _ -> null }).search(indexer, dark, null, "test").first { it.infoHash == "d".repeat(40) }
+        assertFalse(unknown.seasonPack); assertEquals(40_000_000_000L, unknown.sizeBytes)
+    }
+
+    @Test fun `Prowlarr marks private results on its indexer tag`() {
+        val feed = """<rss><channel><item><title>Clayface.2026.1080p</title><guid>https://tl.example/download/1/a.torrent</guid>
+            <prowlarrindexer id="45" type="private">TorrentLeech</prowlarrindexer>
+            <link>http://prowlarr:9696/45/download?apikey=k&amp;link=x</link></item></channel></rss>"""
+        val release = Torznab.parse(feed).single()
+        assertTrue(release.private)
+        assertEquals("TorrentLeech", release.tracker)
     }
 }
