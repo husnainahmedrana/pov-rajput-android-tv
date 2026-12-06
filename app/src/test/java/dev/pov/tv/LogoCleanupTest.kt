@@ -52,4 +52,15 @@ class LogoCleanupTest {
         val pixels = IntArray(size * size) { if (it == 10 * size + 10) Color.RED else Color.WHITE }
         assertNull(LogoCleanup.erase(pixels, size, size, Color.WHITE))
     }
+
+    @Test fun `placeholders count as blank, real logos do not`() {
+        val clear = List(400) { android.graphics.Color.TRANSPARENT }
+        val black = List(400) { android.graphics.Color.BLACK }
+        val logo = List(400) { if (it % 10 == 0) android.graphics.Color.RED else android.graphics.Color.TRANSPARENT }
+        org.junit.Assert.assertTrue(LogoCleanup.blank(clear))
+        org.junit.Assert.assertTrue(LogoCleanup.blank(black))
+        org.junit.Assert.assertFalse(LogoCleanup.blank(logo))
+        val badge = List(400) { if (it % 20 == 0) android.graphics.Color.WHITE else android.graphics.Color.RED }
+        org.junit.Assert.assertFalse(LogoCleanup.blank(badge))
+    }
 }

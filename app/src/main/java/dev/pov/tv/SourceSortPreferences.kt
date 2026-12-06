@@ -155,7 +155,7 @@ internal class SourceSortPreferences(private val context: Context) {
                 setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
                 isFocusable = enabled; isFocusableInTouchMode = DeviceLayout.tv; isClickable = enabled; alpha = if (enabled) 1f else 0.3f
                 fun paint(focused: Boolean) {
-                    background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(if (focused) Color.WHITE else 0x33FFFFFF) }
+                    background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(if (focused) Color.WHITE else 0x33FFFFFF) }
                     setTextColor(if (focused) Color.BLACK else Color.WHITE)
                 }
                 paint(false); setOnFocusChangeListener { _, focused -> paint(focused) }
@@ -218,7 +218,7 @@ internal class SourceSortPreferences(private val context: Context) {
                 setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
                 isFocusable = enabled; isFocusableInTouchMode = DeviceLayout.tv; isClickable = enabled; alpha = if (enabled) 1f else 0.3f
                 fun paint(focused: Boolean) {
-                    background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(if (focused) Color.WHITE else 0x33FFFFFF) }
+                    background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(if (focused) Color.WHITE else 0x33FFFFFF) }
                     setTextColor(if (focused) Color.BLACK else Color.WHITE)
                 }
                 paint(false); setOnFocusChangeListener { _, focused -> paint(focused) }

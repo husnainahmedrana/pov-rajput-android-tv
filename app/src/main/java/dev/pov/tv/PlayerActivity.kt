@@ -99,7 +99,8 @@ class PlayerActivity : Activity() {
     private val loadingTick = object : Runnable {
         override fun run() { updateLoadingPanel(); if (::splash.isInitialized && splash.visibility == View.VISIBLE) splashHandler.postDelayed(this, 250) }
     }
-    private val miniPlayer by lazy { MiniPlayerPreferences(this).enabled }
+    // A channel opened from the TV Guide stays playing on Back (in the guide's picture) even with the mini player off.
+    private val miniPlayer by lazy { MiniPlayerPreferences(this).enabled || intent.getBooleanExtra("keep_session", false) }
     /** pov_browse is the Streams button: the title's other links, over the playing video. */
     private var endedAt = 0L
     private val rowIds = listOf(R.id.pov_stop, androidx.media3.ui.R.id.exo_rew, androidx.media3.ui.R.id.exo_play_pause,
@@ -174,6 +175,7 @@ class PlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        swallowBack = savedInstanceState == null && swallowNextBack.also { swallowNextBack = false }
         cachedLinkAttempt = intent.getBooleanExtra("cached_playback", false)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
@@ -544,14 +546,7 @@ class PlayerActivity : Activity() {
         view.addView(skipPill, FrameLayout.LayoutParams(-2, dp(66), Gravity.BOTTOM or Gravity.END).apply {
             rightMargin = dp(19); bottomMargin = dp(123)
         })
-        // A live channel: its own logo takes the title logo's place (top left, and on the loading screen).
-        intent.getStringExtra("channel_logo")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { address ->
-            loadSplashImage(address, LogoCleanup::clean) {
-                // The pulsing logo alone, as for films: the name stays only for a channel without one.
-                splashLogo.setImageBitmap(it); splashLogo.visibility = View.VISIBLE; splashTitle.visibility = View.GONE
-                pauseLogoArt.setImageBitmap(withShadow(it)); updatePauseLogo(); updateControls()
-            }
-        }
+        loadChannelLogo()
         val imdb = try { intent.getStringExtra("identity")?.let { org.json.JSONObject(it).optString("imdbId") } } catch (_: Exception) { null }
         if (imdb != null && imdb.matches(Regex("tt\\d+"))) {
             loadSplashImage("https://images.metahub.space/background/medium/$imdb/img") { art.setImageBitmap(it) }
@@ -749,15 +744,109 @@ class PlayerActivity : Activity() {
     /** "Ends at 9:42 PM": remaining time at the current speed, added to the TV's local clock. */
     private fun updateEndTime() {
         val label = view.findViewById<TextView>(R.id.pov_end_time) ?: return
-        // A live channel has no end (LIVE shows at the end of the seek bar instead).
-        if (intent.getBooleanExtra("live", false)) { label.visibility = View.GONE; return }
+        // The corner holds the clock, alone and large, the same for every kind of video; "Ends at" beneath it on films and
+        // episodes. A live channel has no end (LIVE shows at the end of the seek bar): its guide sits beside the play button.
+        val clock = android.text.format.DateFormat.getTimeFormat(this)
+        val now = clock.format(java.util.Date())
+        label.gravity = Gravity.END
+        if (intent.getBooleanExtra("live", false)) { showGuide(); cornerText(label, now, null); return }
         val exo = player
         val remaining = exo?.let { it.duration - it.currentPosition } ?: -1
-        if (exo == null || exo.duration <= 0 || remaining <= 0) { label.visibility = View.GONE; return }
+        if (exo == null || exo.duration <= 0 || remaining <= 0) { cornerText(label, now, null); return }
         val speed = exo.playbackParameters.speed.takeIf { it > 0f } ?: 1f
         val end = java.util.Date(System.currentTimeMillis() + (remaining / speed).toLong())
-        label.text = getString(R.string.t_ends_at) + android.text.format.DateFormat.getTimeFormat(this).format(end)
+        cornerText(label, now, getString(R.string.t_ends_at) + clock.format(end))
+    }
+
+    /** The clock a third larger than the corner's own text, and an optional smaller grey line beneath. */
+    private fun cornerText(label: TextView, time: String, below: String?) {
+        val text = android.text.SpannableStringBuilder(time)
+        text.setSpan(android.text.style.RelativeSizeSpan(1.6f), 0, time.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (below != null) {
+            val from = text.length + 1
+            text.append("\n").append(below)
+            text.setSpan(android.text.style.RelativeSizeSpan(0.9f), from, text.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(android.text.style.ForegroundColorSpan(0xCCFFFFFF.toInt()), from, text.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        label.text = text; label.maxLines = 2
         label.visibility = View.VISIBLE
+    }
+
+    private var swallowBack = false
+    /** The controls showing were brought up by Back: another Back leaves (any other way up, Back hides them). */
+    private var controlsShownByBack = false
+    private var zapTicket = 0
+    private var zapToast: Toast? = null
+
+    private fun showZapName(name: String) {
+        zapToast?.cancel()
+        zapToast = Toast.makeText(this, name, Toast.LENGTH_SHORT).also { it.show() }
+    }
+
+    /** Channel up/down: the next channel plays here, in place; the title, logo, badges and guide follow it. */
+    private fun switchChannel(next: Intent) {
+        setIntent(next)
+        activeDialog?.dismiss()
+        observedError = null
+        streamStarting = true
+        if (!InAppPlaybackSession.start(this, next)) { Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_LONG).show(); return }
+        InAppPlaybackSession.attachPlayerView(view)
+        pauseLogoArt.setImageDrawable(null); splashLogo.setImageDrawable(null); splashLogo.visibility = View.GONE
+        splashTitle.text = next.getStringExtra("title").orEmpty(); splashTitle.visibility = View.VISIBLE
+        loadChannelLogo()
+        armStartTimeout()
+        updateControls()
+    }
+
+    /** A live channel: its own logo takes the title logo's place (top left, and on the loading screen). */
+    private fun loadChannelLogo() {
+        intent.getStringExtra("channel_logo")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { address ->
+            loadSplashImage(address, LogoCleanup::clean) {
+                // The pulsing logo alone, as for films: the name stays only for a channel without one.
+                splashLogo.setImageBitmap(it); splashLogo.visibility = View.VISIBLE; splashTitle.visibility = View.GONE
+                pauseLogoArt.setImageBitmap(withShadow(it)); updatePauseLogo(); updateControls()
+            }
+        }
+    }
+    private val iptvBadge: String get() {
+        val source = intent.getStringExtra("source_name")?.trim().orEmpty().removePrefix("IPTV · ").trim().take(30)
+        // The IPTV logo on the right already says IPTV: the badge names the source alone.
+        return source.ifEmpty { "IPTV" }
+    }
+
+    /** The live channel's programmes from its TV guide (handed over by the channel page): t = title, s/e = start/stop ms. */
+    private val guide: List<Triple<String, Long, Long>> get() = guideFor(intent.getStringExtra("epg").orEmpty())
+    private var guideCache: Pair<String, List<Triple<String, Long, Long>>> = "" to emptyList()
+    private fun guideFor(epg: String): List<Triple<String, Long, Long>> {
+        if (guideCache.first == epg) return guideCache.second
+        val list = runCatching {
+            val array = org.json.JSONArray(epg.ifBlank { "[]" })
+            (0 until array.length()).mapNotNull { array.optJSONObject(it) }.map { Triple(it.optString("t"), it.optLong("s"), it.optLong("e")) }
+        }.getOrDefault(emptyList())
+        guideCache = epg to list
+        return list
+    }
+
+    /**
+     * Beside the play button, where films keep their jump buttons: "Now: Bigg Boss · until 21:00" with a thin line for how
+     * far in it is, and the next programme beneath; nothing without a guide.
+     */
+    private fun showGuide() {
+        val box = view.findViewById<View>(R.id.pov_live_guide) ?: return
+        val time = System.currentTimeMillis()
+        val index = guide.indexOfFirst { it.second <= time && it.third > time }
+        if (index < 0) { box.visibility = View.GONE; return }
+        val clock = android.text.format.DateFormat.getTimeFormat(this)
+        val on = guide[index]
+        view.findViewById<TextView>(R.id.pov_live_now)?.text = getString(R.string.live_guide_now, on.first, clock.format(java.util.Date(on.third)))
+        view.findViewById<android.widget.ProgressBar>(R.id.pov_live_progress)?.progress =
+            ((time - on.second) * 1000 / (on.third - on.second).coerceAtLeast(1)).toInt().coerceIn(0, 1000)
+        val next = guide.getOrNull(index + 1)
+        view.findViewById<TextView>(R.id.pov_live_next)?.apply {
+            text = next?.let { getString(R.string.live_guide_next, it.first, clock.format(java.util.Date(it.second))) }.orEmpty()
+            visibility = if (next == null) View.GONE else View.VISIBLE
+        }
+        box.visibility = View.VISIBLE
     }
 
     /** No panel behind the logo: a soft shadow traced from its own shape keeps it readable over a bright frame. */
@@ -849,7 +938,8 @@ class PlayerActivity : Activity() {
             InAppPlaybackSession.mediaName, InAppPlaybackSession.mediaSize, playingFormat(C.TRACK_TYPE_VIDEO), playingFormat(C.TRACK_TYPE_AUDIO))) +
             listOfNotNull(PlayerBadge("USENET", PlayerBadgeKind.USENET).takeIf { usenet },
                 // A link from one of the viewer's IPTV sources: its badge sits with the others, not with the logos.
-                PlayerBadge("IPTV", PlayerBadgeKind.IPTV).takeIf { intent.getBooleanExtra("iptv", false) },
+                // IPTV: the source's own name in its badge ("IPTV · uncrustable"), for viewers with several sources.
+                PlayerBadge(iptvBadge, PlayerBadgeKind.IPTV).takeIf { intent.getBooleanExtra("iptv", false) },
                 PlayerBadge("TORBOX USENET", PlayerBadgeKind.USENET).takeIf { torboxUsenet },
                 PlayerBadge("DEEPBRID USENET", PlayerBadgeKind.USENET).takeIf { deepbridUsenet }))
         speedButton.text = getString(R.string.t_speed_x, speedLabel(player?.playbackParameters?.speed ?: 1f))
@@ -1686,6 +1776,8 @@ class PlayerActivity : Activity() {
     // Holding Back leaves the player for Settings; the video keeps its mini-player session.
     private val backHold = BackHoldGesture { BackHoldGesture.settingsRequested = true; if (seekPreview.active) finishSeek(cancelled = true); finish() }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Controls hidden again since Back brought them up: the next Back shows them, not leaves.
+        if (!view.isControllerFullyVisible) controlsShownByBack = false
         // Seek previews being prepared on the loading screen: OK plays now with what is ready, Back goes back.
         val ok = event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A)
         if (swallowOkUp && ok && event.action == KeyEvent.ACTION_UP) { swallowOkUp = false; return true }
@@ -1695,6 +1787,8 @@ class PlayerActivity : Activity() {
             }
             return true
         }
+        // Opened by holding Back in the TV Guide: the rest of that press is not a Back here.
+        if (swallowBack && event.keyCode == KeyEvent.KEYCODE_BACK) { if (event.action == KeyEvent.ACTION_UP) swallowBack = false; return true }
         if (backHold.intercept(event)) return true
         val horizontal = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
         if (event.action == KeyEvent.ACTION_UP && horizontal && seekPreview.active) {
@@ -1752,6 +1846,29 @@ class PlayerActivity : Activity() {
             }
             return true
         }
+        // Live channels: Up / Down with the controls hidden (and the remote's channel keys at any time) switch channel.
+        val channelKey = event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP || event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN
+        val upDown = event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+        // (A live stream has nothing to seek, so Up / Down change channel with the controls showing too.)
+        if (intent.getBooleanExtra("live", false) && LiveZap.enabled && activeDialog?.isShowing != true && (channelKey || upDown)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val step = if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP) -1 else 1
+                // Switched here in the player: this channel plays on while the next one's link is found.
+                val ticket = ++zapTicket
+                val asked = LiveZap.next?.find(step, { name -> showZapName(if (step < 0) "▲  $name" else "▼  $name") }) { next ->
+                    if (ticket != zapTicket || isFinishing || isDestroyed) return@find
+                    if (next == null) Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_SHORT).show()
+                    else switchChannel(next)
+                } ?: false
+                if (asked) return true
+                LiveZap.pending = step
+                // The channel is let go entirely (no mini player left behind) before the next one connects.
+                InAppPlaybackSession.stop()
+                finish()
+                @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+            }
+            return true
+        }
         val dpad = event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
         if (event.action == KeyEvent.ACTION_DOWN && dpad) {
@@ -1802,9 +1919,11 @@ class PlayerActivity : Activity() {
             // Back first brings up the controls; a second Back (with them showing) leaves for the mini player, or stops the
             // video (saving its progress, like Stop) when the mini player is off.
             !view.isControllerFullyVisible -> {
-                controls.show()
+                controls.show(); controlsShownByBack = true
                 view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause).requestFocus()
             }
+            // Controls that came up by themselves (the video starting) or from another key: Back puts them away.
+            !controlsShownByBack -> view.hideController()
             else -> { if (!miniPlayer) InAppPlaybackSession.stop(); finish() }
         }
     }
@@ -1946,6 +2065,9 @@ class PlayerActivity : Activity() {
         val TRACK_TYPES = listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT)
         /** Set by Next episode: the identity (JSON) of the episode that just ended; Home consumes it once. */
         @Volatile var nextEpisodeAfter: String? = null
+        /** Set when a Back hold opens the player: the rest of that press is not a Back there. */
+        @Volatile var swallowNextBack = false
+
         fun openCurrent(context: Context): Boolean {
             val intent = InAppPlaybackSession.currentIntent(context) ?: return false
             if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

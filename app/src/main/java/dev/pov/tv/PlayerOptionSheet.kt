@@ -60,9 +60,9 @@ internal object PlayerOptionSheet {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         val close = Button(context).apply {
             text = L10n.tr(R.string.t_done, "Done"); textSize = 13f; isAllCaps = false; minWidth = dp(90)
-            setTextColor(Color.WHITE); background = GradientDrawable().apply { setColor(0x24FFFFFF); cornerRadius = dp(10).toFloat() }
+            setTextColor(Color.WHITE); background = GradientDrawable().apply { setColor(0x24FFFFFF); cornerRadius = dp(20).toFloat() }
             setOnFocusChangeListener { _, focused ->
-                background = GradientDrawable().apply { setColor(if (focused) Color.WHITE else 0x24FFFFFF); cornerRadius = dp(10).toFloat() }
+                background = GradientDrawable().apply { setColor(if (focused) Color.WHITE else 0x24FFFFFF); cornerRadius = dp(20).toFloat() }
                 setTextColor(if (focused) Color.BLACK else Color.WHITE)
             }
             setOnClickListener { dialog.dismiss() }

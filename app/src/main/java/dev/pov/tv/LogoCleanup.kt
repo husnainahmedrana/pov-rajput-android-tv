@@ -30,6 +30,34 @@ internal object LogoCleanup {
         return Bitmap.createBitmap(cleaned, width, height, Bitmap.Config.ARGB_8888)
     }
 
+    /**
+     * True for a placeholder rather than a logo: nearly all of it see-through, or one flat colour (providers send a
+     * plain black or transparent square for channels without one). The channel's name stands in for it instead.
+     */
+    fun blank(bitmap: Bitmap): Boolean {
+        val width = bitmap.width; val height = bitmap.height
+        if (width <= 0 || height <= 0) return true
+        val step = maxOf(1, maxOf(width, height) / 64)
+        val samples = ArrayList<Int>()
+        var y = 0
+        while (y < height) { var x = 0; while (x < width) { samples += bitmap.getPixel(x, y); x += step }; y += step }
+        return blank(samples)
+    }
+
+    internal fun blank(samples: List<Int>): Boolean {
+        if (samples.isEmpty()) return true
+        val clear = samples.count { Color.alpha(it) < 24 }
+        val solid = samples.filter { Color.alpha(it) >= 24 }
+        if (solid.isEmpty()) return true
+        // Almost nothing drawn at all.
+        if (solid.size * 100 < samples.size * 2) return true
+        // A one-colour logo on a see-through background is a real logo; only a filled square of one colour is not.
+        if (clear * 100 > samples.size * 5) return false
+        val middle = Color.rgb(solid.map(Color::red).sorted()[solid.size / 2], solid.map(Color::green).sorted()[solid.size / 2], solid.map(Color::blue).sorted()[solid.size / 2])
+        val flat = solid.count { distance(it, middle) <= 24 }
+        return flat * 100 >= solid.size * 99
+    }
+
     /** The border's colour when nearly all of it is one opaque, near-white or near-black colour; else null. */
     internal fun background(pixels: IntArray, width: Int, height: Int): Int? {
         val border = ArrayList<Int>(2 * (width + height))

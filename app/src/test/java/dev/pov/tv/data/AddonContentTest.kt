@@ -29,6 +29,12 @@ class AddonContentTest {
         assertTrue(!found[2].live && !found[2].native)
     }
 
+    @Test fun `sports add-ons' event lists count as live`() {
+        val found = CatalogAddons.parseCatalogs(JSONObject("""{"catalogs":[{"type":"sport","id":"sports_live","name":"Live Now"},{"type":"movie","id":"top","name":"Top"}]}"""))
+        assertTrue(found[0].live)
+        assertTrue(!found[1].live)
+    }
+
     @Test fun `live categories survive saving`() {
         val saved = mutableMapOf<String, String>()
         val addons = CatalogAddons({ saved[it].orEmpty() }, { k, v -> saved[k] = v })

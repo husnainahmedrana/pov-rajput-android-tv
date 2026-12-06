@@ -30,7 +30,7 @@ enum class ThemeSpec(
             navigation = NavigationPlacement.LEFT_RAIL, hero = HeroComposition.FULL_BLEED,
             cards = CardFormat.LANDSCAPE, contentInsetDp = 36, railWidthDp = 0,
             headerHeightDp = 0, heroHeightDp = 300, cardWidthDp = 190, cardHeightDp = 107,
-            cardGapDp = 9, cornerRadiusDp = 4, titleSizeSp = 46,
+            cardGapDp = 9, cornerRadiusDp = 8, titleSizeSp = 46,
             titleTypeface = "sans-serif-black", titleLetterSpacing = 0f,
             sectionTitleSizeSp = 15, focusScale = 1.09f,
         ),

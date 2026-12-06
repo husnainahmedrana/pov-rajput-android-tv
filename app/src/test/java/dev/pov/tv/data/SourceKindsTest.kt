@@ -42,8 +42,8 @@ class SourceKindsTest {
     }
 
     @Test fun `an add-on that only gave a kind now off is not asked`() {
-        val asked = mutableListOf<String>()
-        val seen = mutableMapOf<String, Set<String>>()
+        val asked: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())  // add-ons are asked on parallel threads
+        val seen: MutableMap<String, Set<String>> = java.util.concurrent.ConcurrentHashMap()
         val providers = listOf(SourceProvider("t", "Torrents", "https://torrents.example"), SourceProvider("d", "Direct", "https://direct.example"))
         fun search(off: Set<String>) = SourceResolver({ error("legacy") }, cloud, { url ->
             asked += url.substringBefore("/stream/")

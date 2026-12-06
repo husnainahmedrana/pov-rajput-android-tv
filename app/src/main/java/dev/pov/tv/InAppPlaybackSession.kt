@@ -733,7 +733,17 @@ object InAppPlaybackSession {
             .putExtra("resume", exo.currentPosition).putExtra("resume_percent", remotePercent)
             .putExtra("playWhenReady", exo.playWhenReady)
             .also { value -> identity?.let { value.putExtra("identity", it.toJson().toString()) } }
+            // A live channel keeps what made it one (LIVE, channel up/down, guide, logo, badge, staying alive on Back),
+            // however many times it goes back to full screen.
+            .also { value ->
+                startIntent?.extras?.let { saved ->
+                    val kept = android.os.Bundle(saved)
+                    kept.keySet().toList().forEach { if (it !in LIVE_EXTRAS) kept.remove(it) }
+                    value.putExtras(kept)
+                }
+            }
     }
+    private val LIVE_EXTRAS = setOf("live", "single_connection", "channel_logo", "epg", "source_name", "iptv", "keep_session")
 
     /**
      * A heavy video for the line (4K and the like): over [HEAVY_BITS_PER_SECOND] on average from its size and length,

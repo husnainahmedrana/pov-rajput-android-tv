@@ -20,7 +20,7 @@ internal object SubtitleSyncPicker {
     fun show(context: Context, dismissed: () -> Unit = {}): AlertDialog {
         fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
         fun chip(focused: Boolean) = GradientDrawable().apply {
-            setColor(if (focused) Color.WHITE else 0x24FFFFFF); cornerRadius = dp(12).toFloat()
+            setColor(if (focused) Color.WHITE else 0x24FFFFFF); cornerRadius = dp(20).toFloat()
         }
         val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(6), dp(24), dp(4)) }
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }

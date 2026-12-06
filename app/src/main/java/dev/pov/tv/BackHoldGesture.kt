@@ -20,11 +20,12 @@ internal class BackHoldGesture(private val completed: () -> Unit) {
         if (event.keyCode != KeyEvent.KEYCODE_BACK) return false
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
-                if (fired) return true
+                // A new press always starts fresh (a hold's release may have gone to another screen).
                 if (event.repeatCount == 0) {
-                    pressing = true; handler.removeCallbacks(fire); handler.postDelayed(fire, HOLD_MS)
+                    fired = false; pressing = true; handler.removeCallbacks(fire); handler.postDelayed(fire, HOLD_MS)
                     return false
                 }
+                if (fired) return true
                 if (event.eventTime - event.downTime >= HOLD_MS) { handler.removeCallbacks(fire); fire.run() }
                 return true
             }
@@ -36,6 +37,9 @@ internal class BackHoldGesture(private val completed: () -> Unit) {
         }
         return false
     }
+
+    /** The hold under way is done with: if its release still arrives here it is swallowed, never acted on again. */
+    fun consume() { handler.removeCallbacks(fire); pressing = false; fired = true }
 
     companion object {
         const val HOLD_MS = 600L

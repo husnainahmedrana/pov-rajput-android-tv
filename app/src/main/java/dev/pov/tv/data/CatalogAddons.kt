@@ -18,7 +18,8 @@ internal data class AddonCatalog(val type: String, val id: String, val name: Str
     /** The same catalog with one of its filter's values chosen, as its own row ("Top · Movies · Action"). */
     fun withValue(value: String): AddonCatalog = copy(extra = "${filter?.name ?: "genre"}=$value", name = "$name · $value".take(100), filter = null)
     /** Live channels, shown in the Live TV tab instead of on Home. */
-    val live: Boolean get() = type == CatalogAddons.LIVE
+    /** Live channels or live events (sports add-ons list their matches as "sport"): Live TV, not Home rows. */
+    val live: Boolean get() = type == CatalogAddons.LIVE || type.lowercase() in CatalogAddons.LIVE_EVENT_TYPES
     /** IMDb movies and shows, which use the app's own details, links and trackers. */
     val native: Boolean get() = type == "movie" || type == "series"
 }
@@ -132,6 +133,7 @@ internal class CatalogAddons(
     companion object {
         const val KEY = "catalogs.addons.v1"
         const val LIVE = "tv"
+        val LIVE_EVENT_TYPES = setOf("sport", "sports", "events")
         const val MAX = 12
         private const val TMDB_KEY = "tmdb.key"
         private val IMDB = Regex("tt[0-9]{5,12}")

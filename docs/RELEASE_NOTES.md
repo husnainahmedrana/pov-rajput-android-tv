@@ -1,16 +1,23 @@
-# Nabrio 0.4.30
+# Nabrio 0.4.31
 
-**Live TV and IPTV.**
+**TV Guide, channel switching and a rounder look.**
 
 ## New
 
-- **Live TV.** A new Live TV tab for channels from your add-ons, with categories, channel search and favourites.
-- **IPTV.** Add an M3U playlist or an Xtream login in Settings → Source providers → IPTV. Its channels show in Live TV, and its films and episodes show as links on normal title pages, with quality and size.
-- **IPTV switches.** Turn each IPTV source on or off, or all of them under Link types.
-- **IPTV in link sorting.** IPTV links have their own logo (also in the player), filter and place in Source order.
-- **Add-on titles.** Films and shows from catalog add-ons open a full details page, with episode thumbnails.
-- **Channel logos.** Channel logos show in the player and lose their plain white or black backgrounds.
+- **TV Guide.** IPTV sources with a guide get a TV Guide: what's on now and later, with a live preview. Switch between Cards and Guide.
+- **Guide link for M3U.** Add a TV guide link to an M3U playlist.
+- **Channel up and down.** Change channel in the player with Up/Down or CH+/CH−, also through your favourites.
+- **What's on.** Channel cards and the player show the programme on now and next, and the player shows the time.
+- **Hide categories and channels.** Hold OK to hide them; bring them back from the category list. Categories can be sorted A to Z.
+- **Rounder look.** Pill-shaped buttons and rounder cards across the app.
+
+## Changed
+
+- **Live TV.** Smaller channel cards that keep loading as you scroll, and one chip per add-on (add-ons with several lists get a List button).
+- **Back.** In the player, Back hides the controls when they came up by themselves. On Live TV cards, Back goes to the top first.
 
 ## Fixed
 
-- **Live channels.** A channel that drops for a moment reconnects by itself.
+- **Sports add-ons.** Their event lists now show in Live TV.
+- **Channel logos.** One-colour logos on a clear background are no longer removed.
+- **Removing a source.** Its add-on also leaves Live TV.

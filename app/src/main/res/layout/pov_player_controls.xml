@@ -3,7 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/pov_controller_root" android:layout_width="match_parent" android:layout_height="match_parent">
-    <!-- When the video will finish, in local 12-hour time; shown and hidden with the controls. -->
+    <!-- The time now (large), and when the video will finish beneath it; shown and hidden with the controls. -->
     <TextView android:id="@+id/pov_end_time" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_gravity="top|end" android:layout_marginTop="26dp" android:layout_marginEnd="30dp"
         android:textColor="#FFFFFF" android:textSize="15sp" android:fontFamily="sans-serif-medium" android:textStyle="bold"
@@ -84,6 +84,23 @@
                 android:contentDescription="@string/t_cd_jump_1h30" android:nextFocusUp="@id/exo_progress" />
             <Button android:id="@+id/pov_jump_120" style="@style/POVPlayerAction" android:text="2h" android:visibility="gone"
                 android:contentDescription="@string/t_cd_jump_2h" android:nextFocusUp="@id/exo_progress" />
+            <!-- Live channels: what is on now (with how far in) and next, in the room the jump buttons use on films. -->
+            <LinearLayout android:id="@+id/pov_live_guide" android:layout_width="wrap_content" android:layout_height="44dp"
+                android:orientation="vertical" android:gravity="center_vertical" android:layout_marginStart="18dp"
+                android:focusable="false" android:visibility="gone">
+                <TextView android:id="@+id/pov_live_now" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:maxWidth="600dp" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false"
+                    android:textColor="#FFFFFF" android:textSize="14sp" android:fontFamily="sans-serif-medium" android:textStyle="bold"
+                    android:shadowColor="#99000000" android:shadowRadius="6" />
+                <ProgressBar android:id="@+id/pov_live_progress" style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent" android:layout_height="3dp" android:minHeight="3dp" android:maxHeight="3dp"
+                    android:layout_marginTop="4dp" android:layout_marginBottom="4dp" android:max="1000"
+                    android:progressTint="#FFFFFF" android:progressBackgroundTint="#55FFFFFF" />
+                <TextView android:id="@+id/pov_live_next" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:maxWidth="600dp" android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false"
+                    android:textColor="#CCFFFFFF" android:textSize="12sp" android:visibility="gone"
+                    android:shadowColor="#99000000" android:shadowRadius="6" />
+            </LinearLayout>
             <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_audio" style="@style/POVPlayerAction" android:text="@string/t_audio_subtitles"
                 android:drawableStart="@drawable/pov_ic_subtitles" android:nextFocusUp="@id/exo_progress" />
