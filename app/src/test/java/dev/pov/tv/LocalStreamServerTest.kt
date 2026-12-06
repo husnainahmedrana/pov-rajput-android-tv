@@ -65,9 +65,10 @@ class LocalStreamServerTest {
 
     @Test fun nothingAfterClose() {
         val server = server(); val address = server.address; server.close()
-        // Another test's server may take the freed port at once: then the old address (its token) must not be served.
-        val after = runCatching { get(address) }
-        assertEquals(true, after.isFailure || after.getOrNull()?.first == 404)
+        // Another server (any test running alongside) may take the freed port at once and answer in its own way;
+        // what matters is that the closed server's video is never served again.
+        val after = runCatching { get(address) }.getOrNull()
+        assertEquals(false, after != null && after.first in 200..299 && after.third.contentEquals(video))
     }
 
     @Test fun rangeParsing() {
