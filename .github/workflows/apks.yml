@@ -81,7 +81,7 @@ jobs:
       - name: Unit tests and lint
         run: gradle testTvDebugUnitTest lintTvDebug lintTvRelease lintMobileDebug lintMobileRelease --no-daemon --console=plain
       - name: Build debug and release APKs
-        run: gradle assembleDebug assembleRelease --no-daemon --console=plain
+        run: gradle assembleDebug assembleRelease --no-daemon --console=plain --stacktrace
       - name: Package APKs, license, and checksums
         env:
           SIGNED_RELEASE: ${{ steps.signing.outputs.signed }}
