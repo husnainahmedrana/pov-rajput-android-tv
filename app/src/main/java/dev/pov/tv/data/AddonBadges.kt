@@ -13,6 +13,11 @@ object AddonBadges {
     const val PENGUPLAY = "penguplay"
     const val CNCVERSE = "cncverse"
     const val PLAVIO = "plavio"
+    /**
+     * Links from the viewer's own IPTV sources (the in-app add-on at iptv.nabrio.invalid): a generic IPTV logo on the
+     * link list, in its count bar and in the player's logo corner (beside its IPTV badge, as Usenet links do).
+     */
+    const val IPTV = "iptv"
     const val AIOSTREAMS = "aiostreams"
     /** AltMount: the self-hosted Usenet streamer, as its own Stremio add-on ("AltMount Usenet") or behind AIOStreams. */
     const val ALTMOUNT = "altmount"
@@ -31,7 +36,7 @@ object AddonBadges {
     /** Indexer logo ids of the Usenet aggregators, beside the logo of the indexer a result came from. */
     const val NZBHYDRA2 = "nzbhydra2"
     const val PROWLARR_INDEXER = "prowlarr"
-    val IDS = setOf(PENGUPLAY, CNCVERSE, PLAVIO, AIOSTREAMS, ALTMOUNT, STREAMNZB, DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU)
+    val IDS = setOf(PENGUPLAY, CNCVERSE, PLAVIO, IPTV, AIOSTREAMS, ALTMOUNT, STREAMNZB, DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU)
     /**
      * Torrent scrapers: their logo goes on their own links only (never in the link list's header), on ready-made debrid
      * links and on plain torrents the viewer's own debrid plays alike, and in the player before the debrid service's logo.
@@ -78,7 +83,9 @@ object AddonBadges {
         val host = HOST.find(address.trim())?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
         HOSTS.entries.firstOrNull { (domain, _) -> host == domain || host.endsWith(".$domain") }?.let { return it.value }
         host.split('.').dropLast(1).firstNotNullOfOrNull { label -> HOST_LABELS.firstOrNull { label == it.first || label.startsWith(it.first + "-") }?.second }?.let { return it }
+        if (host == IptvAccounts.HOST) return IPTV
         return when {
+            name.startsWith("IPTV · ") -> IPTV
             name.contains("pengu", ignoreCase = true) -> PENGUPLAY
             name.contains("cncverse", ignoreCase = true) -> CNCVERSE
             name.contains("plavio", ignoreCase = true) -> PLAVIO

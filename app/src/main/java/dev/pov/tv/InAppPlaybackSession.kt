@@ -123,6 +123,9 @@ object InAppPlaybackSession {
     private const val MAX_QUIET_RETRIES = 3
     private const val SOURCE_RETRY_DELAY_MS = 1_000L
     private const val MAX_SOURCE_RETRIES = 2
+    /** A live channel: quiet re-opens in a row (reset once it plays again) before an error shows, each waiting longer. */
+    private const val MAX_LIVE_RETRIES = 6
+    private const val LIVE_RETRY_DELAY_MS = 1_500L
     /** Above this average bitrate a Usenet video counts as heavy for the quick start (see RebufferGuard). */
     private const val HEAVY_BITS_PER_SECOND = 12_000_000L
     /** Quiet re-opens per video after a "stuck playing" error before it is shown. */
@@ -200,6 +203,9 @@ object InAppPlaybackSession {
     private var quietRetries = 0
     /** Quiet retries after a source error in the foreground; reset once the video is playing again. */
     private var sourceRetries = 0
+    /** The playing link is a live channel (no end, no seeking back far). */
+    private var liveStream = false
+    private var liveRetries = 0
     /** Quiet re-opens after the player said it was stuck (playing, clock not moving); per video, not reset by READY. */
     private var stuckRetries = 0
     /** The playing link comes from AIOStreams (its add-on tag), which gets longer waits and more quiet retries. */
@@ -285,6 +291,7 @@ object InAppPlaybackSession {
         sourceOrigin = saved?.getString("source_origin") ?: intent.getStringExtra("source_origin").orEmpty()
         streamSubtitles = dev.pov.tv.data.StreamSubtitle.fromJson(intent.getStringExtra("stream_subtitles"))
         title = intent.getStringExtra("title").orEmpty()
+        liveStream = intent.getBooleanExtra("live", false); liveRetries = 0
         if (saved == null) SubtitleSync.reset()
         subtitlesChecked = saved != null
         latinAudioChecked = saved != null
@@ -484,7 +491,7 @@ object InAppPlaybackSession {
             override fun onPlaybackStateChanged(state: Int) {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
-                if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
+                if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
                 // seeks between builds and apps. A seek inside what is already buffered never leaves READY: not logged.
                 if (state == Player.STATE_READY && seekStartedAt > 0) {
@@ -551,6 +558,22 @@ object InAppPlaybackSession {
                     else handler.postDelayed({
                         if (isCurrent(exo) && exo.playerError != null && error == null) { exo.prepare(); exo.play() }
                     }, QUIET_RETRY_DELAY_MS)
+                    notifyChanged()
+                    return
+                }
+                // A live channel that drops mid-play (the IPTV server closed the connection, a segment came back 403/404/5xx
+                // while its token rotated, or the player fell behind the live window): open the channel again at the live
+                // point, quietly and a few times in a row, waiting a little longer each time. The link itself is asked
+                // for again, so a provider's fresh redirect token is used.
+                val failureKind = (failure as? androidx.media3.exoplayer.ExoPlaybackException)?.type
+                if (liveStream && error == null && liveRetries < MAX_LIVE_RETRIES &&
+                    (failureKind == androidx.media3.exoplayer.ExoPlaybackException.TYPE_SOURCE || isNetworkFailure(failure) ||
+                        failure.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)) {
+                    liveRetries++
+                    android.util.Log.w("PovPlayer", "Live stream dropped (${failure.errorCodeName}); re-opening at the live point ($liveRetries of $MAX_LIVE_RETRIES)")
+                    handler.postDelayed({
+                        if (isCurrent(exo) && exo.playerError != null && error == null) { exo.seekToDefaultPosition(); exo.prepare(); exo.play() }
+                    }, LIVE_RETRY_DELAY_MS * liveRetries)
                     notifyChanged()
                     return
                 }

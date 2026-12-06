@@ -46,6 +46,14 @@ class NavigationIconView(context: Context, private val key: String, color: Int) 
             "movie" -> movie(canvas)
             "series" -> television(canvas)
             "anime" -> anime(canvas)
+            "live" -> {
+                // A screen with an antenna and a live dot.
+                canvas.drawRoundRect(2.5f, 7f, 21.5f, 20.5f, 2.5f, 2.5f, ink)
+                canvas.drawLine(8f, 2.5f, 12f, 7f, ink)
+                canvas.drawLine(16f, 2.5f, 12f, 7f, ink)
+                ink.style = Paint.Style.FILL
+                canvas.drawCircle(12f, 13.75f, 2.6f, ink)
+            }
             "library" -> library(canvas)
             "search" -> search(canvas)
             "mic" -> {

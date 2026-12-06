@@ -129,6 +129,9 @@ internal object SourceBadges {
                 SourceBadge("TORBOX USENET · CHECK ON PLAY", SourceBadgeTone.USENET)
             UsenetLinks.isNzb(source.directUrl) && TorBoxUsenetPlayback.deepbrid -> SourceBadge("DEEPBRID USENET", SourceBadgeTone.USENET)
             UsenetLinks.isNzb(source.directUrl) -> SourceBadge("USENET", SourceBadgeTone.USENET)
+            // A link from one of the viewer's IPTV sources (a channel, or an IPTV film or episode).
+            source.directUrl.isNotEmpty() && (source.providerId.startsWith("iptv-") || dev.pov.tv.data.Iptv.isIptvLink(source.directUrl)) ->
+                SourceBadge("IPTV", SourceBadgeTone.HDR)
             source.directUrl.isNotEmpty() -> SourceBadge("DIRECT", SourceBadgeTone.CACHED)
             cachedOn.isNotEmpty() -> SourceBadge(L10n.tr(R.string.t_cached_x, "CACHED · %1\$s", cachedOn.joinToString(" + ").uppercase()), SourceBadgeTone.CACHED)
             checkOnPlay.isNotEmpty() -> SourceBadge(L10n.tr(R.string.t_check_on_play, "CHECK ON PLAY"), SourceBadgeTone.UNCACHED)

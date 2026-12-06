@@ -181,6 +181,17 @@ class SourceResolver internal constructor(
         return SearchResult(results, failures, late, stoppedEarly && pending.isNotEmpty())
     }
 
+    /**
+     * Links one add-on gave for an id only it knows (a live channel or an add-on title): its plain web links, parsed
+     * like any add-on's (quality, size, language, logo), with copies of the same file (same name and size) shown once.
+     */
+    internal fun addonLinks(payload: JSONObject, provider: String, address: String): List<SourceItem> =
+        parseStreams(payload, provider, PlaybackIdentity("", "movie", ""), AddonBadges.of(address, provider),
+            // IPTV sources are known by their provider id ("iptv-…"), as their saved source add-on is (see registerIptv).
+            providerId = IptvAccounts.idOf(address)?.let { "iptv-$it" }.orEmpty())
+            .filter { it.directUrl.isNotBlank() }
+            .distinctBy { if (it.sizeBytes != null) "${it.title.lowercase(Locale.ROOT)}|${it.sizeBytes}" else it.directUrl }
+
     private fun parseStreams(payload: JSONObject, provider: String, identity: PlaybackIdentity, addon: String? = null, newsProvider: String = "", providerId: String = ""): List<SourceItem> {
         val streams = payload.optJSONArray("streams") ?: return emptyList()
         return (0 until minOf(streams.length(), 300)).mapNotNull { index ->

@@ -38,7 +38,9 @@ internal object ArtworkClient {
 
     fun bytes(address: String): ByteArray {
         val http = checkNotNull(client) { L10n.tr(R.string.t_artwork_client_is_not_ready, "Artwork client is not ready.") }
-        require(address.startsWith("https://")) { "Artwork must use HTTPS." }
+        // Plain http is allowed for pictures only (IPTV channel logos are mostly http, often redirecting to https);
+        // nothing with credentials comes through here.
+        require(address.startsWith("https://") || address.startsWith("http://")) { "Artwork must be a web address." }
         val started = System.nanoTime()
         // Wikimedia's image servers refuse a library's default User-Agent (403 "Please set a user-agent"): cast photos
         // from Wikimedia Commons name the app, as its robot policy asks. Other image hosts get the usual request.

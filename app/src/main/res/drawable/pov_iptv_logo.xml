@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generic IPTV mark for links from the viewer's IPTV sources: a solid teal TV with antennas and a white play sign
+     (variant "B in teal", picked 2026-12-06: stands out on dark and warm backdrops, unlike any other logo or badge). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp" android:height="32dp" android:viewportWidth="40" android:viewportHeight="32">
+    <path android:fillColor="#00000000" android:strokeColor="#0FB5A6" android:strokeWidth="3.4"
+        android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M13.5,1.8 L20,8.2 L26.5,1.8" />
+    <path android:fillColor="#0FB5A6"
+        android:pathData="M7,8 L33,8 Q38,8 38,13 L38,26 Q38,31 33,31 L7,31 Q2,31 2,26 L2,13 Q2,8 7,8 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M16,13.5 L26.5,19.5 L16,25.5 Z" />
+</vector>

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/pov_controller_root" android:layout_width="match_parent" android:layout_height="match_parent">
     <!-- When the video will finish, in local 12-hour time; shown and hidden with the controls. -->
     <TextView android:id="@+id/pov_end_time" android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -42,6 +43,10 @@
                 app:buffered_color="#80FFFFFF" app:unplayed_color="#33FFFFFF" />
             <TextView android:id="@id/exo_duration" android:layout_width="50dp" android:layout_height="wrap_content"
                 android:gravity="end" android:text="0:00" android:textSize="12sp" android:textColor="#B3FFFFFF" android:fontFamily="sans-serif-medium" />
+            <!-- A live channel: shown instead of the length. -->
+            <TextView android:id="@+id/pov_live_label" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="10dp" android:text="●  LIVE" android:textSize="12sp" android:textColor="#FF453A"
+                android:fontFamily="sans-serif-medium" android:visibility="gone" tools:ignore="HardcodedText" />
         </LinearLayout>
         <!-- Scrolls only if the row is ever wider than the screen (a long label in another language): the focused
              button is always brought into view. -->

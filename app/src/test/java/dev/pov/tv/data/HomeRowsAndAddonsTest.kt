@@ -45,7 +45,7 @@ class HomeRowsAndAddonsTest {
         assertTrue(!home.customized)
     }
 
-    @Test fun `only movie and series catalogs without required filters become rows`() {
+    @Test fun `movie and series catalogs without required filters become rows, other types are add-on titles`() {
         val manifest = JSONObject("""{"name":"AIOMetadata","catalogs":[
             {"type":"movie","id":"tmdb.trending","name":"Trending"},
             {"type":"series","id":"netflix","name":"Netflix","extra":[{"name":"skip"},{"name":"genre"}]},
@@ -53,8 +53,8 @@ class HomeRowsAndAddonsTest {
             {"type":"movie","id":"by-genre","name":"Genre","extraRequired":["genre"]},
             {"type":"anime","id":"kitsu","name":"Anime"},
             {"type":"movie","id":"tmdb.trending","name":"Duplicate"}]}""")
-        assertEquals(listOf(AddonCatalog("movie", "tmdb.trending", "Trending · Movies"), AddonCatalog("series", "netflix", "Netflix · Shows")),
-            CatalogAddons.parseCatalogs(manifest))
+        assertEquals(listOf(AddonCatalog("movie", "tmdb.trending", "Trending · Movies"), AddonCatalog("series", "netflix", "Netflix · Shows"),
+            AddonCatalog("anime", "kitsu", "Anime")), CatalogAddons.parseCatalogs(manifest))
     }
 
     @Test fun `add-on catalogs page by skip and drop titles without IMDb ids`() {

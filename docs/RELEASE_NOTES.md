@@ -1,15 +1,16 @@
-# Nabrio 0.4.29
+# Nabrio 0.4.30
 
-**Private tracker links from Jackett and Prowlarr, with their cached status.**
+**Live TV and IPTV.**
 
 ## New
 
-- **Private tracker links.** Torrents from private trackers now show up, marked cached when your debrid already has them. An uncached one can be added to TorBox, or to Debrid-Link if you don't use TorBox. Turn it off in the Torznab settings under "Private tracker links".
-- **Prowlarr sync.** Indexers you add or remove in Prowlarr are picked up automatically, or straight away with "Refresh from Prowlarr".
-- **Where a link came from.** Links through Jackett, Prowlarr and NZBHydra2 name the tracker or indexer behind them, with its logo.
+- **Live TV.** A new Live TV tab for channels from your add-ons, with categories, channel search and favourites.
+- **IPTV.** Add an M3U playlist or an Xtream login in Settings → Source providers → IPTV. Its channels show in Live TV, and its films and episodes show as links on normal title pages, with quality and size.
+- **IPTV switches.** Turn each IPTV source on or off, or all of them under Link types.
+- **IPTV in link sorting.** IPTV links have their own logo (also in the player), filter and place in Source order.
+- **Add-on titles.** Films and shows from catalog add-ons open a full details page, with episode thumbnails.
+- **Channel logos.** Channel logos show in the player and lose their plain white or black backgrounds.
 
 ## Fixed
 
-- **Season packs from Jackett and Prowlarr.** They're found even when other trackers have the episode, they show up even when a tracker files them outside TV, and their size counts per episode for your auto-play limit.
-- **Slow trackers.** Links from trackers that take a few seconds to answer are no longer left out.
-- **Logos.** Cleaner NZBHydra2 and altHUB logos.
+- **Live channels.** A channel that drops for a moment reconnects by itself.

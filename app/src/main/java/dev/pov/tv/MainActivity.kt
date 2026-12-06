@@ -176,6 +176,8 @@ class MainActivity : Activity() {
     private var playingMedia: Pair<String, Long?>? = null
     /** The add-on badge (PenguPlay) for the direct link about to play. */
     private var playingAddon: String? = null
+    /** The link about to play came from an IPTV source: the player shows an IPTV badge. Used once by the next play(). */
+    private var playingIptv = false
     /** MediaFlowProxy.Origin of the link being started (add-on, serving debrid, Usenet), for the proxy route. */
     private var playingOrigin = ""
     /** Subtitles the playing link's add-on sent with it, handed to the player. */
@@ -325,6 +327,9 @@ class MainActivity : Activity() {
         metadataSource = MetadataSource.fromJson(store.get(MetadataSource.KEY))?.takeIf { store.get(METADATA_ON) != "false" }; torbox = TorBoxApi(store)
         trackerChoice = Trackers.selected(store)
         resolver = SourceResolver(store, torbox); history = PlaybackStore(this)
+        // IPTV sources answer as add-ons inside the app (Live TV, channel search, movie and show links).
+        Net.localAddon = { url -> if (IptvAccounts.idOf(url) != null) iptv.handle(url) else null }
+        iptv.refreshHosts()
         StreamChoices.searcher = { identity -> searchStreamsInBackground(identity, delayMs = 0) }
         // The player's Info / Episodes panels read the same cached details and TMDB key as the details page.
         PlayerShowInfo.details = { identity ->
@@ -853,7 +858,9 @@ class MainActivity : Activity() {
     private fun destinations(): List<Destination> {
         val pages = listOf(
             Destination("home", getString(R.string.t_home)) { home() }, Destination("movie", getString(R.string.t_movies)) { catalogPage("movie") },
-            Destination("series", getString(R.string.t_shows)) { catalogPage("series") }, Destination("anime", getString(R.string.t_anime)) { animePage() },
+            Destination("series", getString(R.string.t_shows)) { catalogPage("series") }, Destination("anime", getString(R.string.t_anime)) { animePage() }) +
+            // Live TV only appears once a catalog add-on with live channels is picked (Settings → Home rows).
+            (if (!publicPreview && liveSources().isNotEmpty()) listOf(Destination("live", getString(R.string.live_tv)) { livePage() }) else emptyList()) + listOf(
             Destination("library", getString(R.string.t_library)) { selectedCloud() }, Destination("search", getString(R.string.t_search)) { search() },
             Destination("wetrakr", wetrakr.name) { weTrakrPage() }, Destination("settings", getString(R.string.t_settings)) { settings() })
         // TV: Search heads the menu, one press above Home, wherever the menu is opened.
@@ -1091,7 +1098,7 @@ class MainActivity : Activity() {
     private fun openTab(key: String) { destinations().firstOrNull { it.key == key }?.let(::openDestination) }
 
     /** Which of the five tabs the page on screen belongs to. */
-    private fun activeTab() = when (destination) { in BROWSE_KEYS -> "browse"; "wetrakr", "settings" -> "more"; else -> destination }
+    private fun activeTab() = when (destination) { in BROWSE_KEYS -> "browse"; "wetrakr", "settings", "live" -> "more"; else -> destination }
 
     private fun pillTab(tab: PhoneTab): View {
         val cell = LinearLayout(this).apply {
@@ -1124,7 +1131,8 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(10), dp(8), dp(10))
             background = rounded(0xFF1A1A1A.toInt(), 22)
         }
-        listOf("wetrakr" to wetrakr.name, "settings" to getString(R.string.t_settings)).forEach { (key, name) ->
+        (listOfNotNull(("live" to getString(R.string.live_tv)).takeIf { !publicPreview && liveSources().isNotEmpty() }) +
+            listOf("wetrakr" to wetrakr.name, "settings" to getString(R.string.t_settings))).forEach { (key, name) ->
             val row = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), 0); isClickable = true
                 background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), null, rounded(Color.WHITE, 14))
@@ -1389,7 +1397,7 @@ class MainActivity : Activity() {
             val trending = listOf("movie", "series").associateWith { type -> ask { queued.trending(type) } }
             val latest = listOf("movie", "series").associateWith { type -> ask { queued.latest(type) } }
             // The viewer's catalog add-ons load alongside; each is someone else's service, so a failure only marks its row.
-            val addonTasks = if (publicPreview) emptyList() else catalogAddons.load().flatMap { addon -> addon.catalogs.map { catalog ->
+            val addonTasks = if (publicPreview) emptyList() else catalogAddons.load().flatMap { addon -> addon.catalogs.filterNot { it.live }.map { catalog ->
                 Triple(addon, catalog, pool.submit(java.util.concurrent.Callable { runCatching { catalogAddons.items(addon, catalog) } })) } }
             // MDBList lists the viewer picked (Settings → Home rows): one cached request each.
             val mdbTasks = if (publicPreview) emptyList() else mdbLists().map { list ->
@@ -1448,7 +1456,7 @@ class MainActivity : Activity() {
         else listOf(HomeRow(ROW_LATEST_MOVIES, LATEST_MOVIES), HomeRow(ROW_LATEST_SHOWS, LATEST_SHOWS),
             HomeRow(ROW_FEATURED_MOVIES, getString(R.string.t_featured_movies)), HomeRow(ROW_FEATURED_SHOWS, getString(R.string.t_featured_shows)),
             HomeRow(ROW_POPULAR_MOVIES, getString(R.string.t_popular_movies)), HomeRow(ROW_POPULAR_SHOWS, getString(R.string.t_popular_shows)))
-        val addons = catalogAddons.load().flatMap { addon -> addon.catalogs.map { HomeRow(CatalogAddons.rowId(addon, it), "${it.name} (${addon.name})") } } +
+        val addons = catalogAddons.load().flatMap { addon -> addon.catalogs.filterNot { it.live }.map { HomeRow(CatalogAddons.rowId(addon, it), "${it.name} (${addon.name})") } } +
             mdbLists().map { HomeRow(MdbListLists.rowId(it), "${it.name} (MDBList)") }
         // Liked lists on Home (Trakt and the other trackers) can be moved and switched off like any other row.
         val liked = if (likedOnHome()) likedRowsCache().map { HomeRow(it.id, "${it.title} (${it.trackerName})") } else emptyList()
@@ -1540,7 +1548,9 @@ class MainActivity : Activity() {
 
         val addons = settingsGroup(getString(R.string.t_catalog_add_ons), "library")
         catalogAddons.load().forEach { addon ->
-            settingsRow(addons, addon.name, "${addon.catalogs.size} ${if (addon.catalogs.size == 1) "row" else "rows"}", getString(R.string.t_select_to_choose_its_rows_or)) { catalogAddonActions(addon) }
+            val rows = addon.catalogs.count { !it.live }; val channels = addon.catalogs.count { it.live }
+            settingsRow(addons, addon.name, listOfNotNull("$rows ${if (rows == 1) "row" else "rows"}".takeIf { rows > 0 || channels == 0 },
+                getString(R.string.live_sources_count, channels).takeIf { channels > 0 }).joinToString(" · "), getString(R.string.t_select_to_choose_its_rows_or)) { catalogAddonActions(addon) }
         }
         settingsRow(addons, getString(R.string.t_add_catalog_add_on), "", getString(R.string.t_paste_a_stremio_catalog_add_on)) { addCatalogAddon() }
         settingsRow(addons, getString(R.string.t_catalogs_from_your_add_ons), "", getString(R.string.t_catalogs_from_your_add_ons_hint)) { catalogsFromSourceAddons() }
@@ -1651,12 +1661,23 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun pickAddonCatalogs(existing: CatalogAddon?, address: String, name: String, catalogs: List<AddonCatalog>) {
+    private fun pickAddonCatalogs(existing: CatalogAddon?, address: String, name: String, found: List<AddonCatalog>) {
+        // Three kinds, each named in its label: movie and show rows, rows of titles only this add-on plays, live channels.
+        val catalogs = found.filter { it.native } + found.filter { !it.native && !it.live } + found.filter { it.live }
+        val firstNative = catalogs.filter { it.native && it.filter == null }.take(4).toSet()
         val picked = BooleanArray(catalogs.size) { index ->
-            existing?.catalogs?.any { it.type == catalogs[index].type && it.id == catalogs[index].id } ?: (index < 4 && catalogs[index].filter == null)
+            // New add-on: its first four movie/show rows and its live channels start ticked; add-on titles are opt-in.
+            existing?.catalogs?.any { it.type == catalogs[index].type && it.id == catalogs[index].id } ?: (catalogs[index] in firstNative || catalogs[index].live)
         }
         // A catalog that needs a filter value says so; after Save, the viewer picks its values (each value a row).
-        val labels = catalogs.map { catalog -> catalog.filter?.let { getString(R.string.hr_choose_filter, catalog.name, filterLabel(it.name)) } ?: catalog.name }
+        val labels = catalogs.map { catalog ->
+            val label = catalog.filter?.let { getString(R.string.hr_choose_filter, catalog.name, filterLabel(it.name)) } ?: catalog.name
+            when {
+                catalog.live -> getString(R.string.live_picker_label, label)
+                !catalog.native -> getString(R.string.addon_titles_picker_label, label)
+                else -> label
+            }
+        }
         AlertDialog.Builder(this).setTitle(getString(R.string.t_x_rows_for_home, name))
             .setMultiChoiceItems(labels.toTypedArray(), picked) { _, index, checked -> picked[index] = checked }
             .setPositiveButton(getString(R.string.t_save)) { _, _ ->
@@ -1693,6 +1714,7 @@ class MainActivity : Activity() {
 
     private fun saveAddonCatalogs(existing: CatalogAddon?, address: String, name: String, chosen: List<AddonCatalog>) {
         try {
+            val hadLive = liveSources().isNotEmpty()
             val all = catalogAddons.load()
             if (existing == null) {
                 require(all.none { it.address == SourceProviders.endpoint(address) }) { getString(R.string.t_this_add_on_is_already_added) }
@@ -1703,6 +1725,8 @@ class MainActivity : Activity() {
                 existing.catalogs.map { CatalogAddons.rowId(existing, it) }.filterNot { gone -> kept.any { it.startsWith(gone) } }.forEach { homeRows.forget(it) }
             }
             toast(getString(R.string.t_x_x_from_x_added_to, chosen.size, if (chosen.size == 1) "row" else "rows", name))
+            // The menu gains or loses its Live TV entry, so it is rebuilt around this page.
+            if (hadLive != liveSources().isNotEmpty()) shell()
             homeRowsPage()
         } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
@@ -1715,10 +1739,923 @@ class MainActivity : Activity() {
                     else pickAddonCatalogs(addon, addon.address, addon.name, catalogs)
                 }
                 else confirm(getString(R.string.t_remove_x_and_its_rows_from, addon.name)) {
+                    val hadLive = liveSources().isNotEmpty()
                     catalogAddons.save(catalogAddons.load().filterNot { it.id == addon.id })
+                    if (hadLive != liveSources().isNotEmpty()) shell()
                     homeRows.forget("addon:${addon.id}:"); homeRowsPage()
                 }
             }.setNegativeButton(getString(R.string.t_back), null).show()
+    }
+
+    // ---- IPTV: M3U playlists and Xtream logins, as add-ons inside the app (data/Iptv.kt) ----
+
+    private val iptv by lazy { Iptv({ IptvAccounts(store).load() }, java.io.File(cacheDir, "iptv"), switchedOn = { iptvOn() }) }
+    private fun iptvOn() = store.get(IptvAccounts.OFF) != "true"
+
+    /** Turns one IPTV source on or off: its Live TV source and its movie and show links together. */
+    private fun setIptvEnabled(account: IptvAccount, on: Boolean) {
+        val accounts = IptvAccounts(store)
+        accounts.save(accounts.load().map { if (it.id == account.id) it.copy(enabled = on) else it })
+        runCatching { SourceProviders(store).let { config -> config.save(config.load().map { if (it.address == account.address) it.copy(enabled = on) else it }) } }
+        shell()
+        sourceProvidersPage("iptv-on:${account.id}")
+    }
+
+    /**
+     * Add or edit an IPTV source on one page: M3U playlist or Xtream login, every field at once, Test connection to try
+     * it without saving, Save (which checks it too), and Remove for a saved source.
+     */
+    private fun iptvEditPage(existing: IptvAccount?) {
+        current = { iptvEditPage(existing) }
+        destination = "settings"; refreshNavigation()
+        val id = page(getString(if (existing == null) R.string.iptv_add else R.string.iptv_edit), getString(R.string.iptv_add_hint))
+        var xtream = existing?.xtream ?: false
+        // One width for the whole form: fields, the kind choice and the buttons line up (the phone: the screen's width).
+        val formWidth = if (DeviceLayout.phone) -1 else 620
+        fun field(label: String, value: String, hintText: String, secret: Boolean = false, uri: Boolean = false): TvEditText {
+            val host = column()
+            host.addView(text(label, 12, muted, true), margin(-1, -2, bottom = 4))
+            val input = TvEditText(this).apply {
+                setText(value); hint = hintText; setSingleLine(); setTextColor(ink); setHintTextColor(muted); textSize = 15f
+                background = rounded(withAlpha(Color.WHITE, 18), 8); setPadding(dp(12), dp(9), dp(12), dp(9))
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or when {
+                    secret -> InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    uri -> InputType.TYPE_TEXT_VARIATION_URI
+                    else -> 0
+                }
+            }
+            host.addView(input, margin(-1, -2))
+            body.addView(host, margin(formWidth, -2, bottom = 12))
+            return input
+        }
+        fun buttonRow(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false }
+            .also { body.addView(it, margin(formWidth, -2, bottom = 14)) }
+        /** Equal shares of the row, the same height, the same gap. */
+        fun share(last: Boolean) = LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (!last) rightMargin = dp(10) }
+        val kinds = buttonRow()
+        val name = field(getString(R.string.iptv_name), existing?.name.orEmpty(), getString(R.string.iptv_name_hint))
+        val link = field(getString(R.string.iptv_m3u_link), if (existing?.xtream == false) existing.server else "", "https://…/playlist.m3u", uri = true)
+        val server = field(getString(R.string.iptv_server), if (existing?.xtream == true) existing.server else "", getString(R.string.iptv_server_hint), uri = true)
+        val user = field(getString(R.string.iptv_username), existing?.username.orEmpty(), "")
+        val password = field(getString(R.string.iptv_password), existing?.password.orEmpty(), "", secret = true)
+        val status = text("", 14, muted)
+        body.addView(status, margin(formWidth, -2, bottom = 10))
+        val kindButtons = mutableListOf<TextView>()
+        fun showKind() {
+            (link.parent as View).visibility = if (xtream) View.GONE else View.VISIBLE
+            listOf(server, user, password).forEach { (it.parent as View).visibility = if (xtream) View.VISIBLE else View.GONE }
+            kindButtons.forEachIndexed { index, view ->
+                val label = getString(if (index == 0) R.string.iptv_kind_m3u else R.string.iptv_kind_xtream)
+                view.text = if ((index == 1) == xtream) "●  $label" else label
+            }
+        }
+        listOf(false, true).forEach { kind ->
+            kindButtons += button("") { if (xtream != kind) { xtream = kind; status.text = ""; showKind() } }.apply {
+                tag = "iptv-kind:$kind"; gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; textSize = 14f
+            }.also { kinds.addView(it, share(last = kind)) }
+        }
+        showKind()
+        /** The source as typed (keeping a saved source's id), or null with the problem shown. An Xtream playlist link becomes its login. */
+        fun typed(): IptvAccount? {
+            val label = name.text.toString().trim().ifBlank { getString(R.string.iptv_title) }
+            if (!xtream) {
+                val address = link.text.toString().trim()
+                IptvAccounts.xtreamFromLink(address)?.let { (host, login, secret) ->
+                    xtream = true; server.setText(host); user.setText(login); password.setText(secret); showKind()
+                    status.text = getString(R.string.iptv_link_was_xtream)
+                }
+                if (!xtream) {
+                    if (!address.startsWith("http://", true) && !address.startsWith("https://", true)) { status.text = getString(R.string.iptv_bad_link); link.requestFocus(); return null }
+                    return (existing?.copy(name = label, kind = IptvAccount.M3U, server = address, username = "", password = "")
+                        ?: IptvAccounts.create(label, IptvAccount.M3U, address))
+                }
+            }
+            val host = runCatching { IptvAccounts.server(server.text.toString()) }.getOrElse { status.text = getString(R.string.iptv_bad_link); server.requestFocus(); return null }
+            val login = user.text.toString().trim(); val secret = password.text.toString().trim()
+            if (login.isBlank() || secret.isBlank()) { status.text = getString(R.string.iptv_bad_login); (if (login.isBlank()) user else password).requestFocus(); return null }
+            return existing?.copy(name = label, kind = IptvAccount.XTREAM, server = host, username = login, password = secret)
+                ?: IptvAccounts.create(label, IptvAccount.XTREAM, host, login, secret)
+        }
+        // A test that passed is reused by Save when nothing was changed since, so the lists aren't downloaded twice.
+        var tested: Pair<IptvAccount, IptvSummary>? = null
+        var draftId = existing?.id
+        lateinit var testButton: TextView
+        lateinit var saveButton: TextView
+        fun run(save: Boolean) {
+            val built = typed() ?: return
+            // A new source keeps one id across Test and Save, so Save can reuse the test.
+            val account = if (existing == null) built.copy(id = draftId ?: built.id).also { draftId = it.id } else built
+            val reuse = tested?.takeIf { it.first == account }?.second
+            if (save && reuse != null) { saveIptv(account, reuse); return }
+            status.text = getString(R.string.iptv_testing); status.setTextColor(muted)
+            testButton.isEnabled = false; saveButton.isEnabled = false
+            val numbers = java.text.NumberFormat.getIntegerInstance()
+            fun line(progress: IptvProgress): String {
+                if (progress.step == "login" && "login" !in progress.done) return getString(R.string.iptv_signing_in)
+                fun part(label: Int, step: String, count: Int) = getString(label, when {
+                    step in progress.done -> "${numbers.format(count)} ✓"
+                    progress.step == step -> "${numbers.format(count)}…"
+                    else -> "—"
+                })
+                val parts = mutableListOf(part(R.string.iptv_count_channels, "channels", progress.channels))
+                if (account.xtream) { parts += part(R.string.iptv_count_films, "movie", progress.movies); parts += part(R.string.iptv_count_shows, "series", progress.shows) }
+                return parts.joinToString("   ·   ")
+            }
+            // The numbers roll smoothly towards the latest counts (eased every frame) instead of jumping between reports.
+            var target = IptvProgress("login")
+            var shownChannels = 0.0; var shownMovies = 0.0; var shownShows = 0.0
+            val ticker = object : Runnable {
+                override fun run() {
+                    if (id != generation || isDestroyed || testButton.isEnabled) return
+                    fun ease(shown: Double, goal: Int) = if (goal <= shown) goal.toDouble() else shown + maxOf(1.0, (goal - shown) * 0.18)
+                    shownChannels = ease(shownChannels, target.channels); shownMovies = ease(shownMovies, target.movies); shownShows = ease(shownShows, target.shows)
+                    status.text = line(target.copy(channels = shownChannels.toInt(), movies = shownMovies.toInt(), shows = shownShows.toInt()))
+                    status.postOnAnimation(this)
+                }
+            }
+            status.postOnAnimation(ticker)
+            worker.execute {
+                val result = runCatching {
+                    iptv.check(account) { progress -> runOnUiThread { target = progress } }
+                }
+                runOnUiThread {
+                    if (id != generation || isDestroyed) return@runOnUiThread
+                    status.removeCallbacks(ticker)
+                    testButton.isEnabled = true; saveButton.isEnabled = true
+                    result.onSuccess { summary ->
+                        tested = account to summary
+                        val expiry = summary.expires?.let { getString(R.string.iptv_expires, java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(it))) }.orEmpty()
+                        status.text = getString(R.string.iptv_works, summary.channels, summary.movies, summary.shows) + expiry
+                        status.setTextColor(0xFF46D369.toInt())
+                        if (save) saveIptv(account, summary)
+                    }.onFailure { error ->
+                        status.text = uiErrorMessage(error as? Exception ?: Exception(error)); status.setTextColor(Color.rgb(255, 185, 170))
+                    }
+                }
+            }
+        }
+        val actions = buttonRow()
+        fun fit(view: TextView) = view.apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(8), 0, dp(8), 0); textSize = 14f }
+        testButton = fit(button(getString(R.string.iptv_test)) { run(save = false) }).apply { tag = "iptv-test" }
+        saveButton = fit(primaryButton(getString(R.string.t_save)) { run(save = true) }).apply { tag = "iptv-save" }
+        val remove = existing?.let { saved -> fit(button(getString(R.string.iptv_remove)) { removeIptv(saved) }).apply { tag = "iptv-remove" } }
+        actions.addView(testButton, share(last = false))
+        actions.addView(saveButton, share(last = remove == null))
+        remove?.let { actions.addView(it, share(last = true)) }
+        focusAfterRender(id)
+    }
+
+    private fun saveIptv(account: IptvAccount, summary: IptvSummary) {
+        val accounts = IptvAccounts(store)
+        val saved = accounts.load()
+        accounts.save(if (saved.any { it.id == account.id }) saved.map { if (it.id == account.id) account else it } else saved + account)
+        registerIptv(account, summary.groups)
+        toast(getString(R.string.iptv_added, account.name, summary.channels, summary.movies, summary.shows))
+        shell()
+        sourceProvidersPage("setting:${account.name}")
+    }
+
+    private fun removeIptv(account: IptvAccount) {
+        val accounts = IptvAccounts(store)
+        accounts.save(accounts.load().filterNot { it.id == account.id })
+        catalogAddons.save(catalogAddons.load().filterNot { it.id == account.id })
+        runCatching { SourceProviders(store).let { config -> config.save(config.load().filterNot { it.address == account.address }) } }
+        iptv.forget(account)
+        toast(getString(R.string.iptv_removed, account.name))
+        shell()
+        sourceProvidersPage()
+    }
+
+    /** The source's Live TV catalog (its groups as categories) and, for Xtream, its place among the source add-ons. */
+    private fun registerIptv(account: IptvAccount, groups: List<String>) {
+        val catalog = AddonCatalog(CatalogAddons.LIVE, Iptv.LIVE_CATALOG, account.name, genres = groups)
+        catalogAddons.save(catalogAddons.load().filterNot { it.id == account.id } + CatalogAddon(account.id, account.name, account.address, listOf(catalog)))
+        val config = SourceProviders(store)
+        val saved = config.load()
+        val others = saved.filterNot { it.address == account.address }
+        if (account.xtream) {
+            // An edited source keeps its place, and whether it is on.
+            val provider = saved.firstOrNull { it.address == account.address }?.copy(name = "IPTV · ${account.name}".take(50))
+                ?: SourceProvider("iptv-${account.id}", "IPTV · ${account.name}".take(50), account.address)
+            config.save(if (saved.any { it.address == account.address }) saved.map { if (it.address == account.address) provider else it } else others + provider)
+        } else if (others.size != saved.size) config.save(others)
+        iptv.refreshHosts()
+    }
+
+    // ---- Live TV and add-on titles: catalogs whose ids only their own add-on knows (live channels, "cnc:…" titles) ----
+
+    /** Every live catalog the viewer picked (Settings → Home rows), with its add-on, in the order they were added. */
+    private fun liveSources(): List<Pair<CatalogAddon, AddonCatalog>> {
+        // IPTV sources that are off (or all of them, with IPTV switched off) leave Live TV until turned back on.
+        val iptvOff = IptvAccounts(store).load().filter { !it.enabled || !iptvOn() }.map { it.id }.toSet()
+        return runCatching { catalogAddons.load() }.getOrDefault(emptyList()).filter { it.id !in iptvOff }
+            .flatMap { addon -> addon.catalogs.filter { it.live }.map { addon to it } }
+    }
+
+    private val addonContent by lazy { AddonContent() }
+    private val livePrefs get() = getSharedPreferences("pov_live_tv", MODE_PRIVATE)
+
+    private data class FavouriteChannel(val addonId: String, val channel: LiveChannel)
+
+    private fun favouriteChannels(): List<FavouriteChannel> = try {
+        val array = org.json.JSONArray(livePrefs.getString("favourites", "[]") ?: "[]")
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }.map {
+            FavouriteChannel(it.getString("addon"), LiveChannel(it.getString("id"), it.optString("type", CatalogAddons.LIVE), it.optString("name"), it.optString("logo")))
+        }
+    } catch (_: Exception) { emptyList() }
+
+    private fun saveFavouriteChannels(list: List<FavouriteChannel>) {
+        livePrefs.edit().putString("favourites", org.json.JSONArray().apply {
+            list.take(LIVE_FAVOURITES_MAX).forEach { put(org.json.JSONObject().put("addon", it.addonId).put("id", it.channel.id).put("type", it.channel.type)
+                .put("name", it.channel.name).put("logo", it.channel.logo)) }
+        }.toString()).apply()
+    }
+
+    /**
+     * Live TV: Search, then the viewer's live catalogs as sources along the top, the chosen source's categories as chips,
+     * then its channels as a grid that grows a page at a time. Favourite channels (hold OK) head the page. Picking a
+     * source or category only reloads what is below it, so focus stays on the chip that was pressed.
+     */
+    private fun livePage(source: Int = -1, genre: String? = null) {
+        current = { livePage(source, genre) }
+        destination = "live"; refreshNavigation()
+        val sources = liveSources()
+        val id = page("")
+        // The title line carries Search and Favourites on the right; the row below holds only the sources.
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        body.addView(header, margin(-1, -2, bottom = 14))
+        header.addView(text(getString(R.string.live_tv), if (DeviceLayout.phone) 24 else 29, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
+        if (sources.isEmpty()) { body.addView(text(getString(R.string.live_none), 14, muted)); focusAfterRender(id); return }
+        val saved = livePrefs.getString("source", "")
+        // Favourite channels (from any source) are their own entry in the sources row: index LIVE_FAVOURITES shows them.
+        val favourites = favouriteChannels().mapNotNull { favourite -> sources.firstOrNull { it.first.id == favourite.addonId }?.let { it.first to favourite.channel } }
+        var index = when {
+            source == LIVE_FAVOURITES || (source < 0 && saved == "favourites" && favourites.isNotEmpty()) -> LIVE_FAVOURITES
+            source >= 0 -> source.coerceIn(0, sources.lastIndex)
+            else -> sources.indexOfFirst { (addon, catalog) -> "${addon.id}:${catalog.id}" == saved }.coerceIn(0, sources.lastIndex)
+        }
+        var chosen = genre.orEmpty()
+        fun label(text: String, selected: Boolean) = if (selected) "●  $text" else text
+        header.addView(button("🔍  " + getString(R.string.live_search_short)) { searchChannels() }.apply { tag = "live-search" }, margin(-2, 38, right = 8))
+        val sourceRow = horizontalRow()
+        val sourceChips = mutableListOf<TextView>()
+        var favouritesChip: TextView? = null
+        fun favouritesLabel() = label("★  " + getString(R.string.live_favourites), index == LIVE_FAVOURITES)
+        val categoryHost = column(); body.addView(categoryHost)
+        val gridHost = column(); body.addView(gridHost, margin(-1, -2, top = 6))
+        var load = 0
+        fun loadGrid() {
+            if (index == LIVE_FAVOURITES) {
+                current = { livePage(LIVE_FAVOURITES) }
+                load++
+                gridHost.removeAllViews()
+                if (favourites.isEmpty()) gridHost.addView(text(getString(R.string.live_favourites_empty), 14, muted), margin(-1, -2, top = 16))
+                val (width, count) = channelColumns()
+                val (_, height) = channelCardSize()
+                favourites.chunked(count).forEach { chunk ->
+                    val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }
+                    gridHost.addView(row, margin(-1, -2, top = 12))
+                    chunk.forEach { (owner, channel) -> row.addView(channelCard(owner, channel), margin(width, height, right = theme.layout.cardGapDp)) }
+                }
+                focusAfterRender(id)
+                return
+            }
+            val (addon, catalog) = sources[index]
+            current = { livePage(index, chosen) }
+            val ask = ++load
+            gridHost.removeAllViews()
+            gridHost.addView(text(getString(R.string.t_loading_2), 13, muted), margin(-1, -2, top = 12))
+            worker.execute {
+                val result = runCatching { addonContent.channels(addon, catalog, chosen) }
+                runOnUiThread {
+                    if (id != generation || ask != load || isDestroyed) return@runOnUiThread
+                    gridHost.removeAllViews()
+                    result.onSuccess { first -> fillChannelGrid(gridHost, addon, catalog, chosen, first, id) }
+                        .onFailure { error -> gridHost.addView(text(uiErrorMessage(error as? Exception ?: Exception(error)), 14, Color.rgb(255, 185, 170)), margin(-1, -2, top = 12)) }
+                    focusAfterRender(id)
+                }
+            }
+        }
+        fun showCategories() {
+            if (index == LIVE_FAVOURITES) { categoryHost.removeAllViews(); return }
+            val (_, catalog) = sources[index]
+            if (chosen !in catalog.genres) chosen = if (catalog.needsGenre) catalog.genres.first() else ""
+            categoryHost.removeAllViews()
+            if (catalog.genres.isEmpty()) return
+            val row = horizontalRow(categoryHost)
+            val chips = mutableListOf<Pair<String, TextView>>()
+            val names = (if (catalog.needsGenre) emptyList() else listOf("")) + catalog.genres
+            // A long list (IPTV providers have hundreds) is one Category button with a filterable picker, beside the last
+            // few categories picked here; a short one stays as chips.
+            if (names.size > LIVE_CHIPS_MAX) {
+                val (owner, live) = sources[index]
+                val recentKey = "recent-genres:${owner.id}:${live.id}"
+                fun allLabel(value: String) = value.ifEmpty { getString(R.string.live_all_channels) }
+                fun pick(value: String) {
+                    if (value != chosen) {
+                        chosen = value
+                        val recent = (listOf(value) + (livePrefs.getString(recentKey, "") ?: "").split('\n')).filter { it.isNotBlank() && it in catalog.genres }.distinct().take(4)
+                        livePrefs.edit().putString(recentKey, recent.joinToString("\n")).apply()
+                    }
+                    showCategories()
+                    categoryHost.findViewWithTag<View>("live-category")?.requestFocus()
+                    loadGrid()
+                }
+                row.addView(button("☰  " + getString(R.string.live_category, allLabel(chosen)) + "  ▾") {
+                    pickFromList(getString(R.string.live_categories_title), names.map(::allLabel)) { at -> pick(names[at]) }
+                }.apply { tag = "live-category"; maxLines = 1 }, margin(-2, 36, right = 12))
+                (livePrefs.getString(recentKey, "") ?: "").split('\n').filter { it.isNotBlank() && it in catalog.genres && it != chosen }.take(4).forEach { recent ->
+                    row.addView(button(recent) { pick(recent) }.apply { tag = "live-genre:$recent"; maxLines = 1 }, margin(-2, 36, right = 8))
+                }
+                if (chosen.isNotEmpty() && !catalog.needsGenre) row.addView(button(getString(R.string.live_all_channels)) { pick("") }.apply { tag = "live-genre:" }, margin(-2, 36, right = 8))
+                return
+            }
+            names.forEach { name ->
+                val shown = name.ifEmpty { getString(R.string.live_all_channels) }
+                val chip = button(label(shown, name == chosen)) {
+                    if (name == chosen) return@button
+                    chosen = name
+                    chips.forEach { (value, view) -> view.text = label(value.ifEmpty { getString(R.string.live_all_channels) }, value == chosen) }
+                    loadGrid()
+                }.apply { tag = "live-genre:$name" }
+                chips += name to chip
+                row.addView(chip, margin(-2, 36, right = 8))
+            }
+        }
+        favouritesChip = button(favouritesLabel()) {
+            if (index == LIVE_FAVOURITES) return@button
+            index = LIVE_FAVOURITES; chosen = ""
+            livePrefs.edit().putString("source", "favourites").apply()
+            favouritesChip?.text = favouritesLabel()
+            sourceChips.forEachIndexed { position, view -> view.text = label(sources[position].second.name, false) }
+            showCategories(); loadGrid()
+        }.apply { tag = "live-favourites" }.also { header.addView(it, margin(-2, 38)) }
+        if (sources.size > 1) sources.forEachIndexed { at, (owner, live) ->
+            val chip = button(label(live.name, at == index)) {
+                if (at == index) return@button
+                index = at; chosen = ""
+                livePrefs.edit().putString("source", "${owner.id}:${live.id}").apply()
+                favouritesChip?.text = favouritesLabel()
+                sourceChips.forEachIndexed { position, view -> view.text = label(sources[position].second.name, position == index) }
+                showCategories(); loadGrid()
+            }.apply { tag = "live-source:${owner.id}:${live.id}" }
+            sourceChips += chip
+            sourceRow.addView(chip, margin(-2, 38, right = 8))
+        }
+        livePrefs.edit().putString("source", if (index == LIVE_FAVOURITES) "favourites" else "${sources[index].first.id}:${sources[index].second.id}").apply()
+        showCategories(); loadGrid()
+        focusAfterRender(id)
+    }
+
+    /**
+     * A long list to pick from, with a filter box on top: typing (or the keyboard's mic) narrows the list as it goes.
+     * [picked] gets the position in [items].
+     */
+    private fun pickFromList(title: String, items: List<String>, picked: (Int) -> Unit) {
+        val content = column().apply { setPadding(dp(18), dp(8), dp(18), 0) }
+        val filter = TvEditText(this).apply {
+            hint = getString(R.string.live_filter_hint); setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val shown = items.indices.toMutableList()
+        val adapter = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items.toMutableList()) {}
+        val list = android.widget.ListView(this).apply { this.adapter = adapter; isFocusable = true; itemsCanFocus = false; dividerHeight = 0 }
+        content.addView(filter, margin(-1, -2))
+        content.addView(list, LinearLayout.LayoutParams(-1, dp(if (DeviceLayout.phone) 380 else 420)).apply { topMargin = dp(8) })
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(content).setNegativeButton(getString(R.string.t_cancel), null).create()
+        filter.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(text: android.text.Editable?) {
+                val query = text?.toString().orEmpty().trim()
+                shown.clear(); shown += items.indices.filter { query.isEmpty() || LiveSearch.matches(items[it], query) || items[it].contains(query, ignoreCase = true) }
+                adapter.clear(); adapter.addAll(shown.map { items[it] }); adapter.notifyDataSetChanged()
+            }
+        })
+        list.setOnItemClickListener { _, _, position, _ -> shown.getOrNull(position)?.let { at -> dialog.dismiss(); picked(at) } }
+        dialog.show()
+        // The list first, so the remote goes straight down it; Up reaches the filter box.
+        list.requestFocus()
+    }
+
+    /** The channel grid, LIVE_PAGE cards at a time; the add-on is asked for its next page only once those run out. */
+    private fun fillChannelGrid(host: LinearLayout, addon: CatalogAddon, catalog: AddonCatalog, genre: String, first: List<LiveChannel>, id: Int) {
+        if (first.isEmpty()) { host.addView(text(getString(R.string.live_no_channels), 14, muted), margin(-1, -2, top = 16)); return }
+        val all = first.toMutableList(); val seen = first.map { it.id }.toMutableSet()
+        var shown = 0; var exhausted = false
+        val more = button(getString(R.string.live_more_channels)) {}.apply { tag = "live-more" }
+        fun showNext() {
+            host.removeView(more)
+            val before = host.childCount
+            channelGrid(host, addon, all.subList(shown, minOf(all.size, shown + LIVE_PAGE)))
+            if (shown > 0) (host.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
+            shown = minOf(all.size, shown + LIVE_PAGE)
+            if (shown < all.size || !exhausted) host.addView(more, margin(200, 42, top = 18))
+        }
+        more.setOnClickListener {
+            if (shown < all.size) { showNext(); return@setOnClickListener }
+            more.isEnabled = false
+            worker.execute {
+                val next = runCatching { addonContent.channels(addon, catalog, genre, all.size) }.getOrDefault(emptyList()).filter { seen.add(it.id) }
+                runOnUiThread {
+                    if (id != generation || isDestroyed) return@runOnUiThread
+                    more.isEnabled = true
+                    if (next.isEmpty()) { exhausted = true; host.removeView(more); toast(getString(R.string.live_no_more_channels)) }
+                    else { all += next; showNext() }
+                }
+            }
+        }
+        showNext()
+    }
+
+    /** Search channels: asks for a name (the TV keyboard's mic works here), offering the last few searches. */
+    private fun searchChannels() {
+        val recent = recentChannelSearches()
+        if (recent.isEmpty()) { askChannelSearch(); return }
+        AlertDialog.Builder(this).setTitle(getString(R.string.live_search_title))
+            .setItems((listOf(getString(R.string.live_search_new)) + recent).toTypedArray()) { _, index ->
+                if (index == 0) askChannelSearch() else navigate { liveSearchPage(recent[index - 1]) }
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    private fun askChannelSearch() {
+        inputSetting(getString(R.string.live_search_title), getString(R.string.live_search_hint), "") { query ->
+            if (query.isNotBlank()) navigate { liveSearchPage(query.trim().take(80)) }
+        }
+    }
+
+    private fun recentChannelSearches(): List<String> = try {
+        val array = org.json.JSONArray(livePrefs.getString("searches", "[]") ?: "[]")
+        (0 until array.length()).map(array::optString).filter(String::isNotBlank)
+    } catch (_: Exception) { emptyList() }
+
+    private fun rememberChannelSearch(query: String) {
+        val list = (listOf(query) + recentChannelSearches().filterNot { it.equals(query, ignoreCase = true) }).take(6)
+        livePrefs.edit().putString("searches", org.json.JSONArray(list).toString()).apply()
+    }
+
+    /**
+     * Channels matching [query] in every live source at once. Each source is asked through its own search (which can
+     * find channels not yet on screen); a source without search, or one that ignores it, is filtered by name instead.
+     */
+    private fun liveSearchPage(query: String) {
+        current = { liveSearchPage(query) }
+        destination = "live"; refreshNavigation()
+        rememberChannelSearch(query)
+        val id = page(getString(R.string.live_search_results, query))
+        body.addView(button(getString(R.string.live_search_again)) { askChannelSearch() }.apply { tag = "live-search-again" }, margin(-2, 38, bottom = 8))
+        val sources = liveSources()
+        read(id, {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(sources.size.coerceIn(1, 6))
+            try {
+                sources.map { (addon, catalog) -> pool.submit(java.util.concurrent.Callable {
+                    val searched = runCatching { addonContent.channels(addon, catalog, search = query) }.getOrDefault(emptyList())
+                    val found = searched.filter { LiveSearch.matches(it.name, query) }.ifEmpty {
+                        runCatching { addonContent.channels(addon, catalog) }.getOrDefault(emptyList()).filter { LiveSearch.matches(it.name, query) }
+                    }
+                    Triple(addon, catalog, found)
+                }) }.mapNotNull { runCatching { it.get(25, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() }
+            } finally { pool.shutdownNow() }
+        }) { groups ->
+            val hits = groups.filter { it.third.isNotEmpty() }
+            if (hits.isEmpty()) { body.addView(text(getString(R.string.live_search_none, query), 14, muted), margin(-1, -2, top = 12)); return@read }
+            hits.forEach { (addon, catalog, found) ->
+                body.addView(text("${catalog.name}  ·  ${found.size}", theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 2))
+                channelGrid(body, addon, found.take(LIVE_PAGE))
+            }
+        }
+    }
+
+    /** Channel cards: a wide tile with the logo on top and the name beneath, sized to fill the row evenly. */
+    private fun channelCardSize(): Pair<Int, Int> {
+        val (width, _) = channelColumns()
+        return width to (width * 2 / 3)
+    }
+
+    private fun channelColumns(): Pair<Int, Int> {
+        val content = DeviceLayout.canvasWidth - theme.layout.railWidthDp - theme.layout.contentInsetDp * 2 - 6
+        val gap = theme.layout.cardGapDp
+        val count = ((content + gap) / (LIVE_CARD_DP + gap)).coerceIn(2, 8)
+        return (content - (count - 1) * gap) / count to count
+    }
+
+    private fun channelGrid(host: LinearLayout, addon: CatalogAddon, channels: List<LiveChannel>) {
+        val (width, count) = channelColumns()
+        val (_, height) = channelCardSize()
+        channels.chunked(count).forEach { chunk ->
+            val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }
+            host.addView(row, margin(-1, -2, top = 12))
+            chunk.forEach { channel -> row.addView(channelCard(addon, channel), margin(width, height, right = theme.layout.cardGapDp)) }
+        }
+    }
+
+    private fun channelCard(addon: CatalogAddon, channel: LiveChannel): View {
+        val radius = theme.layout.cornerRadiusDp
+        val frame = FrameLayout(this).apply {
+            background = rounded(panel, radius); isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
+            contentDescription = channel.name; tag = "live:${addon.id}:${channel.id.take(120)}"
+        }
+        val inner = column().apply { gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(8), dp(8), dp(8), dp(6)) }
+        val logo = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        // No logo, or one that won't load: the channel's short name stands in its place.
+        val stand = text(LiveSearch.shortName(channel.name), 17, muted, true).apply {
+            gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END; visibility = View.GONE
+        }
+        val art = FrameLayout(this).apply {
+            addView(logo, FrameLayout.LayoutParams(-1, -1)); addView(stand, FrameLayout.LayoutParams(-1, -1))
+        }
+        inner.addView(art, LinearLayout.LayoutParams(-1, 0, 1f))
+        inner.addView(text(channel.name, 11, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 5))
+        frame.addView(inner, FrameLayout.LayoutParams(-1, -1))
+        if (channel.logo.startsWith("https://") || channel.logo.startsWith("http://")) image(logo, channel.logo, cleanLogo = true) { ok -> if (!ok) stand.visibility = View.VISIBLE }
+        else stand.visibility = View.VISIBLE
+        val favourite = favouriteChannels().any { it.addonId == addon.id && it.channel.id == channel.id }
+        if (favourite) frame.addView(text("★", 13, accent, true), FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(4); rightMargin = dp(7) })
+        frame.foreground = if (flix) null else FocusRingDrawable(theme.palette.border, dp(radius).toFloat(), false, dp(1).toFloat())
+        frame.setOnFocusChangeListener { view, focused ->
+            if (flix) FadeDrawable.foreground(view, if (focused) FocusRingDrawable(Color.WHITE, dp(radius).toFloat(), true, dp(1).toFloat()) else null)
+            else view.foreground = FocusRingDrawable(if (focused) accent else theme.palette.border, dp(radius).toFloat(), focused, dp(1).toFloat())
+            view.animate().scaleX(if (focused) 1.05f else 1f).scaleY(if (focused) 1.05f else 1f).setDuration(120).start()
+        }
+        frame.setOnClickListener { playChannel(addon, channel) }
+        frame.setOnLongClickListener {
+            val saved = favouriteChannels()
+            holdMenu(channel.name, listOf(
+                getString(if (favourite) R.string.live_unfavourite else R.string.live_favourite) to {
+                    saveFavouriteChannels(if (favourite) saved.filterNot { it.addonId == addon.id && it.channel.id == channel.id } else listOf(FavouriteChannel(addon.id, channel)) + saved)
+                    toast(getString(if (favourite) R.string.live_unfavourited else R.string.live_favourited, channel.name))
+                    if (destination == "live") current()
+                },
+                getString(R.string.t_streams) to { navigate { showSources(channelTarget(addon, channel), manual = true) } }))
+            true
+        }
+        return frame.pressable(radius)
+    }
+
+    /**
+     * What a link list or a quick play needs for an id only its add-on knows: where to ask, what to call the video, the
+     * key its progress is kept under ("" for live channels: none), and the picture behind the list.
+     */
+    private data class AddonLinkTarget(val address: String, val addonName: String, val type: String, val videoId: String,
+                                       val playerTitle: String, val key: String, val live: Boolean, val art: String)
+    private val addonLinkTargets = java.util.concurrent.ConcurrentHashMap<String, AddonLinkTarget>()
+
+    /** Registers [target] and returns the identity the link list is opened with. */
+    private fun addonIdentity(cardId: String, type: String, title: String, target: AddonLinkTarget): PlaybackIdentity {
+        // The video id goes in the card id so each episode has its own entry.
+        val identity = PlaybackIdentity("$cardId#${target.videoId}", type, title)
+        if (addonLinkTargets.size > 500) addonLinkTargets.clear()
+        addonLinkTargets[identityKey(identity)] = target
+        return identity
+    }
+
+    private fun channelTarget(addon: CatalogAddon, channel: LiveChannel) = addonIdentity(AddonContent.itemId(addon.id, channel.id), channel.type, channel.name,
+        AddonLinkTarget(addon.address, addon.name, channel.type, channel.id, channel.name, "", true, channel.logo))
+
+    /** The add-on's links for one video, parsed like any add-on's and in the viewer's usual order (best first). */
+    private fun addonLinks(identity: PlaybackIdentity, target: AddonLinkTarget): List<SourceItem> {
+        val links = resolver.addonLinks(Net.json("${target.address}/stream/${Net.encode(target.type)}/${Net.encode(target.videoId)}.json"), target.addonName, target.address)
+        // Link rules (hidden qualities, words, release groups) are for film and episode releases: a live channel's links
+        // have no quality or release name, and the rules would hide them all. They keep the add-on's own order.
+        return if (target.live) links else orderForStreams(links, identity)
+    }
+
+    /** A live channel plays at once from the add-on's best link. No resume, no trackers. */
+    private fun playChannel(addon: CatalogAddon, channel: LiveChannel) = quickPlay(channelTarget(addon, channel))
+
+    /** Plays the best link for an add-on video straight away (a notice while the add-on is asked). */
+    private fun quickPlay(identity: PlaybackIdentity) {
+        val target = addonLinkTargets[identityKey(identity)] ?: return
+        val request = generation
+        toast(getString(R.string.live_opening, identity.title))
+        worker.execute {
+            val result = runCatching { addonLinks(identity, target) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || request != generation) return@runOnUiThread
+                val links = result.getOrElse { toast(uiErrorMessage(it as? Exception ?: Exception(it))); return@runOnUiThread }
+                val best = links.firstOrNull() ?: run { toast(getString(R.string.live_no_stream, identity.title)); return@runOnUiThread }
+                playAddonLink(best, target)
+            }
+        }
+    }
+
+    private fun playAddonLink(source: SourceItem, target: AddonLinkTarget) {
+        cancelAutoplayCountdown()
+        playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
+        playingAddon = source.addon; playingSubtitles = source.subtitles; playingIptv = source.providerId.startsWith("iptv-")
+        play(source.directUrl, target.playerTitle, null, target.key, headers = source.headers, live = target.live,
+            logo = if (target.live) target.art else "")
+    }
+
+    /** The normal link list (logos, badges, sorting) for an add-on video: only that add-on's links. */
+    private fun addonSources(identity: PlaybackIdentity, target: AddonLinkTarget) {
+        val reopen = { showSources(identity, manual = true) }
+        current = reopen
+        onLinksPage = true; updateCastButton()
+        val id = page(identity.title)
+        if (flix) { sourcesBackdrop(identity, keep = heroBackdrop.visibility == View.VISIBLE); if (target.art.startsWith("https://")) image(sourcesArt, target.art, feature = true) }
+        val status = text(getString(R.string.t_searching_for_links), 13, muted)
+        body.addView(status, margin(-1, -2, top = 12, bottom = 12))
+        focusAfterRender(id)
+        worker.execute {
+            val result = runCatching { addonLinks(identity, target) }
+            runOnUiThread {
+                if (id != generation || isDestroyed) return@runOnUiThread
+                body.removeView(status)
+                result.onSuccess { links ->
+                    if (links.isEmpty()) { body.addView(text(getString(R.string.live_no_stream, identity.title), 15, muted), margin(-1, -2, top = 8)); focusAfterRender(id); return@onSuccess }
+                    sourceResults(identity, links, emptyList(), reopen = reopen, allLinks = true,
+                        extraTop = { body.addView(text(getString(R.string.addon_links_note, target.addonName), 12, muted), margin(-1, -2, bottom = 12)) })
+                    if (flix && target.art.startsWith("https://")) image(sourcesArt, target.art, feature = true)
+                }.onFailure { error -> showError(error as? Exception ?: Exception(error)); focusAfterRender(id) }
+            }
+        }
+    }
+
+    /** The saved-progress key for one video of an add-on title: "addon:<type>:<card id>#<video id>". */
+    private fun addonVideoKey(item: MediaItemData, videoId: String) = "addon:${item.type}:${item.imdbId}#$videoId"
+
+    /** The add-on title a saved-progress key belongs to (Continue Watching opens its page), or null for other keys. */
+    private fun addonResumeTarget(key: String, title: String = ""): MediaItemData? {
+        if (!key.startsWith("addon:")) return null
+        val rest = key.removePrefix("addon:")
+        val type = rest.substringBefore(':', "").takeIf { it.isNotBlank() } ?: return null
+        val card = rest.substringAfter(':').substringBeforeLast('#')
+        return if (AddonContent.parseItem(card) != null) MediaItemData(card, type, title.substringBefore(" · ")) else null
+    }
+
+    /** Saved progress (0..1) for one add-on video, or null when it hasn't been started. */
+    private fun addonProgress(key: String): Double? = history.recent().firstOrNull { it.key == key }
+        ?.takeIf { it.duration > 0 && it.position > 30_000 }?.let { (it.position.toDouble() / it.duration).coerceIn(0.0, 1.0) }
+
+    /** Add-on details already fetched this session, so going back to a page opens it at once. */
+    private val addonMetaCache = LruCache<String, AddonMeta>(40)
+    /** Add-on titles matched to an IMDb title, kept on this device: card id → "tt…|type", or "-" for no match. */
+    private val addonMatchPrefs get() = getSharedPreferences("pov_addon_matches", MODE_PRIVATE)
+
+    /** The first IMDb title of [type] with the same name and year, with its full details (logo, ratings, cast). */
+    private fun findAddonMatch(name: String, type: String, year: String): MediaItemData? =
+        catalog.search(name, type).firstOrNull { AddonMatch.same(it.title, name) && AddonMatch.sameYear(it.year, year) }
+            ?.let { cachedDetails(it) ?: runCatching { fetchDetails(it) }.getOrDefault(it) }
+
+    /**
+     * An add-on title's details and the IMDb title it is (same name and year), for its logo, cast photos, ratings and
+     * trailer. The add-on and the search are asked at the same time; a match (or no match) is remembered on this device,
+     * so the next visit skips the search. Only a confident match counts; playback always stays with the add-on.
+     */
+    private fun loadAddonTitle(address: String, item: MediaItemData, ownId: String): Pair<AddonMeta, MediaItemData?> {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+        try {
+            val metaTask = pool.submit(java.util.concurrent.Callable {
+                synchronized(addonMetaCache) { addonMetaCache.get(item.imdbId) } ?: addonContent.meta(address, item.type, ownId)
+                    .also { synchronized(addonMetaCache) { addonMetaCache.put(item.imdbId, it) } }
+            })
+            val saved = addonMatchPrefs.getString(item.imdbId, null)
+            if (saved == "-") return metaTask.get() to null
+            if (saved != null) {
+                val known = MediaItemData(saved.substringBefore('|'), saved.substringAfter('|', "movie"), item.title)
+                val details = pool.submit(java.util.concurrent.Callable { cachedDetails(known) ?: runCatching { fetchDetails(known) }.getOrNull() })
+                return metaTask.get() to details.get()
+            }
+            // Not seen before: search films and shows by the card's name while the add-on is asked for details.
+            val cardName = AddonMatch.cleanTitle(item.title)
+            val early = if (cardName.isBlank()) emptyMap() else listOf("movie", "series").associateWith { type ->
+                pool.submit(java.util.concurrent.Callable { findAddonMatch(cardName, type, item.year) })
+            }
+            val meta = metaTask.get()
+            val type = if (meta.videos.any { it.season > 0 || it.episode > 0 } || meta.videos.size > 1) "series" else "movie"
+            val metaName = AddonMatch.cleanTitle(meta.name.ifBlank { item.title })
+            val year = meta.year.ifBlank { item.year }
+            var failed = false
+            var found = early[type]?.let { task -> runCatching { task.get(20, java.util.concurrent.TimeUnit.SECONDS) }.onFailure { failed = true }.getOrNull() }
+                ?.takeIf { AddonMatch.sameYear(it.year, year) }
+            // The add-on's own name differs from the card's (or the card had none): search once more by that name.
+            if (found == null && metaName.isNotBlank() && !AddonMatch.same(metaName, cardName))
+                found = runCatching { findAddonMatch(metaName, type, year) }.onFailure { failed = true }.getOrNull()
+            // A failed search is not remembered as "no match": the next visit tries again.
+            if (found != null || !failed) addonMatchPrefs.edit().apply {
+                if (addonMatchPrefs.all.size > 3000) clear()
+                putString(item.imdbId, found?.let { "${it.imdbId}|${it.type}" } ?: "-")
+            }.apply()
+            return meta to found
+        } finally { pool.shutdownNow() }
+    }
+
+    /**
+     * An add-on title's own page. When it matches an IMDb title the page looks like any other (logo, ratings, cast
+     * photos, trailer); otherwise the add-on's own details. Episodes are thumbnail cards; links come from the add-on only.
+     * Progress is kept on this device per video; nothing goes to the trackers.
+     */
+    private fun addonTitlePage(item: MediaItemData) {
+        current = { addonTitlePage(item) }
+        val (addonId, ownId) = AddonContent.parseItem(item.imdbId) ?: return
+        val addon = catalogAddons.load().firstOrNull { it.id == addonId }
+        val id = page("")
+        if (flix) { placeBackdrop(home = false); heroBackdrop.visibility = View.VISIBLE; backdropStandIn(item); image(backdropArt, backdropFor(item), feature = true) }
+        if (addon == null) {
+            body.addView(text(item.title, if (DeviceLayout.phone) 24 else 29, ink, true), margin(-1, -2, bottom = 8))
+            body.addView(text(getString(R.string.t_this_catalog_add_on_was_removed), 14, muted)); focusAfterRender(id); return
+        }
+        read(id, { loadAddonTitle(addon.address, item, ownId) }) { (meta, match) ->
+            val name = meta.name.ifBlank { item.title }
+            val shown = item.copy(title = name, poster = meta.poster.ifBlank { item.poster }, background = meta.background.ifBlank { item.background },
+                description = meta.description.ifBlank { item.description })
+            val type = meta.type.ifBlank { item.type }
+            val copyWidth = if (DeviceLayout.phone) -1 else 560
+            if (match != null) {
+                // The matched title's own header: logo, facts, ratings, synopsis (and its trailer behind, as usual).
+                hero(match.copy(background = match.background.ifBlank { shown.background }), false, if (DeviceLayout.phone) 4 else 3)
+            } else {
+                if (flix && backdropFor(shown) != backdropFor(item)) image(backdropArt, backdropFor(shown), feature = true)
+                body.addView(text(name, if (DeviceLayout.phone) 24 else 29, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, margin(copyWidth, -2, bottom = 6))
+                val facts = listOf(meta.year, meta.genres.take(3).joinToString(", ")).filter(String::isNotBlank).joinToString("  ·  ")
+                if (facts.isNotBlank()) body.addView(text(facts, 12, muted), margin(copyWidth, -2, bottom = 10))
+                if (shown.description.isNotBlank()) body.addView(text(shown.description, 14, ink).apply { maxLines = if (DeviceLayout.phone) 6 else 4; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(dp(3).toFloat(), 1f) }, margin(copyWidth, -2, bottom = 8))
+            }
+            body.addView(text(getString(R.string.addon_title_from, addon.name), 12, muted), margin(copyWidth, -2, top = 2, bottom = 10))
+            fun episodeName(video: AddonVideo) = when {
+                video.season > 0 && video.episode > 0 -> "S${video.season} E${video.episode}"
+                video.episode > 0 -> getString(R.string.t_episode_x, video.episode)
+                else -> video.title
+            }
+            fun identityFor(videoId: String, label: String) = addonIdentity(item.imdbId, type, label,
+                AddonLinkTarget(addon.address, addon.name, type, videoId, label, addonVideoKey(shown, videoId), false, backdropFor(shown)))
+            fun playVideo(videoId: String, label: String) = quickPlay(identityFor(videoId, label))
+            fun streamsFor(videoId: String, label: String) = navigate { showSources(identityFor(videoId, label), manual = true) }
+            // A film (or a title with one video) plays straight away; a series lists its episodes as cards.
+            val episodes = meta.videos.filter { meta.videos.size > 1 || it.season > 0 || it.episode > 0 }
+            val actions = horizontalRow()
+            if (episodes.isEmpty()) {
+                val videoId = meta.videos.singleOrNull()?.id ?: meta.id
+                val resume = history.resume(addonVideoKey(shown, videoId)) > 0
+                actions.addView(primaryButton(getString(if (resume) R.string.addon_resume else R.string.t_play)) { playVideo(videoId, name) }, margin(150, 40, right = 12))
+                actions.addView(button(getString(R.string.t_streams)) { streamsFor(videoId, name) }.apply { gravity = Gravity.CENTER }, margin(130, 40))
+            } else {
+                // Play picks up the episode last left part-way, else the first one.
+                val next = episodes.firstOrNull { history.resume(addonVideoKey(shown, it.id)) > 0 } ?: episodes.first()
+                val resume = history.resume(addonVideoKey(shown, next.id)) > 0
+                actions.addView(primaryButton("${getString(if (resume) R.string.addon_resume else R.string.t_play)}  ${episodeName(next)}") {
+                    playVideo(next.id, "$name · ${episodeName(next)}")
+                }.apply { setPadding(dp(18), 0, dp(18), 0) }, margin(-2, 40, right = 12))
+                actions.addView(button(getString(R.string.t_streams)) { streamsFor(next.id, "$name · ${episodeName(next)}") }.apply { gravity = Gravity.CENTER }, margin(130, 40))
+                addonEpisodes(item, shown, episodes, next, ::episodeName, { video -> playVideo(video.id, "$name · ${episodeName(video)}") },
+                    { video -> streamsFor(video.id, "$name · ${episodeName(video)}") })
+            }
+            // The matched title's cast with photos, as on any title page.
+            if (match != null) castRow(id, match) else if (meta.cast.isNotEmpty())
+                body.addView(text(getString(R.string.addon_title_cast, meta.cast.take(6).joinToString(", ")), 12, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, margin(copyWidth, -2, top = 12))
+            moreFromAddon(id, addon, item)
+            body.addView(text(getString(R.string.addon_title_note), 11, muted), margin(copyWidth, -2, top = 16))
+        }
+    }
+
+    /** Season tabs over a sideways row of episode thumbnail cards (the phone: a list with stills), like any show's. */
+    private fun addonEpisodes(item: MediaItemData, show: MediaItemData, episodes: List<AddonVideo>, next: AddonVideo, name: (AddonVideo) -> String,
+                              play: (AddonVideo) -> Unit, streams: (AddonVideo) -> Unit) {
+        val seasons = episodes.map { it.season }.distinct()
+        val key = "addon:${item.imdbId}"
+        var season = selectedSeasons[key]?.takeIf { it in seasons } ?: next.season
+        val host = column()
+        fun render() {
+            host.removeAllViews()
+            val list = episodes.filter { it.season == season }
+            if (DeviceLayout.tv) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false; setPadding(dp(12), dp(10), dp(24), dp(12)) }
+                val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; clipChildren = false; clipToPadding = false; addView(row) }
+                list.forEach { video -> row.addView(addonEpisodeCard(video, show, name(video), play, streams), margin(250, 141, right = 14)) }
+                // The row opens on the episode to watch next.
+                val at = list.indexOfFirst { it.id == next.id }
+                if (at > 0) row.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                    override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                        val card = row.getChildAt(at) ?: return
+                        if (card.width == 0) return
+                        row.removeOnLayoutChangeListener(this)
+                        scroll.scrollTo((card.left - dp(12)).coerceAtLeast(0), 0)
+                    }
+                })
+                host.addView(scroll, margin(-1, -2).apply { leftMargin = -dp(12) })
+            } else list.forEach { video -> host.addView(addonEpisodeRow(video, show, name(video), play, streams), margin(-1, -2, bottom = 8)) }
+        }
+        if (seasons.size > 1) {
+            val tabs = horizontalRow()
+            val views = mutableListOf<Pair<Int, TextView>>()
+            seasons.forEach { number ->
+                val tab = text(getString(R.string.t_season_x, number), 13, ink, true).apply {
+                    gravity = Gravity.CENTER; setPadding(dp(16), 0, dp(16), 0); isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
+                    tag = "addon-season:$number"
+                }
+                tab.setOnFocusChangeListener { _, focused -> paintSeasonTab(tab, number == season, focused) }
+                tab.setOnClickListener {
+                    if (number == season) return@setOnClickListener
+                    season = number; selectedSeasons[key] = number
+                    views.forEach { (value, view) -> paintSeasonTab(view, value == season, view.hasFocus()) }
+                    render()
+                }
+                paintSeasonTab(tab, number == season, false)
+                views += number to tab
+                tabs.addView(tab, margin(-2, 36, right = 8))
+            }
+        }
+        body.addView(host, margin(-1, -2, top = 8))
+        render()
+    }
+
+    private fun addonEpisodeCard(video: AddonVideo, show: MediaItemData, label: String, play: (AddonVideo) -> Unit, streams: (AddonVideo) -> Unit): View {
+        val frame = FrameLayout(this).apply {
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true; clipChildren = false
+            tag = "addon-episode:${video.id.take(120)}"; contentDescription = "$label. ${video.title}"
+        }
+        val artFrame = FrameLayout(this).apply { background = rounded(panel, 8); clipToOutline = true }
+        val art = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        artFrame.addView(art, FrameLayout.LayoutParams(-1, -1))
+        image(art, thumbnail(video.thumbnail.ifBlank { backdropFor(show) }))
+        artFrame.addView(View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, 0xD9000000.toInt())) }, FrameLayout.LayoutParams(-1, -1))
+        val copy = column().apply { setPadding(dp(10), 0, dp(10), dp(10)) }
+        copy.addView(text(video.title.ifBlank { label }, 13, Color.WHITE, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2))
+        copy.addView(text(listOf(label, video.released).filter(String::isNotBlank).joinToString("  ·  "), 11, 0xFFD0D0D0.toInt()), margin(-1, -2, top = 2))
+        artFrame.addView(copy, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        frame.addView(artFrame, FrameLayout.LayoutParams(-1, -1))
+        addonProgress(addonVideoKey(show, video.id))?.let { progress -> frame.addView(progressBar(progress), FrameLayout.LayoutParams(-1, dp(4), Gravity.BOTTOM).apply { leftMargin = dp(9); rightMargin = dp(9); bottomMargin = dp(4) }) }
+        frame.setOnFocusChangeListener { view, focused ->
+            val glide = posterGlide(view, radius = 8, scale = 1.05f)
+            if (glide != null) glide.focusChanged(view, focused)
+            else if (flix) FadeDrawable.foreground(view, if (focused) FocusRingDrawable(Color.WHITE, dp(8).toFloat(), true, dp(1).toFloat()) else null)
+            view.animate().scaleX(if (focused) 1.05f else 1f).scaleY(if (focused) 1.05f else 1f).setDuration(130).start()
+            if (focused) keepCardInRow(view)
+        }
+        frame.setOnClickListener { play(video) }
+        frame.setOnLongClickListener {
+            holdMenu("${show.title} · $label", listOf(getString(R.string.t_play) to { play(video) }, getString(R.string.t_streams) to { streams(video) }))
+            true
+        }
+        return frame.pressable(8)
+    }
+
+    private fun addonEpisodeRow(video: AddonVideo, show: MediaItemData, label: String, play: (AddonVideo) -> Unit, streams: (AddonVideo) -> Unit): View {
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.TOP; minimumHeight = dp(80); setPadding(dp(6), dp(6), dp(12), dp(6)); background = rounded(withAlpha(Color.WHITE, 14), 6)
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
+            tag = "addon-episode:${video.id.take(120)}"; contentDescription = "$label. ${video.title}"
+        }
+        val still = FrameLayout(this).apply { background = rounded(panel, 4); clipToOutline = true }
+        val art = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        still.addView(art, FrameLayout.LayoutParams(-1, -1))
+        image(art, video.thumbnail.ifBlank { backdropFor(show) }, feature = true)
+        addonProgress(addonVideoKey(show, video.id))?.let { progress -> still.addView(progressBar(progress), FrameLayout.LayoutParams(-1, dp(3), Gravity.BOTTOM)) }
+        row.addView(still, LinearLayout.LayoutParams(dp(120), dp(68)))
+        val copy = column().apply { setPadding(dp(10), dp(2), 0, 0) }
+        copy.addView(text(listOf(label, video.released).filter(String::isNotBlank).joinToString("  ·  "), 11, muted, true))
+        copy.addView(text(video.title, 15, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 4))
+        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        row.setOnClickListener { play(video) }
+        row.setOnLongClickListener {
+            holdMenu("${show.title} · $label", listOf(getString(R.string.t_play) to { play(video) }, getString(R.string.t_streams) to { streams(video) }))
+            true
+        }
+        return row.pressable(6)
+    }
+
+    private fun progressBar(progress: Double): View = FrameLayout(this).apply {
+        background = rounded(0xFF34424D.toInt(), 3)
+        val fill = View(this@MainActivity).apply { background = rounded(theme.palette.progress, 3) }
+        addView(fill, FrameLayout.LayoutParams(0, -1))
+        addOnLayoutChangeListener { track, _, _, _, _, _, _, _, _ ->
+            val width = (track.width * progress).roundToInt()
+            if (fill.layoutParams.width != width) fill.layoutParams = fill.layoutParams.apply { this.width = width }
+        }
+    }
+
+    /** "More from <catalog>": other titles from the add-on's first add-on-title catalog, as a poster row. */
+    private fun moreFromAddon(id: Int, addon: CatalogAddon, item: MediaItemData) {
+        val catalog = addon.catalogs.firstOrNull { !it.native && !it.live } ?: return
+        val slot = column(); body.addView(slot, margin(-1, -2, top = 6))
+        worker.execute {
+            val items = runCatching { catalogAddons.items(addon, catalog) }.getOrDefault(emptyList()).filter { it.imdbId != item.imdbId }
+            runOnUiThread {
+                if (id != generation || isDestroyed || items.isEmpty() || !slot.isAttachedToWindow) return@runOnUiThread
+                mediaRow(getString(R.string.addon_more_from, catalog.name), items, host = slot)
+            }
+        }
+    }
+
+    /** After a source add-on is added: if it also has catalogs (rows or live channels), offer them right away. */
+    private fun offerAddonCatalogs(provider: SourceProvider) {
+        val address = SourceProviders.endpoint(provider.address)
+        if (catalogAddons.load().any { it.address == address }) return
+        worker.execute {
+            val found = runCatching { catalogAddons.inspect(address) }.getOrNull() ?: return@execute
+            if (found.second.isEmpty()) return@execute
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val live = found.second.count { it.live }; val rows = found.second.size - live
+                val name = found.first.ifBlank { provider.name }
+                val summary = listOfNotNull(getString(R.string.live_offer_rows, rows).takeIf { rows > 0 }, getString(R.string.live_offer_live, live).takeIf { live > 0 }).joinToString(", ")
+                AlertDialog.Builder(this).setTitle(getString(R.string.live_offer_title, name)).setMessage(getString(R.string.live_offer_message, name, summary))
+                    .setPositiveButton(getString(R.string.live_offer_pick)) { _, _ -> pickAddonCatalogs(null, address, name, found.second) }
+                    .setNegativeButton(getString(R.string.live_offer_later), null).show()
+            }
+        }
     }
 
     /** Top 10 shelves first; titles already in a Top 10 leave the other rows, and a row emptied that way is dropped. */
@@ -2135,6 +3072,7 @@ class MainActivity : Activity() {
             // The phone has room for three buttons: there the tabs' filter takes My list's place.
             if ((extra == null || DeviceLayout.tv) && !item.imdbId.startsWith(KITSU_ITEM)) actions.addView(button(getString(R.string.t_my_list)) {
                 val item = shown()
+                if (AddonContent.isItem(item.imdbId)) { toast(getString(R.string.addon_title_no_tracker)); return@button }
                 val tracker = weTrakrClient()
                 if (tracker.connected()) load(generation, { tracker.setWatchlist(PlaybackIdentity(item.imdbId, item.type, item.title), true) }) { toast(getString(R.string.t_added_to_your_x_watchlist, tracker.name)) }
                 else { toast(getString(R.string.t_connect_a_tracker_to_save_titles)); navigate { weTrakrPage() } }
@@ -3008,6 +3946,7 @@ class MainActivity : Activity() {
 
 
     private fun resumeSaved(saved: PlaybackStore.Recent) {
+        addonResumeTarget(saved.key)?.let { item -> navigate { addonTitlePage(item) }; return }
         if (saved.key.startsWith("cloud:")) {
             val parts = saved.key.split(':')
             val folder = parts.getOrNull(2)?.toLongOrNull(); val file = parts.getOrNull(3)?.toLongOrNull()
@@ -4003,7 +4942,7 @@ class MainActivity : Activity() {
         const val METADATA_ON = "metadata.source.on"
         const val IMDB_YELLOW = 0xFFF5C518.toInt()
         /** One Home shelf step up or down. */
-        const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val SHELF_LOOP_AHEAD = 6; const val KITSU_ITEM = "kitsu:"; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
+        const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val SHELF_LOOP_AHEAD = 6; const val KITSU_ITEM = "kitsu:"; const val LIVE_PAGE = 60; const val LIVE_CHIPS_MAX = 12; const val LIVE_FAVOURITES = -2; const val LIVE_CARD_DP = 150; const val LIVE_FAVOURITES_MAX = 100; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
         const val CAST_CARD_WIDTH = 132; const val CAST_PHOTO = 112
         /** Room kept for the cast row while it loads, so the details don't move when it arrives. */
         const val CAST_ROW_HEIGHT = 250
@@ -4211,6 +5150,8 @@ class MainActivity : Activity() {
 
     private fun details(item: MediaItemData) = detailsFor(item, null)
     private fun detailsFor(item: MediaItemData, episode: PlaybackIdentity?) {
+        // A title only its add-on knows opens the add-on's own page (its details, episodes and links).
+        if (AddonContent.isItem(item.imdbId)) { addonTitlePage(item); return }
         current = { detailsFor(item, episode) }
         fun render(id: Int, result: MediaItemData) {
             body.removeAllViews(); hero(result, false, if (flix && result.type == "series") 3 else 0); mediaActions(result, episode)
@@ -5385,6 +6326,8 @@ class MainActivity : Activity() {
      * [autoplayNext] (the player's Next episode) always does, once.
      */
     private fun showSources(identity: PlaybackIdentity, manual: Boolean = false, autoplayNext: Boolean = false) {
+        // A live channel or an add-on title: the same list, filled with that add-on's links only.
+        addonLinkTargets[identityKey(identity)]?.let { target -> addonSources(identity, target); return }
         current = { showSources(identity, manual) }
         onLinksPage = true; updateCastButton()
         val suffix = if (identity.type == "series") "  ·  S${identity.season} E${identity.episode}" else ""
@@ -5923,7 +6866,7 @@ class MainActivity : Activity() {
         }
         if (Easynews.active(store)) ordered.count { Easynews.isHost(it.directUrl) }.let { count(PlaybackDebrid.EASYNEWS, "$it", getString(R.string.t_x_easynews_links, it)) }
         // Add-ons with their own logo show their count when they returned links (scrapers' logos stay on their links only).
-        listOf(PlaybackDebrid.AIOSTREAMS to "AIOStreams", PlaybackDebrid.PENGUPLAY to getString(R.string.t_penguplay), PlaybackDebrid.CNCVERSE to "CNCVerse", PlaybackDebrid.PLAVIO to getString(R.string.t_plaviohd), AddonBadges.ALTMOUNT to getString(R.string.t_altmount), AddonBadges.STREAMNZB to getString(R.string.t_streamnzb)).forEach { (addon, name) ->
+        listOf(PlaybackDebrid.AIOSTREAMS to "AIOStreams", PlaybackDebrid.PENGUPLAY to getString(R.string.t_penguplay), PlaybackDebrid.CNCVERSE to "CNCVerse", AddonBadges.IPTV to "IPTV", PlaybackDebrid.PLAVIO to getString(R.string.t_plaviohd), AddonBadges.ALTMOUNT to getString(R.string.t_altmount), AddonBadges.STREAMNZB to getString(R.string.t_streamnzb)).forEach { (addon, name) ->
             ordered.count { PlaybackDebrid.addon(it) == addon }
                 .takeIf { it > 0 }?.let { count(addon, "$it", "$it $name links") }
         }
@@ -6301,6 +7244,8 @@ class MainActivity : Activity() {
     /** [service] plays the link on that debrid service instead of the preferred one (chosen by holding OK on a link). */
     private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_source)); return }
+        // Add-on links (live channels, add-on titles) play as they are, with their own progress key and no trackers.
+        addonLinkTargets[identityKey(identity)]?.let { target -> playAddonLink(source, target); return }
         cancelAutoplayCountdown()
         // A show's next episode auto-plays from the same release group when it can, so quality stays the same.
         if (identity.type == "series") LinkRules.releaseGroup(source.title)?.let { getSharedPreferences("pov_last_group", 0).edit().putString(identity.imdbId, it).apply() }
@@ -6320,6 +7265,7 @@ class MainActivity : Activity() {
                         resolvingGeneration = null; body.removeView(progress)
                         // A scraper's torrent played by POV's own debrid: the scraper's logo goes before the service's in the player.
                         playingAddon = if (prepared is PreparedSource.Direct) PlaybackDebrid.tag(source) else source.scraper
+                        playingIptv = source.providerId.startsWith("iptv-")
                         playingOrigin = MediaFlowProxy.Origin.of(source).encode()
                         playingSubtitles = source.subtitles
                         when (prepared) {
@@ -7012,7 +7958,7 @@ class MainActivity : Activity() {
     }
 
     private fun play(url: String, title: String, identity: PlaybackIdentity?, key: String, debridService: String? = null, resumeImmediately: Boolean = false,
-                     headers: Map<String, String> = emptyMap()) {
+                     headers: Map<String, String> = emptyMap(), live: Boolean = false, logo: String = "") {
         if (launchingPlayer) return
         if (Uri.parse(url).scheme !in setOf("https", "http")) { toast(getString(R.string.t_this_stream_did_not_return_a)); return }
         // Settings → Playback → Play with: another app on this device (Kodi, Dune HD Media Center, VLC…) plays it.
@@ -7067,7 +8013,8 @@ class MainActivity : Activity() {
                 .putExtra("playback_account", LastPlayedLinks(store).scope(PlaybackDebrid.normalize(debridService)))
                 .putExtra("media_name", playingMedia?.first.orEmpty()).putExtra("media_size", playingMedia?.second ?: 0L)
                 .putExtra("headers", org.json.JSONObject(headers).toString()).putExtra("source_addon", playingAddon)
-                .putExtra("source_origin", playingOrigin)
+                .putExtra("source_origin", playingOrigin).putExtra("live", live).putExtra("single_connection", live || iptv.owns(url)).putExtra("channel_logo", logo)
+                .putExtra("iptv", (playingIptv || Iptv.isIptvLink(url)).also { playingIptv = false })
                 .putExtra("stream_subtitles", dev.pov.tv.data.StreamSubtitle.toJson(playingSubtitles))
             playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
             @Suppress("DEPRECATION")
@@ -7077,7 +8024,7 @@ class MainActivity : Activity() {
             overridePendingTransition(0, 0)
         }
         // Built-in seek previews are made on the player's loading screen (it reads this extra); otherwise none are kept.
-        if (!BuiltInPreviewPreferences(this).enabled || publicPreview) BuiltInSeekPreviews.clear()
+        if (!BuiltInPreviewPreferences(this).enabled || publicPreview || live) BuiltInSeekPreviews.clear()
         // Playback always continues where it left off; the timeline can still scrub back to the start.
         start()
     }
@@ -8547,6 +9494,11 @@ class MainActivity : Activity() {
                     SourceKinds.setEnabled(store, kind, on)
                 }
             }
+            // IPTV: its Live TV sources and its movie and show links, all at once (each source also has its own switch).
+            settingsToggle(kinds, getString(R.string.iptv_links), getString(R.string.iptv_links_hint), iptvOn()) { on ->
+                store.put(IptvAccounts.OFF, if (on) "false" else "true")
+                shell()
+            }
             val sources = settingsGroup(getString(R.string.t_sources), "library")
             val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
             settingsRow(sources, getString(R.string.t_debrid_services), if (linkedDebrids.isEmpty()) getString(R.string.t_none_connected) else getString(R.string.t_x_of_x_on, activeDebrids.size, linkedDebrids.size),
@@ -9858,6 +10810,33 @@ class MainActivity : Activity() {
         }
         linkColumns(columns)
         settingsRow(list, getString(R.string.t_add_source_provider), "", getString(R.string.t_paste_an_https_stremio_add_on)) { editSourceProvider(null) }
+        val iptvGroup = settingsGroup(getString(R.string.iptv_title), "library")
+        val iptvColumns = mutableListOf<List<View?>>()
+        IptvAccounts(store).load().forEach { account ->
+            settingsDivider(iptvGroup)
+            val on = account.enabled && iptvOn()
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)) }
+            val copy = column()
+            copy.addView(text(account.name, 14, if (on) ink else muted, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+            val details = listOf(
+                getString(if (!iptvOn()) R.string.iptv_all_off else if (account.enabled) R.string.t_on else R.string.t_off),
+                getString(if (account.xtream) R.string.iptv_kind_xtream else R.string.iptv_kind_m3u),
+                runCatching { java.net.URI(account.server).host }.getOrNull().orEmpty()).filter(String::isNotBlank).joinToString(" · ")
+            copy.addView(text(details, 11, if (on) 0xFF46D369.toInt() else muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 2))
+            line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            val toggle = button(getString(if (account.enabled) R.string.t_on else R.string.t_off)) { setIptvEnabled(account, !account.enabled) }.apply {
+                gravity = Gravity.CENTER; tag = "iptv-on:${account.id}"; contentDescription = "${account.name} · ${if (account.enabled) "On" else "Off"}"
+            }
+            val edit = button(getString(R.string.iptv_edit_short)) { navigate { iptvEditPage(account) } }.apply {
+                gravity = Gravity.CENTER; tag = "iptv-edit:${account.id}"; contentDescription = getString(R.string.iptv_edit) + " · " + account.name
+            }
+            line.addView(toggle, margin(56, 38).apply { leftMargin = dp(6) })
+            line.addView(edit, margin(84, 38).apply { leftMargin = dp(6) })
+            iptvGroup.addView(line, margin(-1, -2))
+            iptvColumns += listOf(toggle, edit)
+        }
+        linkColumns(iptvColumns)
+        settingsRow(iptvGroup, getString(R.string.iptv_add), "", getString(R.string.iptv_add_hint)) { navigate { iptvEditPage(null) } }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
     }
@@ -10046,6 +11025,8 @@ class MainActivity : Activity() {
                         config.save(if (provider == null) existing + updated else existing.map { if (it.id == provider.id) updated else it })
                         if (resolved.contains("/stremio/torz/")) toast(getString(R.string.t_stremthru_found_set_up_automatically))
                         dialog.dismiss(); sourceProvidersPage()
+                        // One add-on, both jobs: a new source add-on that also has catalogs offers them straight away.
+                        if (provider == null && !resolved.contains("/stremio/torz/")) offerAddonCatalogs(updated)
                     } catch (error: Exception) { status.text = uiErrorMessage(error) }
                 }
             }
@@ -11041,15 +12022,16 @@ class MainActivity : Activity() {
         image(view, service, feature = feature) { ok -> if (!ok && view.tag == service && usual.startsWith("https://")) image(view, usual, feature = feature) }
     }
 
-    private fun image(view: ImageView, address: String, keep: Boolean = false, feature: Boolean = false, loaded: ((Boolean) -> Unit)? = null) {
-        if (!address.startsWith("https://")) { loaded?.invoke(false); return }
+    /** [cleanLogo]: a channel logo, whose flat white or black square is made see-through ([LogoCleanup]). */
+    private fun image(view: ImageView, address: String, keep: Boolean = false, feature: Boolean = false, cleanLogo: Boolean = false, loaded: ((Boolean) -> Unit)? = null) {
+        if (!address.startsWith("https://") && !address.startsWith("http://")) { loaded?.invoke(false); return }
         val backdrop = flix && view === backdropArt
         // The backdrop is never blanked: the current picture stays until the next one is ready.
         if (view.tag != address && !keep && !backdrop) view.setImageDrawable(null)
         view.tag = address
         // Home's corner backdrop only needs soft edges; full-screen (details) art needs heavier shading under its text.
         val corner = backdrop && heroBackdrop.layoutParams.width > 0
-        val key = if (corner) "backdrop-corner:$address" else if (backdrop) "backdrop:$address" else address
+        val key = if (corner) "backdrop-corner:$address" else if (backdrop) "backdrop:$address" else if (cleanLogo) "logo:$address" else address
         fun show(bitmap: Bitmap) {
             val previous = (view.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) } ?: view.drawable
             if (backdrop && feature && previous != null) {
@@ -11083,7 +12065,9 @@ class MainActivity : Activity() {
                 try {
                     if (view.tag != address) return@Runnable
                     bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached); loaded?.invoke(true) } }; return@Runnable }
-                    val bitmap = fetchBitmap(address, target, if (exact) slotHeight else 0)?.let { if (backdrop) shadedBackdrop(it, corner) else it }
+                    // A logo keeps its whole shape (no cover crop), then loses its flat background.
+                    val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0)
+                        ?.let { if (backdrop) shadedBackdrop(it, corner) else if (cleanLogo) LogoCleanup.clean(it) else it }
                     if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap); loaded?.invoke(true) } } }
                     else if (loaded != null) runOnUiThread { if (wanted()) loaded(false) }
                 } catch (_: Exception) {

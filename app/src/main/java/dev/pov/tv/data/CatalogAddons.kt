@@ -8,12 +8,19 @@ import java.util.UUID
 internal data class AddonFilter(val name: String, val options: List<String>)
 
 /**
- * One movie or series catalog an add-on offers, e.g. AIOMetadata's "Trending Netflix". [extra] is the filter value a
- * row always sends ("genre=Action") for catalogs that require one; [filter] is only set while the viewer picks rows.
+ * One catalog an add-on offers, e.g. AIOMetadata's "Trending Netflix". [extra] is the filter value a row always sends
+ * ("genre=Action") for catalogs that require one; [filter] is only set while the viewer picks rows. Movie and series
+ * catalogs are Home rows of IMDb titles; `tv` catalogs are live channels for the Live TV tab ([genres] are their
+ * categories); any other type ("other", "anime"…) is a row of add-on titles that only that add-on can open and play.
  */
-internal data class AddonCatalog(val type: String, val id: String, val name: String, val extra: String = "", val filter: AddonFilter? = null) {
+internal data class AddonCatalog(val type: String, val id: String, val name: String, val extra: String = "", val filter: AddonFilter? = null,
+                                 val genres: List<String> = emptyList(), val needsGenre: Boolean = false) {
     /** The same catalog with one of its filter's values chosen, as its own row ("Top · Movies · Action"). */
     fun withValue(value: String): AddonCatalog = copy(extra = "${filter?.name ?: "genre"}=$value", name = "$name · $value".take(100), filter = null)
+    /** Live channels, shown in the Live TV tab instead of on Home. */
+    val live: Boolean get() = type == CatalogAddons.LIVE
+    /** IMDb movies and shows, which use the app's own details, links and trackers. */
+    val native: Boolean get() = type == "movie" || type == "series"
 }
 
 /** A Stremio catalog add-on the viewer added, with the catalogs they picked for Home. */
@@ -40,7 +47,9 @@ internal class CatalogAddons(
                 val item = array.getJSONObject(index)
                 val catalogs = item.getJSONArray("catalogs")
                 CatalogAddon(item.getString("id"), item.getString("name"), item.getString("address"),
-                    (0 until catalogs.length()).map { catalogs.getJSONObject(it).let { c -> AddonCatalog(c.getString("type"), c.getString("id"), c.getString("name"), c.optString("extra")) } })
+                    (0 until catalogs.length()).map { catalogs.getJSONObject(it).let { c -> AddonCatalog(c.getString("type"), c.getString("id"), c.getString("name"), c.optString("extra"),
+                        genres = c.optJSONArray("genres")?.let { list -> (0 until list.length()).map(list::optString).filter(String::isNotBlank) }.orEmpty(),
+                        needsGenre = c.optBoolean("needsGenre")) } })
             }
         }
     } catch (_: Exception) { emptyList() }
@@ -49,11 +58,12 @@ internal class CatalogAddons(
         require(addons.size <= MAX) { "You can add up to $MAX catalog add-ons." }
         put(KEY, JSONArray().apply {
             addons.forEach { addon -> put(JSONObject().put("id", addon.id).put("name", addon.name).put("address", addon.address)
-                .put("catalogs", JSONArray().apply { addon.catalogs.forEach { put(JSONObject().put("type", it.type).put("id", it.id).put("name", it.name).put("extra", it.extra)) } })) }
+                .put("catalogs", JSONArray().apply { addon.catalogs.forEach { put(JSONObject().put("type", it.type).put("id", it.id).put("name", it.name).put("extra", it.extra)
+                    .apply { if (it.genres.isNotEmpty()) put("genres", JSONArray(it.genres)); if (it.needsGenre) put("needsGenre", true) }) } })) }
         }.toString())
     }
 
-    /** Reads an add-on's manifest: its name and the movie/series catalogs that can be Home rows. */
+    /** Reads an add-on's manifest: its name and the catalogs that can be Home rows or Live TV sources. */
     fun inspect(address: String): Pair<String, List<AddonCatalog>> {
         val base = SourceProviders.endpoint(address)
         val manifest = fetch("$base/manifest.json")
@@ -66,6 +76,8 @@ internal class CatalogAddons(
 
     /** One page of a catalog; [skip] counts titles, as Stremio add-ons expect. Titles with no IMDb id to be found are left out. */
     fun items(addon: CatalogAddon, catalog: AddonCatalog, skip: Int = 0): List<MediaItemData> {
+        // Add-on titles keep the add-on's own ids: only that add-on can open them.
+        if (!catalog.native) return AddonContent(fetch).titles(addon, catalog, skip)
         val url = "${addon.address}/catalog/${catalog.type}/${Net.encode(catalog.id)}${extraPath(catalog.extra, skip)}.json"
         val answer = fetch(url)
         answer.optJSONArray("metas")?.let { metas -> withImdbIds(addon, catalog.type, metas) }
@@ -119,6 +131,7 @@ internal class CatalogAddons(
 
     companion object {
         const val KEY = "catalogs.addons.v1"
+        const val LIVE = "tv"
         const val MAX = 12
         private const val TMDB_KEY = "tmdb.key"
         private val IMDB = Regex("tt[0-9]{5,12}")
@@ -145,25 +158,36 @@ internal class CatalogAddons(
             val catalogs = manifest.optJSONArray("catalogs") ?: return emptyList()
             return (0 until catalogs.length()).mapNotNull { index ->
                 val catalog = catalogs.optJSONObject(index) ?: return@mapNotNull null
-                val type = catalog.optString("type")
+                val type = catalog.optString("type").trim()
                 val id = catalog.optString("id")
-                if (type !in setOf("movie", "series") || id.isBlank()) return@mapNotNull null
+                if (type.isBlank() || id.isBlank() || type.length > 40) return@mapNotNull null
                 val extras = catalog.optJSONArray("extra")?.let { array -> (0 until array.length()).mapNotNull { array.optJSONObject(it) } }.orEmpty()
                 val required = buildSet {
                     catalog.optJSONArray("extraRequired")?.let { array -> (0 until array.length()).forEach { add(array.optString(it)) } }
                     extras.filter { it.optBoolean("isRequired") }.forEach { add(it.optString("name")) }
                 }.filter { it.isNotBlank() }
-                val name = catalog.optString("name").trim().ifBlank { id }
-                val plain = AddonCatalog(type, id, "$name · ${if (type == "movie") "Movies" else "Shows"}".take(80))
+                fun options(name: String) = extras.firstOrNull { it.optString("name") == name }?.optJSONArray("options")
+                    ?.let { array -> (0 until array.length()).map { array.optString(it).trim() }.filter { it.isNotBlank() }.distinct() }.orEmpty()
+                // Add-ons often tag their own catalog names with the type ("Netflix (other)"): the section says that already.
+                val name = catalog.optString("name").trim().replace(Regex("\\s*\\(\\s*${Regex.escape(type)}\\s*\\)\\s*$", RegexOption.IGNORE_CASE), "")
+                    .let(AddonContent::cleanName).ifBlank { id }
+                val plain = when (type) {
+                    "movie" -> AddonCatalog(type, id, "$name · Movies".take(80))
+                    "series" -> AddonCatalog(type, id, "$name · Shows".take(80))
+                    // Live channels: the categories (country, sport, News…) become the Live TV tab's chips.
+                    LIVE -> AddonCatalog(type, id, name.take(80), genres = options("genre").take(200))
+                    else -> AddonCatalog(type, id, name.take(80))
+                }
                 if (required.isEmpty()) return@mapNotNull plain
                 // A required filter with a list of values (genre, year…) works: the viewer picks values, each its own
                 // row. One that needs typed text (search) or several filters at once can't be a Home row.
                 if (required.size > 1 || required.single() == "search") return@mapNotNull null
                 val wanted = required.single()
-                val options = extras.firstOrNull { it.optString("name") == wanted }?.optJSONArray("options")
-                    ?.let { array -> (0 until array.length()).map { array.optString(it).trim() }.filter { it.isNotBlank() }.distinct() }.orEmpty()
-                if (options.isEmpty()) return@mapNotNull null
-                plain.copy(filter = AddonFilter(wanted, options.take(200)))
+                // A live catalog that insists on a category still works: its categories are the chips, one always chosen.
+                if (type == LIVE) return@mapNotNull plain.copy(needsGenre = true).takeIf { wanted == "genre" && it.genres.isNotEmpty() }
+                val values = options(wanted)
+                if (values.isEmpty()) return@mapNotNull null
+                plain.copy(filter = AddonFilter(wanted, values.take(200)))
             }.distinctBy { it.type to it.id }
         }
 

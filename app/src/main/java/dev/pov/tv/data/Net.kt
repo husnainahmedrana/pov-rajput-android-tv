@@ -34,10 +34,19 @@ object Net {
      */
     @Volatile var apiRoute: ((String, Map<String, String>, String?) -> Pair<String, Map<String, String>>?)? = null
 
+    /**
+     * Add-ons that run inside the app (IPTV sources, see Iptv.handle): answers add-on calls on their own addresses, or
+     * null for every other address, which goes out as usual.
+     */
+    @Volatile var localAddon: ((String) -> JSONObject?)? = null
+
     fun json(
         url: String, method: String = "GET", headers: Map<String, String> = emptyMap(),
         body: JSONObject? = null
-    ): JSONObject = parseObject(raw(url, method, headers, body))
+    ): JSONObject {
+        if (method == "GET" && body == null) localAddon?.invoke(url)?.let { return it }
+        return parseObject(raw(url, method, headers, body))
+    }
 
     /** Public Cinemeta metadata only: there is no API for supplying headers, tokens, or a body. */
     fun publicJson(url: String): JSONObject {

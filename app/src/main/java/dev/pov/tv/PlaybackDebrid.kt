@@ -26,7 +26,7 @@ internal object PlaybackDebrid {
     fun addon(source: SourceItem): String? = source.addon ?: if (source.directUrl.isNotEmpty()) AddonBadges.of("", source.provider) else null
     /** A logo id's name; unknown ids give the id itself. */
     fun describe(id: String) = label(id)
-    private fun label(id: String) = when (id) { EASYNEWS -> "Easynews"; dev.pov.tv.data.MediaFlowProxy.LOGO -> "MediaFlow Proxy"; PENGUPLAY -> "PenguPlay"; CNCVERSE -> "CNCVerse"; PLAVIO -> "PlavioHD"; AIOSTREAMS -> "AIOStreams"; AddonBadges.ALTMOUNT -> "AltMount"; AddonBadges.STREAMNZB -> "StreamNZB"; AddonBadges.DEBRIDIO -> "Debridio"; AddonBadges.TORRENTIO -> "Torrentio"; AddonBadges.COMET -> "Comet"; AddonBadges.METEOR -> "Meteor"; AddonBadges.STREMTHRU -> "StremThru"; AddonBadges.JACKETT -> "Jackett"; AddonBadges.PROWLARR_TORZNAB -> "Prowlarr";in AddonBadges.NEWS_PROVIDER_IDS -> AddonBadges.NEWS_PROVIDERS.first { it.first == id }.second
+    private fun label(id: String) = when (id) { EASYNEWS -> "Easynews"; dev.pov.tv.data.MediaFlowProxy.LOGO -> "MediaFlow Proxy"; PENGUPLAY -> "PenguPlay"; CNCVERSE -> "CNCVerse"; AddonBadges.IPTV -> "IPTV"; PLAVIO -> "PlavioHD"; AIOSTREAMS -> "AIOStreams"; AddonBadges.ALTMOUNT -> "AltMount"; AddonBadges.STREAMNZB -> "StreamNZB"; AddonBadges.DEBRIDIO -> "Debridio"; AddonBadges.TORRENTIO -> "Torrentio"; AddonBadges.COMET -> "Comet"; AddonBadges.METEOR -> "Meteor"; AddonBadges.STREMTHRU -> "StremThru"; AddonBadges.JACKETT -> "Jackett"; AddonBadges.PROWLARR_TORZNAB -> "Prowlarr";in AddonBadges.NEWS_PROVIDER_IDS -> AddonBadges.NEWS_PROVIDERS.first { it.first == id }.second
         in AddonBadges.INDEXER_NAMES -> AddonBadges.INDEXER_NAMES.getValue(id)
         // Never crash on a logo id without a name (it only feeds the spoken description).
         else -> if (id in DebridServices.IDS) DebridServices.name(id) else id }
@@ -43,6 +43,7 @@ internal object PlaybackDebrid {
         PENGUPLAY -> R.drawable.pov_penguplay_logo
         dev.pov.tv.data.MediaFlowProxy.LOGO -> R.drawable.pov_mediaflow_logo
         CNCVERSE -> R.drawable.pov_cncverse_logo
+        AddonBadges.IPTV -> R.drawable.pov_iptv_logo
         PLAVIO -> R.drawable.pov_plavio_logo
         AIOSTREAMS -> R.drawable.pov_aiostreams_logo
         AddonBadges.ALTMOUNT -> R.drawable.pov_altmount_logo

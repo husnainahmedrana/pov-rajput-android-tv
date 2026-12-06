@@ -14,11 +14,14 @@ internal object SourceOrigins {
     const val EASYNEWS = "easynews"
     const val USENET = "usenet"
     const val ADDONS = "addons"
-    val IDS: List<String> get() = DebridServices.IDS + listOf(EASYNEWS, USENET, ADDONS)
+    /** Links from the viewer's IPTV sources (films, episodes and channels). */
+    const val IPTV = "iptv"
+    val IDS: List<String> get() = DebridServices.IDS + listOf(EASYNEWS, USENET, IPTV, ADDONS)
 
     fun name(id: String): String = when (id) {
         EASYNEWS -> "Easynews"
         USENET -> "Usenet"
+        IPTV -> "IPTV"
         ADDONS -> L10n.tr(R.string.t_other_add_ons, "Other add-ons")
         else -> DebridServices.name(id)
     }
@@ -39,6 +42,8 @@ internal object SourceOrigins {
         when {
             Easynews.isHost(source.directUrl) -> add(EASYNEWS)
             UsenetLinks.isNzb(source.directUrl) || source.usenet || AddonBadges.standaloneUsenet(PlaybackDebrid.addon(source)) -> add(USENET)
+            source.directUrl.isNotEmpty() && isEmpty() &&
+                (source.providerId.startsWith("iptv-") || dev.pov.tv.data.Iptv.isIptvLink(source.directUrl)) -> add(IPTV)
             source.directUrl.isNotEmpty() && isEmpty() -> add(ADDONS)
         }
     }

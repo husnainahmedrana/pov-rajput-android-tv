@@ -245,7 +245,10 @@ class PlayerActivity : Activity() {
         openCurtain()
         val reuse = InAppPlaybackSession.hasActive() &&
             (intent.getBooleanExtra("reuse_session", false) || (savedInstanceState != null && InAppPlaybackSession.matches(intent)))
-        if (!reuse && savedInstanceState == null && BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("cached_playback", false)) {
+        if (!reuse && savedInstanceState == null && BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("cached_playback", false) &&
+            // A live channel has no timeline to preview; an IPTV account often allows one connection only, and the
+            // preview decoder would be a second one.
+            !intent.getBooleanExtra("live", false) && !intent.getBooleanExtra("single_connection", false)) {
             prepareThenStart(); return
         }
         if (!reuse) startSession(savedInstanceState)
@@ -541,6 +544,14 @@ class PlayerActivity : Activity() {
         view.addView(skipPill, FrameLayout.LayoutParams(-2, dp(66), Gravity.BOTTOM or Gravity.END).apply {
             rightMargin = dp(19); bottomMargin = dp(123)
         })
+        // A live channel: its own logo takes the title logo's place (top left, and on the loading screen).
+        intent.getStringExtra("channel_logo")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { address ->
+            loadSplashImage(address, LogoCleanup::clean) {
+                // The pulsing logo alone, as for films: the name stays only for a channel without one.
+                splashLogo.setImageBitmap(it); splashLogo.visibility = View.VISIBLE; splashTitle.visibility = View.GONE
+                pauseLogoArt.setImageBitmap(withShadow(it)); updatePauseLogo(); updateControls()
+            }
+        }
         val imdb = try { intent.getStringExtra("identity")?.let { org.json.JSONObject(it).optString("imdbId") } } catch (_: Exception) { null }
         if (imdb != null && imdb.matches(Regex("tt\\d+"))) {
             loadSplashImage("https://images.metahub.space/background/medium/$imdb/img") { art.setImageBitmap(it) }
@@ -551,12 +562,12 @@ class PlayerActivity : Activity() {
         }
     }
 
-    private fun loadSplashImage(address: String, done: (android.graphics.Bitmap) -> Unit) {
+    private fun loadSplashImage(address: String, transform: (android.graphics.Bitmap) -> android.graphics.Bitmap = { it }, done: (android.graphics.Bitmap) -> Unit) {
         Thread {
             try {
                 ArtworkClient.init(applicationContext)
                 val bytes = ArtworkClient.bytes(address)
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(transform)
                 if (bitmap != null) runOnUiThread { if (!isDestroyed) done(bitmap) }
             } catch (_: Exception) { /* The title text remains on the splash. */ }
         }.start()
@@ -621,7 +632,9 @@ class PlayerActivity : Activity() {
         // A failure before the first picture: the controls (Retry, Streams) are needed after all.
         if (InAppPlaybackSession.error != null) controlsAfterLoading()
         val waiting = InAppPlaybackSession.error == null && player != null &&
-            (state == Player.STATE_BUFFERING || (state == Player.STATE_IDLE && !everReady))
+            (state == Player.STATE_BUFFERING || (state == Player.STATE_IDLE && !everReady) ||
+                // A live channel reconnecting after a drop (see InAppPlaybackSession): the loading screen, not a frozen frame.
+                (state == Player.STATE_IDLE && intent.getBooleanExtra("live", false)))
         if (!waiting) { splashHandler.removeCallbacks(showSplashLater); setSplash(false); return }
         // First load shows at once; a rebuffer waits briefly so quick seeks never flash the splash.
         if (!everReady) setSplash(true)
@@ -736,6 +749,8 @@ class PlayerActivity : Activity() {
     /** "Ends at 9:42 PM": remaining time at the current speed, added to the TV's local clock. */
     private fun updateEndTime() {
         val label = view.findViewById<TextView>(R.id.pov_end_time) ?: return
+        // A live channel has no end (LIVE shows at the end of the seek bar instead).
+        if (intent.getBooleanExtra("live", false)) { label.visibility = View.GONE; return }
         val exo = player
         val remaining = exo?.let { it.duration - it.currentPosition } ?: -1
         if (exo == null || exo.duration <= 0 || remaining <= 0) { label.visibility = View.GONE; return }
@@ -823,9 +838,18 @@ class PlayerActivity : Activity() {
         val usenet = InAppPlaybackSession.sourceAddon?.substringBefore('|') == PlaybackDebrid.USENET
         val torboxUsenet = InAppPlaybackSession.sourceAddon?.substringBefore('|') == PlaybackDebrid.TORBOX_USENET
         val deepbridUsenet = InAppPlaybackSession.sourceAddon?.substringBefore('|') == PlaybackDebrid.DEEPBRID_USENET
+        // A live channel: no clock times (the stream's few seconds of buffer are not a length); a red LIVE ends the seek bar.
+        val live = intent.getBooleanExtra("live", false)
+        if (live) {
+            view.findViewById<View>(androidx.media3.ui.R.id.exo_position)?.let { if (it.visibility != View.INVISIBLE) it.visibility = View.INVISIBLE }
+            view.findViewById<View>(androidx.media3.ui.R.id.exo_duration)?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            view.findViewById<View>(R.id.pov_live_label)?.let { if (it.visibility != View.VISIBLE) it.visibility = View.VISIBLE }
+        }
         view.findViewById<PlayerBadgeRow>(R.id.pov_media_badges)?.show(PlayerMediaBadges.from(PlayerMediaFacts.from(
             InAppPlaybackSession.mediaName, InAppPlaybackSession.mediaSize, playingFormat(C.TRACK_TYPE_VIDEO), playingFormat(C.TRACK_TYPE_AUDIO))) +
             listOfNotNull(PlayerBadge("USENET", PlayerBadgeKind.USENET).takeIf { usenet },
+                // A link from one of the viewer's IPTV sources: its badge sits with the others, not with the logos.
+                PlayerBadge("IPTV", PlayerBadgeKind.IPTV).takeIf { intent.getBooleanExtra("iptv", false) },
                 PlayerBadge("TORBOX USENET", PlayerBadgeKind.USENET).takeIf { torboxUsenet },
                 PlayerBadge("DEEPBRID USENET", PlayerBadgeKind.USENET).takeIf { deepbridUsenet }))
         speedButton.text = getString(R.string.t_speed_x, speedLabel(player?.playbackParameters?.speed ?: 1f))
