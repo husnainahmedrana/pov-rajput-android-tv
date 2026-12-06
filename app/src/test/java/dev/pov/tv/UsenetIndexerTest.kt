@@ -83,7 +83,7 @@ class UsenetIndexerTest {
             else -> rss(item("The.Show.S02E05.1080p.WEB.h264-GRP", 3_000_000_000) + item("The.Show.S02.1080p.WEB.h264-GRP", 40_000_000_000) +
                 item("Other.Show.S02E05.720p.WEB-GRP", 1_000_000_000) + item("The.Show.S02E06.1080p.WEB.h264-GRP", 3_000_000_000))
         } }
-        val found = Newznab(recorder::get, { _, _ -> 10 }) { now }.search(indexer.copy(id = "tv"), PlaybackIdentity("tt1234567", "series", "The Show", 2, 5), null, "A/1")
+        val found = Newznab(recorder::get, { _, _, _ -> 10 }) { now }.search(indexer.copy(id = "tv"), PlaybackIdentity("tt1234567", "series", "The Show", 2, 5), null, "A/1")
         // The episode itself, then the season's pack (played at this episode, sized per episode: 40 GB / 10).
         assertEquals(listOf("The.Show.S02E05.1080p.WEB.h264-GRP", "The.Show.S02.1080p.WEB.h264-GRP"), found.map { it.title })
         assertTrue(recorder.asked.any { "t=tvsearch&q=The%20Show&season=2&ep=5" in it.first })

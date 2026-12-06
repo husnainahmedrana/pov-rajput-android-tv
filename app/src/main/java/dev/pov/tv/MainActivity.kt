@@ -346,6 +346,12 @@ class MainActivity : Activity() {
         // Usenet searches in the audio language: the language and the title in it (TMDB, with the viewer's key).
         val appContext = applicationContext; val secure = store
         dev.pov.tv.data.UsenetSearch.audioLanguage = { AudioPreferences(appContext).language }
+        // Season packs' share per episode: TMDB's count too (Cinemeta often lists only the first episodes of a new season).
+        // Torznab: a title's other names (Pakistani and Indian shows are often filed under their Urdu or Hindi name).
+        dev.pov.tv.data.Torznab.alternativeTitles = { imdb, type ->
+            secure.get(TMDB_KEY).takeIf { it.isNotBlank() }?.let { TmdbCatalog(appContext, it, "US").otherTitles(imdb, type) } ?: emptyList() }
+        dev.pov.tv.data.SeasonPacks.tmdbEpisodes = { imdb, season ->
+            secure.get(TMDB_KEY).takeIf { it.isNotBlank() }?.let { TmdbCatalog(appContext, it, "US").seasonEpisodeCount(imdb, season) } }
         dev.pov.tv.data.UsenetSearch.localTitle = { imdb, type, language ->
             secure.get(TMDB_KEY).takeIf { it.isNotBlank() }?.let { TmdbCatalog(appContext, it, "US").localTitle(imdb, type, language) } }
         themePreferences = ThemePreferences(this); ThemeSpec.posterSize = themePreferences.posterSize; theme = themePreferences.selected()
@@ -935,6 +941,7 @@ class MainActivity : Activity() {
             if (DeviceLayout.tv) heroTrailer?.stop()
             body.removeCallbacks(trailerAfterScroll); body.postDelayed(trailerAfterScroll, 400)
             body.invalidate()
+            checkAutoMore()
         }
         val layout = theme.layout
         shellRoot.addView(scroller, FrameLayout.LayoutParams(-1, -1).apply {
@@ -1516,22 +1523,38 @@ class MainActivity : Activity() {
         }
     }
 
-    /** "See all" for a Home row: its whole catalog, a page at a time; "More titles" adds the next page below. */
+    /**
+     * The page's "More titles" button, pressed by itself once the page scrolls within two screens of it: lists load
+     * on as they are scrolled. The button stays as it is for a load that failed, or a press of its own.
+     */
+    private var autoMore: View? = null
+    private fun autoMore(button: View) { autoMore = button; body.post { checkAutoMore() } }
+    private fun checkAutoMore() {
+        val button = autoMore ?: return
+        if (!button.isAttachedToWindow) { autoMore = null; return }
+        if (!button.isEnabled || button.height == 0) return
+        if (topInBody(button) - scroller.scrollY > scroller.height * 2) return
+        autoMore = null; button.performClick()
+    }
+
+    /** "See all" for a Home row: its whole catalog, a page at a time, loading on as it is scrolled. */
     private fun rowGrid(shelf: CatalogApi.HomeShelf) {
         current = { rowGrid(shelf) }; val id = page(shelfTitle(shelf.title))
         val host = column(); body.addView(host)
         val seen = mutableSetOf<String>()
-        fun more(page: Int, skip: Int) {
+        /** [pressed]: the button had focus (pressed, or reached before the page loaded), so focus moves on to the new titles. */
+        fun more(page: Int, skip: Int, pressed: Boolean = false) {
             read(id, { rowPage(shelf.id, page, skip) }) { items ->
                 val fresh = items.filter { seen.add(it.type + it.imdbId) }
                 if (page == 1 && fresh.isEmpty()) { mediaGrid(shelf.items, host = host); focusAfterRender(id); return@read }
                 val before = host.childCount
                 if (fresh.isNotEmpty()) mediaGrid(fresh, host = host)
                 if (page == 1) focusAfterRender(id)
-                else (host.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
+                else if (pressed) (host.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
                 if (fresh.isNotEmpty()) host.addView(button(getString(R.string.t_more_titles)) {}.apply {
                     tag = "row-more"
-                    setOnClickListener { host.removeView(this); more(page + 1, skip + items.size) }
+                    setOnClickListener { val focused = isFocused; host.removeView(this); more(page + 1, skip + items.size, focused) }
+                    autoMore(this)
                 }, margin(180, 42, top = 20))
             }
         }
@@ -1749,7 +1772,7 @@ class MainActivity : Activity() {
             }
             toast(getString(R.string.t_x_x_from_x_added_to, chosen.size, if (chosen.size == 1) "row" else "rows", name))
             // The menu gains or loses its Live TV entry, so it is rebuilt around this page.
-            if (hadLive != liveSources().isNotEmpty()) shell()
+            if (hadLive != liveSources().isNotEmpty()) updateLiveNavigation()
             homeRowsPage()
         } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
@@ -1764,7 +1787,7 @@ class MainActivity : Activity() {
                 else confirm(getString(R.string.t_remove_x_and_its_rows_from, addon.name)) {
                     val hadLive = liveSources().isNotEmpty()
                     catalogAddons.save(catalogAddons.load().filterNot { it.id == addon.id })
-                    if (hadLive != liveSources().isNotEmpty()) shell()
+                    if (hadLive != liveSources().isNotEmpty()) updateLiveNavigation()
                     homeRows.forget("addon:${addon.id}:"); homeRowsPage()
                 }
             }.setNegativeButton(getString(R.string.t_back), null).show()
@@ -1780,7 +1803,7 @@ class MainActivity : Activity() {
         val accounts = IptvAccounts(store)
         accounts.save(accounts.load().map { if (it.id == account.id) it.copy(enabled = on) else it })
         runCatching { SourceProviders(store).let { config -> config.save(config.load().map { if (it.address == account.address) it.copy(enabled = on) else it }) } }
-        shell()
+        updateLiveNavigation()
         sourceProvidersPage("iptv-on:${account.id}")
     }
 
@@ -1938,7 +1961,7 @@ class MainActivity : Activity() {
         accounts.save(if (saved.any { it.id == account.id }) saved.map { if (it.id == account.id) account else it } else saved + account)
         registerIptv(account, summary.groups)
         toast(getString(R.string.iptv_added, account.name, summary.channels, summary.movies, summary.shows))
-        shell()
+        updateLiveNavigation()
         sourceProvidersPage("setting:${account.name}")
     }
 
@@ -1949,7 +1972,7 @@ class MainActivity : Activity() {
         runCatching { SourceProviders(store).let { config -> config.save(config.load().filterNot { it.address == account.address }) } }
         iptv.forget(account)
         toast(getString(R.string.iptv_removed, account.name))
-        shell()
+        updateLiveNavigation()
         sourceProvidersPage()
     }
 
@@ -4761,6 +4784,31 @@ class MainActivity : Activity() {
         miniPlayer?.let(InAppPlaybackSession::attachPlayerView)
     }
 
+    /**
+     * Adds or removes the menu's Live TV entry in place. Rebuilding the shell for it opened a new window, which
+     * handed focus to the page's first control for a moment. The phone's tab bar is still rebuilt.
+     */
+    private fun updateLiveNavigation() {
+        val wanted = destinations().firstOrNull { it.key == "live" }
+        val existing = navigationViews["live"]
+        if ((wanted != null) == (existing != null)) return
+        val host = navigationViews["home"]?.parent as? LinearLayout
+        if (pillBar != null || host == null) { shell(); return }
+        if (wanted == null) {
+            val hadFocus = existing?.hasFocus() == true
+            (existing?.parent as? ViewGroup)?.removeView(existing); navigationViews.remove("live")
+            if (hadFocus) navigationViews[destination]?.requestFocus()
+            return
+        }
+        // Where destinations() puts it: before the next entry already in the menu, else after the last one.
+        val keys = destinations().map { it.key }
+        val next = keys.drop(keys.indexOf("live") + 1).firstNotNullOfOrNull { key -> navigationViews[key]?.takeIf { it.parent === host } }
+        val lastEntry = (0 until host.childCount).lastOrNull { (host.getChildAt(it).tag as? String)?.startsWith("nav:") == true } ?: return
+        val top = theme.layout.navigation == NavigationPlacement.TOP_BAR
+        host.addView(navigation(wanted, top), next?.let(host::indexOfChild) ?: (lastEntry + 1),
+            if (top) LinearLayout.LayoutParams(0, dp(38), 1f) else margin(-1, 35, bottom = 4))
+    }
+
     private fun updatePlaybackNavigation(active: Boolean) {
         val existing = navigationViews["nowplaying"]
         if (active == (existing != null)) return
@@ -5053,17 +5101,28 @@ class MainActivity : Activity() {
                 catalogPage(type, skip = catalogOffsets[offsets]?.removeLastOrNull() ?: 0, genre = chosen, sort = order)
             }, margin(140, 38, top = 6))
         } else if (!withFeature) horizontalRow().addView(button(getString(R.string.t_search_movies_tv_2)) { search() }, margin(190, 38, right = 8))
-        read(id, {
+        val seen = mutableSetOf<String>()
+        // The next pages load below as the grid is scrolled (see autoMore), each under the last.
+        fun load(from: Int, pressed: Boolean = false) = read(id, {
             when {
                 query.isNotBlank() -> catalog.search(query, type)
-                tmdb -> TmdbCatalog(this, tmdbKey, tmdbRegion()).discover(type, chosen, order, skip + 1)
+                tmdb -> TmdbCatalog(this, tmdbKey, tmdbRegion()).discover(type, chosen, order, from + 1)
                 // Queued Up down: this year's Cinemeta releases, narrowed to the genre by each title's own genres.
-                order == SORT_NEWEST -> QueuedUpCatalog(this).newest(type, chosen, skip) ?: if (skip > 0) emptyList() else
+                order == SORT_NEWEST -> QueuedUpCatalog(this).newest(type, chosen, from) ?: if (from > 0) emptyList() else
                     catalog.newReleases(type).filter { chosen.isEmpty() || it.genres.any { genre -> genre.equals(chosen, true) } }
-                chosen.isEmpty() && order == CatalogApi.SORT_POPULAR -> catalog.popular(type, skip)
-                else -> catalog.discover(type, chosen, order, skip)
+                chosen.isEmpty() && order == CatalogApi.SORT_POPULAR -> catalog.popular(type, from)
+                else -> catalog.discover(type, chosen, order, from)
             }
-        }) { items ->
+        }) { loaded ->
+            val items = loaded.filter { seen.add(it.type + it.imdbId) }
+            if (from != skip) {
+                // A later page: its titles below the others, and on again unless it brought nothing new.
+                val before = body.childCount
+                if (items.isNotEmpty()) mediaGrid(items)
+                if (pressed) (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
+                if (items.isNotEmpty()) catalogMore(if (tmdb) from + 1 else from + loaded.size, ::load)
+                return@read
+            }
             if (items.isEmpty()) {
                 // No titles, so no feature to hold the filter: a plain button keeps another genre one press away.
                 if (withFeature) body.addView(button(filterLabel) { filters() }, margin(-2, 40, top = 60))
@@ -5076,11 +5135,18 @@ class MainActivity : Activity() {
                 featureShown = items.first()
             }
             mediaGrid(items)
-            if (query.isBlank() && items.isNotEmpty()) body.addView(button(getString(R.string.t_more_titles)) {
-                catalogOffsets.getOrPut(offsets) { ArrayDeque() }.addLast(skip)
-                catalogPage(type, skip = if (tmdb) skip + 1 else skip + items.size, genre = chosen, sort = order)
-            }, margin(180, 42, top = 20))
+            if (query.isBlank() && items.isNotEmpty()) catalogMore(if (tmdb) skip + 1 else skip + loaded.size, ::load)
         }
+        load(skip)
+    }
+
+    /** The "More titles" button under a grid that loads on by itself (see [autoMore]); [load] gets the next offset. */
+    private fun catalogMore(next: Int, load: (Int, Boolean) -> Unit) {
+        body.addView(button(getString(R.string.t_more_titles)) {}.apply {
+            tag = "catalog-more"
+            setOnClickListener { val focused = isFocused; body.removeView(this); load(next, focused) }
+            autoMore(this)
+        }, margin(180, 42, top = 20))
     }
 
     /** TV search: the full search page. Phones keep the search overlay (the on-screen keyboard needs the room). */
@@ -6547,9 +6613,11 @@ class MainActivity : Activity() {
             }
             val more = button(getString(R.string.t_more_titles)) {}.apply { tag = "similar-more" }
             controls.addView(more, margin(if (DeviceLayout.phone) -1 else 180, 44, top = 16))
+            autoMore(more)
             more.setOnClickListener {
                 val start = cursor ?: return@setOnClickListener
                 if (!more.isEnabled) return@setOnClickListener
+                val pressed = more.isFocused
                 more.isEnabled = false; more.text = getString(R.string.t_loading_2)
                 val excluded = items.map { it.imdbId }.toSet() + item.imdbId
                 val scroll = scroller.scrollY
@@ -6576,7 +6644,8 @@ class MainActivity : Activity() {
                             cursor = batch.nextPage; remember(); moreButton()
                             grid.post {
                                 if (id != generation) return@post
-                                if (DeviceLayout.tv) {
+                                if (DeviceLayout.tv && !pressed) Unit
+                                else if (DeviceLayout.tv) {
                                     val row = grid.getChildAt(if (additions.isNotEmpty()) firstRow else grid.childCount - 1) as? ViewGroup
                                     row?.getChildAt(if (additions.isNotEmpty()) 0 else row.childCount - 1)?.requestFocus()
                                     focusController.revealCurrent()
@@ -6632,12 +6701,18 @@ class MainActivity : Activity() {
         val key = store.get(TMDB_KEY)
         if (key.isBlank()) { body.addView(text(getString(R.string.t_connect_tmdb_in_settings_to_browse), 14, muted)); return }
         val region = tmdbRegion()
-        read(id, { TmdbCatalog(this, key, region).keywordTitles(type, topic.id, number) }) { items ->
-            if (items.isEmpty()) body.addView(text(if (number == 1) getString(R.string.t_no_titles_found_for_this_keyword) else getString(R.string.t_no_more_titles_found_for_this), 14, muted), margin(-1, -2, top = 16))
+        val seen = mutableSetOf<String>()
+        // Later pages load below as the grid is scrolled (see autoMore).
+        fun load(page: Int, pressed: Boolean = false): Unit = read(id, { TmdbCatalog(this, key, region).keywordTitles(type, topic.id, page) }) { loaded ->
+            val items = loaded.filter { seen.add(it.type + it.imdbId) }
+            if (page == number && items.isEmpty()) body.addView(text(if (number == 1) getString(R.string.t_no_titles_found_for_this_keyword) else getString(R.string.t_no_more_titles_found_for_this), 14, muted), margin(-1, -2, top = 16))
+            val before = body.childCount
             mediaGrid(items)
-            if (number > 1) body.addView(button(getString(R.string.t_previous_page)) { keywordPage(type, topic, number - 1) }, margin(180, 44, top = 12))
-            if (items.isNotEmpty() && number < 500) body.addView(button(getString(R.string.t_more_titles)) { keywordPage(type, topic, number + 1) }, margin(180, 44, top = 12))
+            if (pressed) (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
+            if (page == number && number > 1) body.addView(button(getString(R.string.t_previous_page)) { keywordPage(type, topic, number - 1) }, margin(180, 44, top = 12))
+            if (items.isNotEmpty() && page < 500) catalogMore(page + 1, ::load)
         }
+        load(number)
     }
 
     /** An actor's page: their portrait and name, then a row of their films and a row of their shows. */
@@ -9186,11 +9261,17 @@ class MainActivity : Activity() {
             usenetPage("setting:" + L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"))
         }
         val indexerOptions = optionsCard
+        // Usenet as a fallback: off, or searched only when the other links have nothing (at all, or at 4K / 1080p / 720p).
         val fallbackOnly = dev.pov.tv.data.UsenetSearch.fallbackOnly(store)
-        settingsRow(indexerOptions, getString(R.string.t_usenet_fallback), if (fallbackOnly) getString(R.string.t_on) else getString(R.string.t_off),
-            getString(R.string.t_on_your_indexers_are_searched_only),
+        val fallbackQuality = dev.pov.tv.data.UsenetSearch.fallbackQuality(store)
+        settingsRow(indexerOptions, getString(R.string.t_usenet_fallback), if (fallbackOnly) nextTierLabel(fallbackQuality) else getString(R.string.t_off),
+            getString(R.string.t_usenet_fallback_hint),
             status = fallbackOnly) {
-            if (fallbackOnly) store.remove(dev.pov.tv.data.UsenetSearch.FALLBACK_ONLY) else store.put(dev.pov.tv.data.UsenetSearch.FALLBACK_ONLY, "true")
+            // Off → nothing found → no 4K → no 1080p → no 720p → off.
+            val steps = listOf(-1, 0, 2160, 1080, 720)
+            val next = steps[(steps.indexOf(if (fallbackOnly) fallbackQuality else -1) + 1) % steps.size]
+            if (next < 0) { store.remove(dev.pov.tv.data.UsenetSearch.FALLBACK_ONLY); store.remove(dev.pov.tv.data.UsenetSearch.FALLBACK_QUALITY) }
+            else { store.put(dev.pov.tv.data.UsenetSearch.FALLBACK_ONLY, "true"); store.put(dev.pov.tv.data.UsenetSearch.FALLBACK_QUALITY, next.toString()) }
             usenetPage("setting:" + getString(R.string.t_usenet_fallback))
         }
         settingsRow(indexerOptions, getString(R.string.t_add_indexer), "", if (providers.none { it.enabled }) getString(R.string.t_add_a_news_provider_first_indexer)
@@ -10221,7 +10302,8 @@ class MainActivity : Activity() {
             // IPTV: its Live TV sources and its movie and show links, all at once (each source also has its own switch).
             settingsToggle(kinds, getString(R.string.iptv_links), getString(R.string.iptv_links_hint), iptvOn()) { on ->
                 store.put(IptvAccounts.OFF, if (on) "false" else "true")
-                shell()
+                // The menu gains or loses Live TV; the page and its focus stay as they are.
+                updateLiveNavigation()
             }
             val sources = settingsGroup(getString(R.string.t_sources), "library")
             val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
@@ -11311,7 +11393,9 @@ class MainActivity : Activity() {
                     super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
             }.apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false; setPadding(dp(4), 0, dp(4), 0) }
             chunk.forEachIndexed { index, view -> line.addView(view, LinearLayout.LayoutParams(0, -1, 1f).apply { if (index > 0) leftMargin = dp(gap) }) }
-            repeat(columns - chunk.size) { line.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(gap) }) }
+            // The spacers that fill a short row match its height too: one fixed-height child made the row (and with it
+            // every match-height cell) only as tall as that child, so a part-filled row of tiles collapsed to a line.
+            repeat(columns - chunk.size) { line.addView(View(this), LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(gap) }) }
             card.addView(line, margin(-1, -2, top = if (rowIndex == 0) 6 else gap, bottom = 0))
         }
         card.addView(View(this), margin(-1, 6))
@@ -11672,7 +11756,7 @@ class MainActivity : Activity() {
                                 val hadLive = liveSources().isNotEmpty()
                                 catalogAddons.save(catalogAddons.load().filterNot { addon -> gone.any { it.id == addon.id } })
                                 gone.forEach { homeRows.forget("addon:${it.id}:") }
-                                if (hadLive != liveSources().isNotEmpty()) shell()
+                                if (hadLive != liveSources().isNotEmpty()) updateLiveNavigation()
                             }
                             sourceProvidersPage()
                         } catch (error: Exception) { toast(uiErrorMessage(error)) }
@@ -12334,8 +12418,16 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER; tag = "shelf:$title"; contentDescription = getString(R.string.t_see_all_x, title)
                 isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true; background = rounded(withAlpha(Color.WHITE, 22), theme.layout.cornerRadiusDp)
                 setOnFocusChangeListener { view, focused ->
-                    view.background = rounded(if (focused) Color.WHITE else withAlpha(Color.WHITE, 22), theme.layout.cornerRadiusDp)
-                    setTextColor(if (focused) Color.BLACK else ink)
+                    // On the TV the row's one gliding outline moves onto See all too (its own white fill left the
+                    // outline behind, half over the next poster); elsewhere it lights up on its own.
+                    val glide = if (DeviceLayout.tv) posterGlide(view) else null
+                    if (glide != null) {
+                        glide.focusChanged(view, focused)
+                        view.background = rounded(withAlpha(Color.WHITE, if (focused) 40 else 22), theme.layout.cornerRadiusDp)
+                    } else {
+                        view.background = rounded(if (focused) Color.WHITE else withAlpha(Color.WHITE, 22), theme.layout.cornerRadiusDp)
+                        setTextColor(if (focused) Color.BLACK else ink)
+                    }
                 }
                 setOnClickListener { seeAll?.invoke() ?: navigate { shelfGrid(title, items) } }
             }, margin(110, theme.layout.cardHeightDp))

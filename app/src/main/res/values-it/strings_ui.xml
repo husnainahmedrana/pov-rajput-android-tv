@@ -1975,4 +1975,5 @@
     <string name="t_usenet_links_hint">I tuoi provider news e indexer, Easynews e link Usenet dei componenti aggiuntivi. Disattivato li nasconde tutti; non viene rimosso nulla.</string>
     <string name="t_direct_links">Link diretti</string>
     <string name="t_direct_links_hint">Componenti aggiuntivi che trasmettono link web da soli, senza debrid né Usenet (PenguPlay, CNCVerse…). Disattivato li nasconde.</string>
+    <string name="t_usenet_fallback_hint">Disattivato: i tuoi indicizzatori vengono cercati insieme a tutto il resto. Altrimenti aspettano e vengono cercati solo quando gli altri link non hanno nulla, o nulla nella qualità indicata.</string>
 </resources>

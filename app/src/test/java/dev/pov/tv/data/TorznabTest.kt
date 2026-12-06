@@ -144,7 +144,7 @@ class TorznabTest {
         // Best-seeded first is asked first; only the one the lookup answered is listed, with its hash.
         assertEquals("https://jackett.example/dl/bw/?jackett_apikey=k&path=xyz", asked.first())
         assertEquals(listOf(hash), found.map { it.infoHash })
-        assertTrue(Torznab(get, episodesIn = { _, _ -> null }).search(indexer, matrix, 1999, "test").isEmpty())
+        assertTrue(Torznab(get, episodesIn = { _, _, _ -> null }).search(indexer, matrix, 1999, "test").isEmpty())
     }
 
     @Test fun `an episode search that finds nothing falls back to the season, for private trackers' packs`() {
@@ -155,7 +155,7 @@ class TorznabTest {
             when { "t=caps" in address -> "<caps/>"; "&ep=" in address -> "<rss><channel></channel></rss>"; else -> pack }
         }
         val indexer = TorznabIndexers.create("TL", "http://prowlarr:9696/45/api", "k", TorznabIndexers.PROWLARR)
-        val found = Torznab(get, episodesIn = { _, _ -> null }).search(indexer, dark, null, "test")
+        val found = Torznab(get, episodesIn = { _, _, _ -> null }).search(indexer, dark, null, "test")
         assertEquals(listOf("d".repeat(40)), found.map { it.infoHash })
         assertTrue(asked.any { it.contains("t=tvsearch&q=Dark&season=1") && "&ep=" !in it })
         // Shows go without a TV category: trackers file them under their own (BwTorrents: Movies › WEB-DL).
@@ -168,7 +168,7 @@ class TorznabTest {
             <item><title>Dark.S01E02.1080p.WEB</title><torznab:attr name="infohash" value="${"e".repeat(40)}"/></item></channel></rss>"""
         val get: (String, String) -> String = { address, _ -> when { "t=caps" in address -> "<caps/>"; "&ep=" in address -> episode; else -> pack } }
         val indexer = TorznabIndexers.create("All", "https://jackett.example/api/v2.0/indexers/all/results/torznab/api", "k", TorznabIndexers.JACKETT)
-        val found = Torznab(get, episodesIn = { _, _ -> null }).search(indexer, dark, null, "test")
+        val found = Torznab(get, episodesIn = { _, _, _ -> null }).search(indexer, dark, null, "test")
         assertEquals(setOf("e".repeat(40), "d".repeat(40)), found.map { it.infoHash }.toSet())
         assertEquals(2, found.size)
     }
@@ -180,7 +180,7 @@ class TorznabTest {
             </channel></rss>"""
         val get: (String, String) -> String = { address, _ -> if ("t=caps" in address) "<caps/>" else feed }
         val indexer = TorznabIndexers.create("TL", "http://prowlarr:9696/45/api", "k", TorznabIndexers.PROWLARR)
-        val found = Torznab(get, episodesIn = { _, season -> if (season == 1) 10 else null }).search(indexer, dark, null, "test").associateBy { it.infoHash }
+        val found = Torznab(get, episodesIn = { _, season, _ -> if (season == 1) 10 else null }).search(indexer, dark, null, "test").associateBy { it.infoHash }
         val pack = found.getValue("d".repeat(40))
         assertTrue(pack.seasonPack)
         assertEquals(4_000_000_000L, pack.sizeBytes)
@@ -189,7 +189,7 @@ class TorznabTest {
         assertFalse(episode.seasonPack)
         assertEquals(3_000_000_000L, episode.sizeBytes)
         // Unknown episode count: the whole size stays, as before.
-        val unknown = Torznab(get, episodesIn = { _, _ -> null }).search(indexer, dark, null, "test").first { it.infoHash == "d".repeat(40) }
+        val unknown = Torznab(get, episodesIn = { _, _, _ -> null }).search(indexer, dark, null, "test").first { it.infoHash == "d".repeat(40) }
         assertFalse(unknown.seasonPack); assertEquals(40_000_000_000L, unknown.sizeBytes)
     }
 
@@ -200,5 +200,15 @@ class TorznabTest {
         val release = Torznab.parse(feed).single()
         assertTrue(release.private)
         assertEquals("TorrentLeech", release.tracker)
+    }
+    @Test fun `a show filed under its other name, with a bracket tag before the year, fits that name only`() {
+        val show = PlaybackIdentity("tt28756872", "series", "All the Love Our Hearts Carry", 1, 3)
+        val urdu = show.copy(title = "Jo Bachay Hain Sang Samait Lo")
+        val release = "Jo.Bachay.Hain.Sang.Samait.Lo.(ATLOHC).(2026).S01E01-07.2160p.Multi.NF.WEB-DL.DDP.5.1.H265-DUS"
+        assertTrue(Torznab.fits(release, urdu, null))
+        assertFalse(Torznab.fits(release, show, null))
+        // Only a tag in brackets is skipped: another word after the name is another show.
+        assertFalse(Torznab.fits("Dark.Matter.S01.1080p.WEB-GRP", PlaybackIdentity("tt5753856", "series", "Dark", 1, 2), null))
+        assertTrue(Torznab.fits("Dark.(DE).S01.1080p.WEB-GRP", PlaybackIdentity("tt5753856", "series", "Dark", 1, 2), null))
     }
 }

@@ -150,7 +150,9 @@ class Torznab(
      */
     private val lookup: ((List<Pair<String, String>>, String) -> Map<String, TorrentFiles.Meta>)? = null,
     /** Episodes in a show's season (a season pack's share per episode); injected so tests need no network. */
-    private val episodesIn: (String, Int) -> Int? = SeasonPacks::episodeCount,
+    private val episodesIn: (String, Int, Int) -> Int? = SeasonPacks::episodeCount,
+    /** The title's other names (original, local); injected so tests need no network. */
+    private val otherTitles: (PlaybackIdentity) -> List<String> = ::titlesFor,
 ) {
     /** [hash] is empty for a result with only a .torrent [link] (most private trackers); [key] names it across searches. */
     data class Release(val title: String, val hash: String, val size: Long?, val seeders: Int?, val tracker: String,
@@ -163,6 +165,12 @@ class Torznab(
         val logo = logoOf(indexer)
         val series = identity.type == "series"
         fun ask(parameters: String) = parse(get(address(indexer, parameters), agent))
+        // Its other names too (a Pakistani show is filed under its Urdu name), each as a season or name search beside the rest.
+        val others = runCatching { otherTitles(identity) }.getOrDefault(emptyList())
+        val otherSearches = others.map { other -> java.util.concurrent.CompletableFuture.supplyAsync {
+            runCatching { if (series) ask("t=tvsearch&q=${Net.encode(other)}&season=${identity.season}")
+                else ask("t=search&q=${Net.encode(listOfNotNull(other, year?.toString()).joinToString(" "))}&cat=2000") }.getOrDefault(emptyList())
+        } }
         var releases = emptyList<Release>()
         if (series) {
             // No TV category: trackers file shows under their own ones (BwTorrents puts web series under Movies ›
@@ -181,8 +189,10 @@ class Torznab(
             if (releases.isEmpty() && identity.title.isNotBlank())
                 releases = ask("t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000")
         }
-        // Aggregators match loosely even by id ("Home Before Dark S01E02" for Dark): the name must be this title's.
-        val matching = releases.filter { fits(it.title, identity, year) }.distinctBy { it.hash.ifEmpty { it.key } }
+        releases = releases + otherSearches.flatMap { runCatching { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() ?: emptyList() }
+        // Aggregators match loosely even by id ("Home Before Dark S01E02" for Dark): the name must be this title's (any of its names).
+        val matching = releases.filter { release -> fits(release.title, identity, year) || others.any { fits(release.title, identity.copy(title = it), year) } }
+            .distinctBy { it.hash.ifEmpty { it.key } }
         // Only a .torrent link: its hash from the file (remembered after the first time), best-seeded first.
         val missing = matching.filter { it.hash.isEmpty() && it.link != null }.sortedByDescending { it.seeders ?: -1 }
         val found = if (missing.isEmpty() || lookup == null) emptyMap() else lookup.invoke(missing.map { it.key to it.link!! }, agent)
@@ -195,7 +205,7 @@ class Torznab(
             .sortedByDescending { it.seeders ?: -1 }.take(limit).let { kept ->
                 // A whole season: its size is the season's, so the limit and sorting use the share per episode.
                 val packs = if (series) kept.filter { SeasonPacks.isPackFor(it.title, identity.season) } else emptyList()
-                val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season)
+                val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season, identity.episode)
                 kept.map { release -> release to episodes?.takeIf { release in packs && release.size != null } }
             }.map { (release, episodes) ->
                 val pack = episodes != null
@@ -237,6 +247,27 @@ class Torznab(
     }
 
     companion object {
+        /**
+         * A title's other names (imdb id, type in; original and alternative titles out), from TMDB when the viewer has a
+         * key; set by the app. Only names in Latin letters are searched: trackers file releases that way.
+         */
+        @Volatile var alternativeTitles: ((String, String) -> List<String>)? = null
+        private val otherNames = ConcurrentHashMap<String, List<String>>()
+        private val LATIN = Regex("""^[\p{IsLatin}0-9 .,:;'’&!?()-]+$""")
+
+        /** Up to 3 other names of [identity] in Latin letters, not its own title (kept per title). */
+        internal fun titlesFor(identity: PlaybackIdentity): List<String> {
+            if (identity.imdbId.isBlank() || identity.title.isBlank()) return emptyList()
+            val key = "${identity.imdbId}|${identity.type}"
+            otherNames[key]?.let { return it }
+            val found = runCatching { alternativeTitles?.invoke(identity.imdbId, identity.type) }.getOrNull() ?: return emptyList()
+            val own = normalize(identity.title)
+            return found.map { it.trim() }.filter { it.isNotBlank() && LATIN.matches(it) && normalize(it) != own && normalize(it).length >= 3 }
+                .distinctBy { normalize(it) }.take(3)
+                .also { if (otherNames.size > 300) otherNames.clear(); otherNames[key] = it }
+        }
+        /** A short tag in brackets ("(ATLOHC)", "[NF]") between a name and its year: not part of the name. */
+        private val BRACKET_TAG = Regex("""[(\[][A-Za-z]{2,10}[)\]]""")
         private val capsCache = ConcurrentHashMap<String, Caps>()
         private val HEX = Regex("[0-9a-f]{40}")
         private val BASE32 = Regex("[a-z2-7]{32}")
@@ -326,7 +357,7 @@ class Torznab(
         internal fun fits(release: String, identity: PlaybackIdentity, year: Int?): Boolean {
             if (identity.type != "series") return Newznab.named(release, identity, year)
             if (EpisodeFilename.isExplicitMismatch(release, identity.season, identity.episode)) return false
-            val name = normalize(release); val full = normalize(identity.title); val title = full.removePrefix("the ")
+            val name = normalize(release.replace(BRACKET_TAG, " ")); val full = normalize(identity.title); val title = full.removePrefix("the ")
             if (title.isBlank()) return false
             val candidates = if (full.startsWith("the ")) listOf(name, name.removePrefix("the ")) else listOf(name)
             val rest = candidates.firstNotNullOfOrNull { candidate ->

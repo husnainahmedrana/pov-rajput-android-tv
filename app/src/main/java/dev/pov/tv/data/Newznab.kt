@@ -19,7 +19,7 @@ class Newznab(
     /** One GET: address and User-Agent in, the body out. Injected so tests need no network. */
     private val get: (String, String) -> String = { address, agent -> fetch(address, agent, 4 * 1024 * 1024) },
     /** Episodes in a show's season (for a pack's share per episode); injected so tests need no network. */
-    private val episodesIn: (String, Int) -> Int? = SeasonPacks::episodeCount,
+    private val episodesIn: (String, Int, Int) -> Int? = SeasonPacks::episodeCount,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     /**
@@ -84,7 +84,7 @@ class Newznab(
             .distinctBy { it.link }
         // An id search can still return a whole season: keep only this episode.
         releases = releases.filter { episodeOf(it.title)?.let { (season, episode) -> season == identity.season && episode == identity.episode } == true }
-        val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season)
+        val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season, identity.episode)
         return links(indexer, releases, newsProvider) + links(indexer, packs, newsProvider, identity.season to identity.episode, episodes)
     }
 

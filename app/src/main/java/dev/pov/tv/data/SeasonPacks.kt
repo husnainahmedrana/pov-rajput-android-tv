@@ -52,10 +52,28 @@ object SeasonPacks {
     }
 
     private val counts = ConcurrentHashMap<String, Map<Int, Int>>()
+    private val tmdbCounts = ConcurrentHashMap<String, Int>()
 
-    /** How many episodes [season] of the show has (Cinemeta's episode list, kept per show); null when unknown. */
-    fun episodeCount(imdbId: String, season: Int): Int? {
+    /**
+     * TMDB's episode count for a season (set by the app when the viewer has a TMDB key; null otherwise). Cinemeta often
+     * lists only the first episode or two of a new season, which made a whole pack count as one episode.
+     */
+    @Volatile var tmdbEpisodes: ((String, Int) -> Int?)? = null
+
+    /**
+     * How many episodes [season] of the show has: the larger of Cinemeta's and TMDB's counts (kept per show), at least
+     * [atLeast] (the episode being played is in it). Null when unknown or under 2: a pack's share can't be worked out.
+     */
+    fun episodeCount(imdbId: String, season: Int, atLeast: Int = 0): Int? {
         if (!imdbId.matches(Regex("tt\\d{5,10}"))) return null
+        val cinemeta = cinemetaCount(imdbId, season) ?: 0
+        val key = "$imdbId:$season"
+        val tmdb = tmdbCounts[key] ?: runCatching { tmdbEpisodes?.invoke(imdbId, season) }.getOrNull()?.also {
+            if (tmdbCounts.size > 400) tmdbCounts.clear(); tmdbCounts[key] = it } ?: 0
+        return maxOf(cinemeta, tmdb, atLeast).takeIf { it >= 2 }
+    }
+
+    private fun cinemetaCount(imdbId: String, season: Int): Int? {
         val bySeason = counts[imdbId] ?: run {
             val videos = try { Net.publicJson("https://v3-cinemeta.strem.io/meta/series/$imdbId.json").optJSONObject("meta")?.optJSONArray("videos") } catch (_: Exception) { null }
                 ?: return null

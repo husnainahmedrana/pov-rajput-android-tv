@@ -8,6 +8,13 @@ object UsenetSearch {
     /** "true": indexers are searched only when the add-ons (and Easynews) found no links at all. Off by default. */
     const val FALLBACK_ONLY = "usenet.fallbackOnly"
     fun fallbackOnly(store: SecureStore) = store.get(FALLBACK_ONLY) == "true"
+    /**
+     * With [FALLBACK_ONLY]: the indexers are also searched when the other links have nothing at this height (2160, 1080
+     * or 720); 0 (the default) only when they found nothing at all.
+     */
+    const val FALLBACK_QUALITY = "usenet.fallbackQuality"
+    fun fallbackQuality(store: SecureStore) = store.get(FALLBACK_QUALITY).toIntOrNull()?.takeIf { it in NEXT_TIER_CHOICES } ?: 0
+    private fun fallbackEnough(store: SecureStore): (List<SourceItem>) -> Boolean = fallbackQuality(store).let { quality -> { found -> enough(found, quality) } }
 
     /**
      * With indexer priorities, the next priority is searched only when the links so far have nothing at this height
@@ -107,11 +114,11 @@ object UsenetSearch {
         val tiers = tiers(indexers)
         // One priority and no backups: every indexer is its own search, as before.
         if (tiers.size <= 1) return indexers.map { indexer ->
-            SourceResolver.IndexerSearch("indexer:${indexer.id}", indexer.name, fallback = fallbackOnly(store)) { identity -> search(indexer, identity) }
+            SourceResolver.IndexerSearch("indexer:${indexer.id}", indexer.name, fallback = fallbackOnly(store), enough = fallbackEnough(store)) { identity -> search(indexer, identity) }
         }
         val quality = nextTierQuality(store)
         val backupTier = indexers.any { it.backupOnly }
-        return listOf(SourceResolver.IndexerSearch("indexers", L10n.tr(R.string.t_usenet_indexers, "Usenet indexers"), fallback = fallbackOnly(store)) { identity ->
+        return listOf(SourceResolver.IndexerSearch("indexers", L10n.tr(R.string.t_usenet_indexers, "Usenet indexers"), fallback = fallbackOnly(store), enough = fallbackEnough(store)) { identity ->
             searchTiers(tiers, backupTier, quality) { indexer -> search(indexer, identity) }
         })
     }

@@ -279,6 +279,25 @@ class TmdbCatalog internal constructor(
             .mapNotNull { e -> e.optInt("runtime", 0).takeIf { it > 0 }?.let { e.optInt("episode_number") to it } }.toMap()
     }
 
+    /** The title's original name and its alternative titles on TMDB (empty when it isn't found there). */
+    fun otherTitles(imdbId: String, type: String): List<String> {
+        val tv = type == "series"
+        val found = json("/find/$imdbId?external_source=imdb_id").optJSONArray(if (tv) "tv_results" else "movie_results")?.optJSONObject(0) ?: return emptyList()
+        val id = found.optLong("id", -1).takeIf { it > 0 } ?: return emptyList()
+        val data = json("/${if (tv) "tv" else "movie"}/$id?append_to_response=alternative_titles")
+        val alternatives = data.optJSONObject("alternative_titles")?.optJSONArray(if (tv) "results" else "titles")
+        return listOf(data.optString(if (tv) "original_name" else "original_title")) +
+            (0 until (alternatives?.length() ?: 0)).mapNotNull { alternatives?.optJSONObject(it)?.optString("title") }
+    }
+
+    /** How many episodes TMDB lists for [season] of the show; null when it isn't known there. */
+    fun seasonEpisodeCount(imdbId: String, season: Int): Int? {
+        val id = tvId(imdbId) ?: return null
+        val seasons = json("/tv/$id").optJSONArray("seasons") ?: return null
+        return (0 until seasons.length()).mapNotNull { seasons.optJSONObject(it) }
+            .firstOrNull { it.optInt("season_number", -1) == season }?.optInt("episode_count", 0)?.takeIf { it > 0 }
+    }
+
     private fun tvId(imdbId: String): Long? {
         val found = json("/find/$imdbId?external_source=imdb_id").optJSONArray("tv_results")
         return found?.optJSONObject(0)?.optLong("id", -1)?.takeIf { it > 0 }

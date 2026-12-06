@@ -1975,4 +1975,5 @@
     <string name="t_usenet_links_hint">Deine News-Anbieter und Indexer, Easynews und Usenet-Links von Add-ons. Aus blendet alle aus; nichts wird entfernt.</string>
     <string name="t_direct_links">Direkte Links</string>
     <string name="t_direct_links_hint">Add-ons, die Weblinks selbst streamen, ohne Debrid oder Usenet (PenguPlay, CNCVerse…). Aus blendet sie aus.</string>
+    <string name="t_usenet_fallback_hint">Aus: Deine Indexer werden mit allem anderen durchsucht. Sonst warten sie und werden nur durchsucht, wenn die anderen Links gar nichts oder nichts in der angezeigten Qualität haben.</string>
 </resources>

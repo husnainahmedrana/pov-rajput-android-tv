@@ -1975,4 +1975,5 @@
     <string name="t_usenet_links_hint">Os teus fornecedores de notícias e indexadores, Easynews e ligações Usenet de extras. Desligado oculta-as todas; nada é removido.</string>
     <string name="t_direct_links">Ligações diretas</string>
     <string name="t_direct_links_hint">Extras que transmitem ligações web por si próprios, sem debrid nem Usenet (PenguPlay, CNCVerse…). Desligado oculta-as.</string>
+    <string name="t_usenet_fallback_hint">Desligado: os teus indexadores são pesquisados com tudo o resto. Caso contrário, esperam e só são pesquisados quando os outros links não têm nada, ou nada na qualidade indicada.</string>
 </resources>

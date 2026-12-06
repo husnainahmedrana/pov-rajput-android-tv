@@ -31,6 +31,8 @@ class SourceResolver internal constructor(
     class IndexerSearch(val id: String, val name: String,
                         /** Searched only when every other source has answered (or run out of time) with no links at all. */
                         val fallback: Boolean = false,
+                        /** For a fallback search: whether the links found without it are enough (by default, any at all). */
+                        val enough: (List<SourceItem>) -> Boolean = { it.isNotEmpty() },
                         val search: (PlaybackIdentity) -> List<SourceItem>)
 
     constructor(store: SecureStore, torbox: TorBoxApi) : this({ store.get("sources.endpoint") }, object : SourceTorBox {
@@ -136,8 +138,10 @@ class SourceResolver internal constructor(
             pending -= held.map { providers.size + it }.toSet()
             while (true) {
                 if (pending.isEmpty()) {
-                    // Everything else is done. Nothing found: now ask the fallback searches, each with its own time.
-                    if (held.isEmpty() || results().isNotEmpty()) break
+                    // Everything else is done. Not enough found (nothing, or nothing at the quality asked for): now ask the
+                    // fallback searches, each with its own time.
+                    val found = results()
+                    if (held.isEmpty() || held.all { extras[it].enough(found) }) break
                     val now = (System.nanoTime() - started) / 1_000_000
                     held.forEach { offset -> val index = providers.size + offset
                         pending += index; deadlines[index] = if (deadlines[index] == Long.MAX_VALUE) Long.MAX_VALUE else now + deadlines[index]; launch(offset) }

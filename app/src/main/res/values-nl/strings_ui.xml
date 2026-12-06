@@ -1975,4 +1975,5 @@
     <string name="t_usenet_links_hint">Je nieuwsproviders en indexers, Easynews en Usenet-links van add-ons. Uit verbergt ze allemaal; er wordt niets verwijderd.</string>
     <string name="t_direct_links">Directe links</string>
     <string name="t_direct_links_hint">Add-ons die zelf weblinks streamen, zonder debrid of Usenet (PenguPlay, CNCVerse…). Uit verbergt ze.</string>
+    <string name="t_usenet_fallback_hint">Uit: je indexers worden met al het andere doorzocht. Anders wachten ze en worden ze alleen doorzocht als de andere links niets hebben, of niets in de getoonde kwaliteit.</string>
 </resources>
