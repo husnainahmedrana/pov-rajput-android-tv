@@ -66,6 +66,9 @@ internal class SourceSearchPreferences(context: Context) {
         }
         edit.apply()
     }
+    /** The source's average search time in milliseconds, or -1 before its first search. */
+    fun averageMs(providerId: String): Long = speed.getLong("$providerId.avg", -1)
+
     /** "avg 3.2 s", "avg 7.4 s · late 2×", or "" before its first search. */
     fun speedLabel(providerId: String): String {
         val avg = speed.getLong("$providerId.avg", -1); val late = speed.getInt("$providerId.late", 0)

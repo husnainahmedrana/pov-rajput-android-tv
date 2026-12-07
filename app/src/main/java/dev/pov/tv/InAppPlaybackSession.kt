@@ -65,6 +65,7 @@ object InAppPlaybackSession {
     private fun trackerOutbox(id: String) = trackerOutboxes.computeIfAbsent(id) { PlaybackStore(application!!, dev.pov.tv.data.Trackers.outboxKey(id)) }
     var sourceUrl = ""
         private set
+    val hasSource get() = sourceUrl.isNotEmpty()
     private var sourceKey = ""
     private var sourceHeaders = emptyMap<String, String>()
     /** Subtitles the link's add-on sent with the stream. */
@@ -242,6 +243,8 @@ object InAppPlaybackSession {
         application = app
         UsenetSessions.online = { deviceOnline(app) }
         dev.pov.tv.data.TorrentFiles.dir = java.io.File(app.filesDir, "torrents")
+        dev.pov.tv.data.Torznab.capsFile = java.io.File(app.filesDir, "torznab-caps.json")
+        dev.pov.tv.usenet.UsenetStats.file = java.io.File(app.filesDir, "usenet-stats.json")
         history = PlaybackStore(app)
         secureStore = SecureStore(app)
         dev.pov.tv.data.MediaFlowProxy.install(secureStore)
@@ -272,6 +275,8 @@ object InAppPlaybackSession {
         if (uri == null || uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank() || uri.userInfo != null) return false
         stopInternal(notify = false)
         sourceUrl = address
+        // The player gets the IPTV account's connection to itself: file reads stop and wait until playback ends.
+        dev.pov.tv.data.IptvReads.playing = true
         easynewsSingle = false
         failedDecoders.clear(); deviceRecoveries = 0
         skipSegments = emptyList(); skipLookupFor = ""
@@ -682,6 +687,8 @@ object InAppPlaybackSession {
     fun stop() = stopInternal(notify = true)
 
     private fun stopInternal(notify: Boolean) {
+        // Usenet stats: the stream stays open for resuming, so its provider figures are saved now (off the main thread).
+        Thread { UsenetSessions.flushStats() }.start()
         val exo = player
         if (exo != null) {
             saveLocal()
@@ -706,6 +713,7 @@ object InAppPlaybackSession {
         UsenetSessions.close()
         sourceUrl = ""; sourceKey = ""; sourceHeaders = emptyMap(); streamSubtitles = emptyList(); title = ""; mediaName = ""; mediaSize = null; identity = null; debridService = null; sourceAddon = null; sourceOrigin = ""; proxied = false; playbackAccount = null; lastLinkSaved = false
         remotePercent = 0.0; error = null
+        dev.pov.tv.data.IptvReads.playing = ExternalPlayer.handedOver
         if (notify) notifyChanged()
     }
 

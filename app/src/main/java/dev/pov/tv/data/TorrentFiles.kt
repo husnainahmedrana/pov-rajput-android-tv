@@ -21,8 +21,11 @@ object TorrentFiles {
 
     /** Settings → Torznab: "false" leaves results without a hash out, as before. */
     const val SETTING = "torznab.torrentLookup"
-    /** At most this many unknown .torrent files fetched per indexer per search (best-seeded first). */
-    const val PER_SEARCH = 15
+    /**
+     * At most this many unknown .torrent files fetched per indexer per search (best-seeded first). Prowlarr fetches a
+     * tracker's files one at a time (TorrentLeech every 4 s), so 15 held that tracker's next search up for a minute.
+     */
+    const val PER_SEARCH = 6
     /**
      * How long a search waits for them (each indexer answers on its own, so only its links wait); slower ones finish in
      * the background, for the next search. Some trackers take several seconds per .torrent through Prowlarr.

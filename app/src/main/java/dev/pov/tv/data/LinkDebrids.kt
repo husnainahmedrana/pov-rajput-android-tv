@@ -10,9 +10,9 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /**
- * Real-Debrid, AllDebrid, Premiumize and Debrid-Link: an API key, a cache answer and direct HTTPS links.
+ * Real-Debrid, AllDebrid, Premiumize, Debrid-Link, Deepbrid and Torrin: an API key, a cache answer and direct HTTPS links.
  *
- * Premiumize answers cache questions up front. Real-Debrid, AllDebrid and Debrid-Link removed their
+ * Premiumize and Torrin answer cache questions up front. Real-Debrid, AllDebrid and Debrid-Link removed their
  * instant-availability APIs, so a link is checked by adding it and looking: a cached torrent is ready at
  * once, and an uncached one is removed again so a check never leaves a download behind.
  */
@@ -41,8 +41,10 @@ class LinkDebrids internal constructor(
 
     fun ownsTag(service: String, tag: String) = service in IDS && keyFor(service).let { it.isNotBlank() && tag(it) == tag }
 
-    /** Up-front cache answers; only Premiumize offers them. */
+    /** Up-front cache answers; only Premiumize and Torrin offer them. */
     fun cached(service: String, hashes: List<String>): Set<String> {
+        if (service == "torrin" && hashes.isNotEmpty()) return torrinAvailability(credential(service), hashes)
+            .filterValues { it.optBoolean("available") }.keys.map { it.lowercase(Locale.ROOT) }.toSet()
         if (service != "premiumize" || hashes.isEmpty()) return emptySet()
         val key = credential(service)
         val query = hashes.joinToString("&") { "items[]=$it" }
@@ -71,6 +73,7 @@ class LinkDebrids internal constructor(
             "premiumize" -> premiumize(key, hash)
             "debridlink" -> debridLink(key, hash)
             "deepbrid" -> deepbrid(key, hash)
+            "torrin" -> torrin(key, hash)
             else -> error(L10n.tr(R.string.t_unknown_debrid_service, "Unknown debrid service."))
         } ?: return null
         val eligible = try { EpisodeFilename.choices(files.map { VideoCandidate(it.id, it.name, it.size) }, source.title, identity) }
@@ -104,6 +107,7 @@ class LinkDebrids internal constructor(
         "premiumize" -> json(transport.get(premiumizeUrl("account/info", key), emptyMap())).optString("status") == "success"
         "debridlink" -> json(transport.get("$DEBRID_LINK/account/infos", bearer(key))).optBoolean("success")
         "deepbrid" -> json(transport.get("$DEEPBRID/user", bearer(key))).let { deepbridOk(it) && it.length() > 0 }
+        "torrin" -> json(transport.get("$TORRIN/api/me", bearer(key))).has("plan")
         else -> false
     }
 
@@ -232,6 +236,30 @@ class LinkDebrids internal constructor(
     }
 
     /**
+     * Torrin asks [hashes] in one go (POST /api/availability); each answer says whether Torrin has the torrent ready
+     * and, when it has, its files with signed HTTPS links that play as they are. Its Real-Debrid-style cache check
+     * always answers "not cached", so it isn't used.
+     */
+    private fun torrinAvailability(key: String, hashes: List<String>): Map<String, JSONObject> {
+        val body = JSONObject().put("hashes", JSONArray(hashes))
+        val answer = json(transport.json("POST", "$TORRIN/api/availability", bearer(key), body))
+        return answer.keys().asSequence().mapNotNull { hash -> answer.optJSONObject(hash)?.let { hash.lowercase(Locale.ROOT) to it } }.toMap()
+    }
+
+    /**
+     * Torrin: a torrent it has ready comes with its files' play links straight from the availability answer, so
+     * nothing is added to the account. One it doesn't have is left alone (null): no download is started.
+     */
+    private fun torrin(key: String, hash: String): List<DebridFile>? {
+        val entry = torrinAvailability(key, listOf(hash))[hash]?.takeIf { it.optBoolean("available") } ?: return null
+        val files = entry.optJSONArray("files") ?: return null
+        return (0 until files.length()).mapNotNull { files.optJSONObject(it) }.mapIndexedNotNull { index, file ->
+            val link = file.optString("url")
+            if (!isHttps(link)) null else DebridFile(index.toLong(), file.optString("file_name"), file.optLong("size"), link)
+        }.takeIf { it.isNotEmpty() }
+    }
+
+    /**
      * Deepbrid (experimental): no cache API, so the magnet is added and read for a few seconds; a cached torrent is
      * "downloaded" at once and lists one short link per file. Those links carry no names and redirect to the file, so
      * each is followed (the key goes only to Deepbrid's own host) to learn its name and size. A torrent that isn't ready,
@@ -287,6 +315,48 @@ class LinkDebrids internal constructor(
         val key = credential("deepbrid")
         return transport.follow(link, if (isDeepbridHost(link)) bearer(key) else emptyMap())?.first?.takeIf(::isHttps)
             ?: throw IllegalStateException(L10n.tr(R.string.t_deepbrid_did_not_return_a_playable, "Deepbrid did not return a playable link."))
+    }
+
+    /**
+     * Starts the torrent [hash] downloading on [service] and leaves it there: the viewer asked for it from a link's
+     * hold menu, so it plays from that service once it is ready. Nothing is removed afterwards. A private tracker's
+     * torrent goes to Debrid-Link from its .torrent; the others take a magnet.
+     */
+    fun keep(service: String, hash: String) {
+        val value = hash.lowercase(Locale.ROOT)
+        require(HASH.matches(value)) { "This source has no valid torrent hash." }
+        val name = DebridServices.name(service)
+        fun refused(message: String?) = message?.takeIf { it.isNotBlank() }?.let { "$name: $it" }
+            ?: L10n.tr(R.string.dl_not_taken_x, "%1\$s did not take this torrent.", name)
+        when (service) {
+            "realdebrid" -> {
+                val auth = bearer(credential(service))
+                val id = json(transport.form("POST", "$REAL_DEBRID/torrents/addMagnet", auth, listOf("magnet" to magnet(value)))).optString("id")
+                check(TORRENT_ID.matches(id)) { refused(null) }
+                // Real-Debrid starts once the files are chosen, which it allows after it has read the torrent.
+                val info = waitFor(KEEP_WAIT_MS) { json(transport.get("$REAL_DEBRID/torrents/info/$id", auth)).takeIf { it.optString("status") != "magnet_conversion" } }
+                    ?: throw IllegalStateException(L10n.tr(R.string.dl_rd_reading, "Real-Debrid is still reading this torrent. Pick its files on real-debrid.com to start it."))
+                if (info.optString("status") == "waiting_files_selection")
+                    transport.form("POST", "$REAL_DEBRID/torrents/selectFiles/$id", auth, listOf("files" to "all"))
+            }
+            "alldebrid" -> {
+                val magnet = allDebridData(transport.form("POST", "$ALL_DEBRID/v4/magnet/upload?agent=$AGENT", bearer(credential(service)), listOf("magnets[]" to value)))
+                    .optJSONArray("magnets")?.optJSONObject(0)
+                check(magnet != null && !magnet.has("error")) { refused(magnet?.optJSONObject("error")?.optString("message")) }
+            }
+            "premiumize" -> {
+                val response = json(transport.form("POST", premiumizeUrl("transfer/create", credential(service)), emptyMap(), listOf("src" to magnet(value))))
+                check(response.optString("status") == "success") { refused(response.optString("message")) }
+            }
+            "debridlink" -> if (TorrentFiles.isPrivate(value)) debridLinkKeep(value) else {
+                val response = json(transport.json("POST", "$DEBRID_LINK/seedbox/add", bearer(credential(service)), JSONObject().put("url", magnet(value)).put("async", true)))
+                check(response.optBoolean("success")) { refused(response.optString("error")) }
+            }
+            "deepbrid" -> deepbridKeep(value)
+            // Torrin answers with the job: ready at once when it already had it, else downloading.
+            "torrin" -> json(transport.json("POST", "$TORRIN/api/jobs", bearer(credential(service)), JSONObject().put("magnet", magnet(value))))
+            else -> error(L10n.tr(R.string.t_unknown_debrid_service, "Unknown debrid service."))
+        }
     }
 
     /**
@@ -361,7 +431,7 @@ class LinkDebrids internal constructor(
     }
 
     companion object {
-        val IDS = listOf("realdebrid", "alldebrid", "premiumize", "debridlink", "deepbrid")
+        val IDS = listOf("realdebrid", "alldebrid", "premiumize", "debridlink", "deepbrid", "torrin")
         /** Services that can only tell whether a link is cached by trying it. */
         val CHECK_ON_PLAY = setOf("realdebrid", "alldebrid", "debridlink", "deepbrid")
         /** How many links a check-on-play attempt tries before giving up. */
@@ -379,8 +449,12 @@ class LinkDebrids internal constructor(
         private const val DEBRID_LINK = "https://debrid-link.com/api/v2"
         /** Deepbrid's REST API (key from deepbrid.com/devices, sent as a Bearer token). */
         private const val DEEPBRID = "https://www.deepbrid.com/api/v1"
+        /** Torrin's own API (key "tr_…" from torrin.app/app/settings, sent as a Bearer token). */
+        private const val TORRIN = "https://api.torrin.app"
         /** A cached torrent shows as downloaded within a few seconds of the add. */
         private const val DEEPBRID_WAIT_MS = 6_000L
+        /** How long a download started from the hold menu waits for Real-Debrid to read the torrent. */
+        private const val KEEP_WAIT_MS = 12_000L
         internal fun isDeepbridHost(link: String) = try {
             java.net.URI(link).host?.lowercase()?.let { it == "deepbrid.com" || it.endsWith(".deepbrid.com") } == true
         } catch (_: Exception) { false }

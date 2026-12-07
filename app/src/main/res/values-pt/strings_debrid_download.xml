@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dl_download_on_x">Transferir no %1$s</string>
+    <string name="dl_adding_x">A adicionar ao %1$s…</string>
+    <string name="dl_added_x">Adicionado ao %1$s. Será reproduzido a partir daí quando terminar de transferir.</string>
+    <string name="dl_not_taken_x">O %1$s não aceitou este torrent.</string>
+    <string name="dl_rd_reading">O Real-Debrid ainda está a ler este torrent. Escolha os ficheiros em real-debrid.com para o iniciar.</string>
+</resources>

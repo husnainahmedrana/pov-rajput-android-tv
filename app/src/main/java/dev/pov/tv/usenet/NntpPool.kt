@@ -163,6 +163,9 @@ class NntpPool(
     override fun stats(): String = synchronized(lock) { "${live.get()}/$limit signed in · $idle idle · ${queue.count { !it.cancelled }} queued" }
     /** Decoded bytes delivered, for speed readouts. */
     val bytes = AtomicLong()
+    /** For [UsenetStats]: articles delivered and refused as missing, articles this (backup) provider rescued, decoded bytes, best speed. */
+    val statArticles = AtomicLong(); val statMissing = AtomicLong(); val statRescued = AtomicLong(); val statBytes = AtomicLong()
+    @Volatile var statBestRate = 0L
     /** Articles that arrived (when, bytes) over the last [RATE_SPAN_MS], for [lineRate]. */
     private val arrivals = ArrayDeque<Pair<Long, Int>>()
     @Volatile private var peakRate = 0L
@@ -178,6 +181,7 @@ class NntpPool(
                 val span = maxOf(1000L, now - arrivals.first().first)
                 val rate = arrivals.sumOf { it.second.toLong() } * 1000 / span
                 if (rate >= peakRate || now - peakAt > PEAK_HOLD_MS) { peakRate = rate; peakAt = now }
+                if (rate > statBestRate) statBestRate = rate
             }
         }
     }
@@ -414,6 +418,7 @@ class NntpPool(
                                 } else fetch.fail(IOException(L10n.tr(R.string.t_the_article_failed_its_checksum_after, "The article failed its checksum after retrying.")))
                             } else {
                                 bytes.addAndGet(segment.size.toLong()); noteArrival(segment.size)
+                                statArticles.incrementAndGet(); statBytes.addAndGet(segment.size.toLong())
                                 // Diagnostics (2026-11-29): where a seek's article spends its time. idle: how long its
                                 // connection had sat with nothing in flight (-1: it was queued behind another article).
                                 if (fetch.urgent && fetch.sentAt > 0) log("urgent article on connection ${fetch.connectionNumber} " +
@@ -422,7 +427,7 @@ class NntpPool(
                                 fetch.complete(segment)
                             }
                         }
-                        430, 423, 420 -> fetch.fail(MissingArticleException(fetch.messageId))
+                        430, 423, 420 -> { statMissing.incrementAndGet(); fetch.fail(MissingArticleException(fetch.messageId)) }
                         else -> { flying.addFirst(fetch); throw IOException("The news server answered $code $text") }
                     }
                 } catch (error: IOException) {
@@ -496,7 +501,7 @@ class NntpPool(
  * Several news servers in the viewer's order. An article is asked of the first; when that one doesn't have it (or
  * can't be reached), the next is asked, so a backup provider fills the holes in the main one.
  */
-class ProviderChain(private val pools: List<NntpPool>) : ArticleSource {
+class ProviderChain(internal val pools: List<NntpPool>) : ArticleSource {
     override fun stats(): String = pools.firstOrNull()?.stats().orEmpty()
     override fun lineRate(): Long = pools.maxOfOrNull { it.lineRate() } ?: 0
     override fun pingMs(): Long = pools.firstOrNull()?.pingMs() ?: 0
@@ -523,7 +528,7 @@ class ProviderChain(private val pools: List<NntpPool>) : ArticleSource {
         inner.listen { ended ->
             val segment = ended.result
             when {
-                segment != null -> { current.remove(outer); if (index > 0) { rescued.incrementAndGet(); outer.fromBackupProvider = true }; outer.complete(segment) }
+                segment != null -> { current.remove(outer); if (index > 0) { rescued.incrementAndGet(); pool.statRescued.incrementAndGet(); outer.fromBackupProvider = true }; outer.complete(segment) }
                 index + 1 < pools.size && !outer.cancelled -> ask(outer, index + 1, urgent = true)
                 else -> { current.remove(outer); outer.fail(ended.error ?: IOException(L10n.tr(R.string.t_the_article_couldn_t_be_fetched, "The article couldn't be fetched."))) }
             }

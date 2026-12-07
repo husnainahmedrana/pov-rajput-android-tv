@@ -13,10 +13,10 @@ android {
         manifestPlaceholders["appLabel"] = providers.gradleProperty("povAppLabel").orElse("Nabrio").get()
         minSdk = 26
         targetSdk = 35
-        versionCode = 98
+        versionCode = 99
         // Test builds can raise it (-PpovVersionCode=…) so a TV launcher reloads a changed icon; releases leave it alone.
         providers.gradleProperty("povVersionCode").orNull?.toIntOrNull()?.let { versionCode = it }
-        versionName = "0.4.32-rajput"
+        versionName = "0.4.33-rajput"
         testInstrumentationRunner = providers.gradleProperty("povTestRunner")
             .orElse("dev.pov.tv.PlaybackAuditInstrumentation").get()
     }
@@ -40,6 +40,8 @@ android {
     defaultConfig.buildConfigField("boolean", "USENET_TIMES", (providers.gradleProperty("povAppIdSuffix").orNull != null).toString())
     // Failed tracker scrobbles go to logcat (tag PovTracker) only in side-by-side preview builds, never in releases.
     defaultConfig.buildConfigField("boolean", "TRACKER_LOGS", (providers.gradleProperty("povAppIdSuffix").orNull != null).toString())
+    // Preview installs fill Usenet stats with sample figures when they have none, so the page can be checked.
+    defaultConfig.buildConfigField("boolean", "SAMPLE_STATS", (providers.gradleProperty("povAppIdSuffix").orNull != null).toString())
     defaultConfig.buildConfigField("String", "SEEKR_KEY", "\"${providers.gradleProperty("povSeekrKey").orNull.orEmpty()}\"")
     // Account backup server (server/backup in this repo). Forks set their own: -PpovBackupServer=https://backup.example.com
     defaultConfig.buildConfigField("String", "BACKUP_SERVER", "\"${providers.gradleProperty("povBackupServer").orElse("https://backup.rajput.cc").get()}\"")

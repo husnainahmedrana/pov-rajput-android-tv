@@ -10,6 +10,12 @@ object SourceKinds {
     const val DEBRID = "debrid"
     const val USENET = "usenet"
     const val DIRECT = "direct"
+    /**
+     * The viewer's own IPTV sources' movie and show links: plain web links too, but not "direct" add-ons. They follow
+     * the IPTV switch (and each IPTV source's own), so switching direct add-ons off doesn't hide a paid IPTV service.
+     */
+    const val IPTV = "iptv"
+    /** The kinds with a switch here; IPTV's switch is its own ([IptvAccounts.OFF]). */
     val ALL = listOf(DEBRID, USENET, DIRECT)
 
     private fun key(kind: String) = "sources.kind_off.$kind"
@@ -39,6 +45,7 @@ object SourceKinds {
             Easynews.isHost(item.directUrl) -> USENET
         item.infoHash.isNotBlank() || item.servedBy != null || item.addonCached != null || item.downloadService != null ||
             item.cachedServices.isNotEmpty() -> DEBRID
+        item.providerId.startsWith("iptv-") || Iptv.isIptvLink(item.directUrl) -> IPTV
         else -> DIRECT
     }
 }

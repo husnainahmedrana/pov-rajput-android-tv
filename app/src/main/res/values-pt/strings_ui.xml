@@ -1974,6 +1974,7 @@
     <string name="t_usenet_links">Ligações Usenet</string>
     <string name="t_usenet_links_hint">Os teus fornecedores de notícias e indexadores, Easynews e ligações Usenet de extras. Desligado oculta-as todas; nada é removido.</string>
     <string name="t_direct_links">Ligações diretas</string>
-    <string name="t_direct_links_hint">Extras que transmitem ligações web por si próprios, sem debrid nem Usenet (PenguPlay, CNCVerse…). Desligado oculta-as.</string>
+    <string name="t_direct_links_hint">Extras que transmitem ligações web por si próprios, sem debrid nem Usenet (PenguPlay, CNCVerse…). Desligado oculta-as; o teu IPTV tem o seu próprio interruptor abaixo.</string>
+    <string name="t_all_link_types_off">Todos os tipos de ligação das tuas fontes estão desligados. Liga um em Definições → Fontes → Tipos de ligação.</string>
     <string name="t_usenet_fallback_hint">Desligado: os teus indexadores são pesquisados com tudo o resto. Caso contrário, esperam e só são pesquisados quando os outros links não têm nada, ou nada na qualidade indicada.</string>
 </resources>

@@ -1974,6 +1974,7 @@
     <string name="t_usenet_links">Usenet links</string>
     <string name="t_usenet_links_hint">Your news providers and indexers, Easynews and Usenet links from add-ons. Off hides them all; nothing is removed.</string>
     <string name="t_direct_links">Direct links</string>
-    <string name="t_direct_links_hint">Add-ons that stream web links themselves, without debrid or Usenet (PenguPlay, CNCVerse…). Off hides them.</string>
+    <string name="t_direct_links_hint">Add-ons that stream web links themselves, without debrid or Usenet (PenguPlay, CNCVerse…). Off hides them; your IPTV has its own switch below.</string>
+    <string name="t_all_link_types_off">Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Link types.</string>
     <string name="t_usenet_fallback_hint">Off: your indexers are searched with everything else. Otherwise they wait, and are searched only when the other links have nothing at all, or nothing at the quality shown.</string>
 </resources>

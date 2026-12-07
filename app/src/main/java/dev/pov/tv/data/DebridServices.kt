@@ -11,6 +11,7 @@ object DebridServices {
         "premiumize" -> "Premiumize"
         "debridlink" -> "Debrid-Link"
         "deepbrid" -> "Deepbrid"
+        "torrin" -> "Torrin"
         else -> error("Unknown debrid service.")
     }
     fun credential(id: String) = when (id) { "offcloud" -> "offcloud.key"; "torbox" -> "torbox.token"; else -> "$id.key" }

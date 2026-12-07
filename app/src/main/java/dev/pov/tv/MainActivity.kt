@@ -93,6 +93,8 @@ class MainActivity : Activity() {
     private var isHome = false
     /** Home and the Movies/Shows tabs: the focused title fills the pinned feature (synopsis, backdrop, trailer). */
     private var featurePage = false
+    /** The page on screen plays no trailers behind its feature (the IPTV library). */
+    private var pageTrailersOff = false
     // Debug capture uses public discovery only; no account state or viewing history is shown.
     private var publicPreview = false
     private lateinit var anime: AnimeCatalogApi
@@ -500,6 +502,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume(); resumed = true; launchingPlayer = false
+        // Back from another app's player: IPTV file reads may run again (unless the built-in player still plays).
+        if (ExternalPlayer.handedOver) { ExternalPlayer.handedOver = false; dev.pov.tv.data.IptvReads.playing = InAppPlaybackSession.hasSource }
         // Channel up/down from the player: the next channel opens at once, and the guide's picture stays off meanwhile.
         val zap = LiveZap.pending.also { LiveZap.pending = 0 }
         if (zap != 0 && zapChannels.size > 1) {
@@ -1080,7 +1084,7 @@ class MainActivity : Activity() {
         if (target.key == "search" || target.key == "nowplaying") target.screen()
         else {
             if (target.key != "home") retainHome()
-            destination = target.key; backStack.clear(); current = target.screen; onLinksPage = false; updateCastButton(); current(); refreshNavigation()
+            destination = target.key; backStack.clear(); iptvOnly.clear(); current = target.screen; onLinksPage = false; updateCastButton(); current(); refreshNavigation()
             // The chosen page takes focus and the menu tucks away; pages still loading claim it when ready.
             if (flix && DeviceLayout.tv) body.post { if (!focusController.first()) wantsContentFocus = true }
         }
@@ -1116,17 +1120,30 @@ class MainActivity : Activity() {
 
     private class PhoneTab(val key: String, val label: String, val icon: String, val open: () -> Unit)
 
-    private fun phoneTabs(): List<PhoneTab> = listOf(
-        PhoneTab("home", getString(R.string.t_home), "home") { openTab("home") },
-        PhoneTab("search", getString(R.string.t_search), "search") { openTab("search") },
-        PhoneTab("browse", getString(R.string.t_browse), "movie") { openTab(getSharedPreferences("pov_ui", 0).getString("browse_tab", "movie") ?: "movie") },
-        PhoneTab("library", getString(R.string.t_library), "library") { openTab("library") },
-        PhoneTab("more", getString(R.string.t_more), "more") { showMoreSheet() })
+    /** Whether the tab bar's fourth tab is Live TV (there are live sources); Library then moves to More. */
+    private var pillLive = false
+
+    private fun phoneTabs(): List<PhoneTab> {
+        pillLive = !publicPreview && liveSources().isNotEmpty()
+        return listOf(
+            PhoneTab("home", getString(R.string.t_home), "home") { openTab("home") },
+            PhoneTab("search", getString(R.string.t_search), "search") { openTab("search") },
+            PhoneTab("browse", getString(R.string.t_browse), "movie") { openTab(getSharedPreferences("pov_ui", 0).getString("browse_tab", "movie") ?: "movie") },
+            if (pillLive) PhoneTab("live", getString(R.string.live_tv), "live") { openTab("live") }
+            else PhoneTab("library", getString(R.string.t_library), "library") { openTab("library") },
+            PhoneTab("more", getString(R.string.t_more), "more") { showMoreSheet() })
+    }
 
     private fun openTab(key: String) { destinations().firstOrNull { it.key == key }?.let(::openDestination) }
 
     /** Which of the five tabs the page on screen belongs to. */
-    private fun activeTab() = when (destination) { in BROWSE_KEYS -> "browse"; "wetrakr", "settings", "live" -> "more"; else -> destination }
+    private fun activeTab() = when (destination) {
+        in BROWSE_KEYS -> "browse"
+        "wetrakr", "settings" -> "more"
+        "live" -> if (pillLive) "live" else "more"
+        "library" -> if (pillLive) "more" else "library"
+        else -> destination
+    }
 
     private fun pillTab(tab: PhoneTab): View {
         val cell = LinearLayout(this).apply {
@@ -1159,7 +1176,8 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(10), dp(8), dp(10))
             background = rounded(0xFF1A1A1A.toInt(), 22)
         }
-        (listOfNotNull(("live" to getString(R.string.live_tv)).takeIf { !publicPreview && liveSources().isNotEmpty() }) +
+        // Library is here while Live TV has its place in the tab bar.
+        (listOfNotNull(("library" to getString(R.string.t_library)).takeIf { pillLive }) +
             listOf("wetrakr" to wetrakr.name, "settings" to getString(R.string.t_settings))).forEach { (key, name) ->
             val row = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), 0); isClickable = true
@@ -1303,7 +1321,7 @@ class MainActivity : Activity() {
         if (!renderingSearch) cancelAutoplayCountdown()
         homeTrailerFocus = null
         heroTrailer?.stop()
-        generation = ++pageSequence; resolvingGeneration = null; isHome = false; featurePage = false; wantsContentFocus = true; flixScrollTarget = -1
+        generation = ++pageSequence; resolvingGeneration = null; isHome = false; featurePage = false; pageTrailersOff = false; wantsContentFocus = true; flixScrollTarget = -1
         featureHandler.removeCallbacksAndMessages(null); featureShown = null; backdropArt.alpha = 1f
         bottomAligner?.let(body::removeOnLayoutChangeListener); bottomAligner = null
         for (index in 0 until body.childCount) body.getChildAt(index).animate().cancel()
@@ -1795,8 +1813,10 @@ class MainActivity : Activity() {
 
     // ---- IPTV: M3U playlists and Xtream logins, as add-ons inside the app (data/Iptv.kt) ----
 
-    private val iptv by lazy { Iptv({ IptvAccounts(store).load() }, java.io.File(cacheDir, "iptv"), switchedOn = { iptvOn() }) }
-    private fun iptvOn() = store.get(IptvAccounts.OFF) != "true"
+    private val iptv by lazy { Iptv({ IptvAccounts(store).load() }, java.io.File(cacheDir, "iptv"), switchedOn = { iptvOn() },
+        vodOn = { IptvAccounts.vodOn(store) }, prober = dev.pov.tv.data.IptvFileProbe, readFiles = { store.get(IptvAccounts.READ_FILES) != "false" }) }
+    /** The IPTV Live TV switch (films and shows have their own, [IptvAccounts.vodOn]). */
+    private fun iptvOn() = IptvAccounts.liveOn(store)
 
     /** Turns one IPTV source on or off: its Live TV source and its movie and show links together. */
     private fun setIptvEnabled(account: IptvAccount, on: Boolean) {
@@ -2021,6 +2041,38 @@ class MainActivity : Activity() {
         }.toString()).apply()
     }
 
+    // ---- Favourite categories (hold OK on a category), shown as chips in Favourites ----
+    private data class FavouriteCategory(val addonId: String, val catalogId: String, val genre: String) {
+        val key get() = "$addonId:$catalogId:$genre"
+    }
+
+    private fun favouriteCategories(): List<FavouriteCategory> = try {
+        val array = org.json.JSONArray(livePrefs.getString("favourite-categories", "[]") ?: "[]")
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }.map { FavouriteCategory(it.getString("addon"), it.getString("catalog"), it.getString("genre")) }
+    } catch (_: Exception) { emptyList() }
+
+    private fun isFavouriteCategory(addon: CatalogAddon, catalog: AddonCatalog, genre: String) =
+        favouriteCategories().any { it.addonId == addon.id && it.catalogId == catalog.id && it.genre == genre }
+
+    /** Adds the category to Favourites, or takes it out when it is there already. */
+    private fun toggleFavouriteCategory(addon: CatalogAddon, catalog: AddonCatalog, genre: String) {
+        val saved = favouriteCategories()
+        val on = saved.any { it.addonId == addon.id && it.catalogId == catalog.id && it.genre == genre }
+        val list = if (on) saved.filterNot { it.addonId == addon.id && it.catalogId == catalog.id && it.genre == genre }
+            else saved + FavouriteCategory(addon.id, catalog.id, genre)
+        livePrefs.edit().putString("favourite-categories", org.json.JSONArray().apply {
+            list.take(LIVE_FAVOURITES_MAX).forEach { put(org.json.JSONObject().put("addon", it.addonId).put("catalog", it.catalogId).put("genre", it.genre)) }
+        }.toString()).apply()
+        toast(getString(if (on) R.string.live_unfavourited else R.string.live_favourited, genre))
+    }
+
+    /** The hold-OK option that adds a category to Favourites or takes it out (none for All channels). */
+    private fun favouriteCategoryOption(addon: CatalogAddon, catalog: AddonCatalog, genre: String, changed: () -> Unit): Pair<String, () -> Unit>? =
+        if (genre.isEmpty()) null
+        else getString(if (isFavouriteCategory(addon, catalog, genre)) R.string.live_unfavourite else R.string.live_favourite) to {
+            toggleFavouriteCategory(addon, catalog, genre); changed()
+        }
+
     // ---- Hidden channels (hold OK → Hide channel), per source; brought back from the category picker ----
     private fun hiddenChannels(addon: CatalogAddon): Set<String> =
         (livePrefs.getString("hidden-channels:${addon.id}", "") ?: "").split('\n').filter { it.isNotBlank() }.toSet()
@@ -2062,12 +2114,22 @@ class MainActivity : Activity() {
         val saved = livePrefs.getString("source", "")
         // Favourite channels (from any source) are their own entry in the sources row: index LIVE_FAVOURITES shows them.
         val favourites = favouriteChannels().mapNotNull { favourite -> sources.firstOrNull { it.first.id == favourite.addonId }?.let { it.first to favourite.channel } }
+        // Favourite categories whose source is still on: each with the source's index. Read again whenever Favourites
+        // is shown, so a category added on this page is there without leaving Live TV.
+        fun readFavouriteCats() = favouriteCategories().mapNotNull { favourite ->
+            sources.indexOfFirst { it.first.id == favourite.addonId && it.second.id == favourite.catalogId }.takeIf { it >= 0 }?.let { favourite to it }
+        }
+        var favouriteCats = readFavouriteCats()
         var index = when {
-            source == LIVE_FAVOURITES || (source < 0 && saved == "favourites" && favourites.isNotEmpty()) -> LIVE_FAVOURITES
+            source == LIVE_FAVOURITES || (source < 0 && saved == "favourites" && (favourites.isNotEmpty() || favouriteCats.isNotEmpty())) -> LIVE_FAVOURITES
             source >= 0 -> source.coerceIn(0, sources.lastIndex)
             else -> sources.indexOfFirst { (addon, catalog) -> "${addon.id}:${catalog.id}" == saved }.coerceIn(0, sources.lastIndex)
         }
-        var chosen = genre.orEmpty()
+        // Opened from the menu: the category last watched in this source comes back.
+        fun genreMemory(at: Int) = "genre:${sources[at].first.id}:${sources[at].second.id}"
+        var chosen = genre ?: (if (index >= 0) livePrefs.getString(genreMemory(index), "").orEmpty() else "")
+        // In Favourites: "" = the favourite channels, else a favourite category's key. Remembered too.
+        var favouritePick = livePrefs.getString("favourites-pick", "").orEmpty().takeIf { pick -> favouriteCats.any { it.first.key == pick } }.orEmpty()
         // A source last seen in the TV Guide opens there again.
         if (source < 0 && DeviceLayout.tv && index >= 0 && hasGuide(sources[index].first) && livePrefs.getBoolean(guideViewKey(sources[index].first), false)) {
             liveGuidePage(index, chosen); return
@@ -2101,10 +2163,29 @@ class MainActivity : Activity() {
             true
         }
         var load = 0
+        fun loadChannels(addon: CatalogAddon, catalog: AddonCatalog, genre: String) {
+            val ask = ++load
+            gridHost.removeAllViews()
+            gridHost.addView(text(getString(R.string.t_loading_2), 13, muted), margin(-1, -2, top = 12))
+            worker.execute {
+                val result = runCatching { addonContent.channels(addon, catalog, genre) }
+                runOnUiThread {
+                    if (id != generation || ask != load || isDestroyed) return@runOnUiThread
+                    gridHost.removeAllViews()
+                    result.onSuccess { first -> fillChannelGrid(gridHost, addon, catalog, genre, first, id) }
+                        .onFailure { error -> gridHost.addView(text(uiErrorMessage(error as? Exception ?: Exception(error)), 14, Color.rgb(255, 185, 170)), margin(-1, -2, top = 12)) }
+                    focusAfterRender(id)
+                }
+            }
+        }
         fun loadGrid() {
             showGuideButton()
             if (index == LIVE_FAVOURITES) {
                 current = { livePage(LIVE_FAVOURITES) }
+                // A favourite category: its source's channels in that category.
+                favouriteCats.firstOrNull { it.first.key == favouritePick }?.let { (favourite, at) ->
+                    loadChannels(sources[at].first, sources[at].second, favourite.genre); return
+                }
                 load++
                 gridHost.removeAllViews()
                 if (favourites.isEmpty()) gridHost.addView(text(getString(R.string.live_favourites_empty), 14, muted), margin(-1, -2, top = 16))
@@ -2122,22 +2203,48 @@ class MainActivity : Activity() {
             }
             val (addon, catalog) = sources[index]
             current = { livePage(index, chosen) }
-            val ask = ++load
-            gridHost.removeAllViews()
-            gridHost.addView(text(getString(R.string.t_loading_2), 13, muted), margin(-1, -2, top = 12))
-            worker.execute {
-                val result = runCatching { addonContent.channels(addon, catalog, chosen) }
-                runOnUiThread {
-                    if (id != generation || ask != load || isDestroyed) return@runOnUiThread
-                    gridHost.removeAllViews()
-                    result.onSuccess { first -> fillChannelGrid(gridHost, addon, catalog, chosen, first, id) }
-                        .onFailure { error -> gridHost.addView(text(uiErrorMessage(error as? Exception ?: Exception(error)), 14, Color.rgb(255, 185, 170)), margin(-1, -2, top = 12)) }
-                    focusAfterRender(id)
-                }
-            }
+            livePrefs.edit().putString(genreMemory(index), chosen).apply()
+            loadChannels(addon, catalog, chosen)
         }
         fun showCategories() {
-            if (index == LIVE_FAVOURITES) { categoryHost.removeAllViews(); return }
+            if (index == LIVE_FAVOURITES) {
+                categoryHost.removeAllViews()
+                favouriteCats = readFavouriteCats()
+                if (favouritePick.isNotEmpty() && favouriteCats.none { it.first.key == favouritePick }) favouritePick = ""
+                if (favouriteCats.isEmpty()) return
+                val row = horizontalRow(categoryHost)
+                // The source's name is added only when the favourites come from more than one source.
+                val manySources = favouriteCats.map { it.second }.distinct().size > 1
+                fun catName(pair: Pair<FavouriteCategory, Int>) =
+                    if (manySources) "${pair.first.genre} · ${sources[pair.second].second.name}" else pair.first.genre
+                val chips = mutableListOf<Pair<String, TextView>>()
+                fun repaint() = chips.forEach { (key, view) ->
+                    view.text = label(if (key.isEmpty()) getString(R.string.live_favourites) else catName(favouriteCats.first { it.first.key == key }), key == favouritePick)
+                }
+                fun pick(key: String) {
+                    if (key == favouritePick) return
+                    favouritePick = key
+                    livePrefs.edit().putString("favourites-pick", key).apply()
+                    repaint(); loadGrid()
+                }
+                chips += "" to button("") { pick("") }.apply { tag = "live-fav-channels"; maxLines = 1 }
+                favouriteCats.forEach { pair ->
+                    val (favourite, at) = pair
+                    val chip = button("") { pick(favourite.key) }.apply { tag = "live-fav-genre:${favourite.key}"; maxLines = 1 }
+                    // Hold OK: take the category out of Favourites.
+                    chip.setOnLongClickListener {
+                        holdMenu(catName(pair), listOf(getString(R.string.live_unfavourite) to {
+                            toggleFavouriteCategory(sources[at].first, sources[at].second, favourite.genre)
+                            livePage(LIVE_FAVOURITES)
+                        }))
+                        true
+                    }
+                    chips += favourite.key to chip
+                }
+                chips.forEach { (_, view) -> row.addView(view, margin(-2, 36, right = 8)) }
+                repaint()
+                return
+            }
             val (owner0, catalog) = sources[index]
             val genres = shownGenres(owner0, catalog)
             if (chosen !in genres) chosen = if (catalog.needsGenre) genres.firstOrNull().orEmpty() else ""
@@ -2170,9 +2277,15 @@ class MainActivity : Activity() {
                 }
                 row.addView(button("☰  " + getString(R.string.live_category, allLabel(chosen)) + "  ▾") {
                     pickCategory(owner, live, names, ::allLabel, { pick(it) }) { livePage(index, chosen) }
-                }.apply { tag = "live-category"; maxLines = 1 }, margin(-2, 36, right = 12))
+                }.apply {
+                    tag = "live-category"; maxLines = 1
+                    setOnLongClickListener { favouriteCategoryOption(owner, live, chosen) {}?.let { holdMenu(allLabel(chosen), listOf(it)) }; true }
+                }, margin(-2, 36, right = 12))
                 (livePrefs.getString(recentKey, "") ?: "").split('\n').filter { it.isNotBlank() && it in genres && it != chosen }.take(4).forEach { recent ->
-                    row.addView(button(recent) { pick(recent) }.apply { tag = "live-genre:$recent"; maxLines = 1 }, margin(-2, 36, right = 8))
+                    row.addView(button(recent) { pick(recent) }.apply {
+                        tag = "live-genre:$recent"; maxLines = 1
+                        setOnLongClickListener { holdMenu(recent, listOfNotNull(favouriteCategoryOption(owner, live, recent) {})); true }
+                    }, margin(-2, 36, right = 8))
                 }
                 if (chosen.isNotEmpty() && !catalog.needsGenre) row.addView(button(getString(R.string.live_all_channels)) { pick("") }.apply { tag = "live-genre:" }, margin(-2, 36, right = 8))
                 // Hidden categories are one press away here too, not only at the bottom of the picker.
@@ -2197,6 +2310,7 @@ class MainActivity : Activity() {
                             setHiddenGenres(owner0, catalog, hiddenGenres(owner0, catalog) + name)
                             toast(getString(R.string.live_category_hidden, name)); livePage(index, if (chosen == name) "" else chosen)
                         }).takeIf { name.isNotEmpty() },
+                        favouriteCategoryOption(owner0, catalog, name) {},
                         sortGenresLabel(owner0, catalog) to { toggleGenresAz(owner0, catalog); livePage(index, chosen) }))
                     true
                 }
@@ -2217,7 +2331,7 @@ class MainActivity : Activity() {
         }
         selectSource = { at ->
             if (at != index) {
-                index = at; chosen = ""
+                index = at; chosen = livePrefs.getString(genreMemory(at), "").orEmpty()
                 val (owner, live) = sources[at]
                 livePrefs.edit().putString("source", "${owner.id}:${live.id}").putString("last-list:${owner.id}", live.id).apply()
                 refreshChips(); showCategories(); loadGrid()
@@ -2278,7 +2392,9 @@ class MainActivity : Activity() {
             listOfNotNull(getString(R.string.live_hidden_channels, hiddenChannelCount).takeIf { hiddenChannelCount > 0 })
         pickFromList(getString(R.string.live_categories_hold), items, held = { at ->
             val name = names.getOrNull(at - 1)
-            if (!name.isNullOrEmpty()) { setHiddenGenres(addon, catalog, hiddenGenres(addon, catalog) + name); toast(getString(R.string.live_category_hidden, name)); changed() }
+            if (!name.isNullOrEmpty()) holdMenu(name, listOfNotNull(
+                getString(R.string.live_hide_category) to { setHiddenGenres(addon, catalog, hiddenGenres(addon, catalog) + name); toast(getString(R.string.live_category_hidden, name)); changed() },
+                favouriteCategoryOption(addon, catalog, name) {}))
         }) { at ->
             when {
                 at == 0 -> { toggleGenresAz(addon, catalog); changed() }
@@ -2612,7 +2728,7 @@ class MainActivity : Activity() {
         }
         current = { liveGuidePage(source, chosen) }
         destination = "live"; refreshNavigation()
-        livePrefs.edit().putString("source", "${addon.id}:${catalog.id}").apply()
+        livePrefs.edit().putString("source", "${addon.id}:${catalog.id}").putString("genre:${addon.id}:${catalog.id}", chosen).apply()
         val id = page("")
         val clock = android.text.format.DateFormat.getTimeFormat(this)
         val viewKey = "${addon.id}:${catalog.id}:$chosen"
@@ -4118,7 +4234,7 @@ class MainActivity : Activity() {
         }
         return android.graphics.Rect(0, 0, heroBackdrop.width, heroBackdrop.height)
     }
-    private fun trailerPermitted() = trailerFullscreen != null || heroTrailersEnabled() && (if (DeviceLayout.phone) !featurePage else (!featurePage || (homeTrailerFocus != null && currentFocus === homeTrailerFocus))) && resumed && hasWindowFocus() && trailerHero() != null && flix &&
+    private fun trailerPermitted() = trailerFullscreen != null || !pageTrailersOff && heroTrailersEnabled() && (if (DeviceLayout.phone) !featurePage else (!featurePage || (homeTrailerFocus != null && currentFocus === homeTrailerFocus))) && resumed && hasWindowFocus() && trailerHero() != null && flix &&
         !InAppPlaybackSession.hasActive() && !isDestroyed && splash == null && navigationViews.values.none { it.hasFocus() }
 
     private val trailerAfterScroll = Runnable { refreshHeroTrailer() }
@@ -4159,7 +4275,36 @@ class MainActivity : Activity() {
             else (TrailerLanguage.videos(item, code, store.get(TMDB_KEY).takeIf { it.isNotBlank() }?.let { TmdbCatalog(this, it, tmdbRegion()) }) + english).distinct()
         }
 
+    /** IPTV library cards already matched for the feature (card id → the known title; null: none), this session. */
+    private val iptvFeatureMatches = HashMap<String, MediaItemData?>()
+    private var iptvFeaturePending: Runnable? = null
+
+    /**
+     * An IPTV library card in the feature: the known title it matches, once found, so the feature shows its backdrop,
+     * logo, synopsis and trailer (and its button opens that title). A card still unmatched shows its own poster and
+     * name; a moment's rest on it looks it up (the answer is remembered, so the card opens at once later too).
+     */
+    private fun iptvFeatureItem(item: MediaItemData): MediaItemData {
+        val (accountId, own) = AddonContent.parseItem(item.imdbId) ?: return item
+        if (!(own.startsWith("iv:") || own.startsWith("is:"))) return item
+        if (iptvFeatureMatches.containsKey(item.imdbId)) return iptvFeatureMatches[item.imdbId] ?: item
+        iptvFeaturePending?.let(body::removeCallbacks)
+        val generationNow = generation
+        iptvFeaturePending = Runnable {
+            worker.execute {
+                val match = runCatching { iptvMatch(item, accountId, own) }.getOrNull()
+                runOnUiThread {
+                    if (match != null || addonMatchPrefs.contains(item.imdbId)) iptvFeatureMatches[item.imdbId] = match
+                    if (generationNow == generation && !isDestroyed && featureShown == item && match != null) showFeature(match)
+                }
+            }
+        }.also { body.postDelayed(it, IPTV_FEATURE_DELAY_MS) }
+        return item
+    }
+
     private fun showFeature(item: MediaItemData) {
+        val matched = iptvFeatureItem(item)
+        if (matched !== item) { showFeature(matched); return }
         scheduleHeroTrailer(item)
         if (item == featureShown || isDestroyed) return
         featureShown = item
@@ -4786,14 +4931,22 @@ class MainActivity : Activity() {
 
     /**
      * Adds or removes the menu's Live TV entry in place. Rebuilding the shell for it opened a new window, which
-     * handed focus to the page's first control for a moment. The phone's tab bar is still rebuilt.
+     * handed focus to the page's first control for a moment. On the phone (rebuilding the shell blanked the page
+     * there) the tab bar's fourth tab is swapped between Live TV and Library instead.
      */
     private fun updateLiveNavigation() {
+        pillBar?.let { bar ->
+            // The phone: the fourth tab swaps between Live TV and Library, in place.
+            if (pillLive == (!publicPreview && liveSources().isNotEmpty())) return
+            listOf("home", "search", "browse", "library", "live", "more").forEach { navigationViews.remove(it) }
+            bar.removeAllViews()
+            phoneTabs().forEach { tab -> bar.addView(pillTab(tab), LinearLayout.LayoutParams(0, -1, 1f)) }
+            return
+        }
         val wanted = destinations().firstOrNull { it.key == "live" }
         val existing = navigationViews["live"]
         if ((wanted != null) == (existing != null)) return
-        val host = navigationViews["home"]?.parent as? LinearLayout
-        if (pillBar != null || host == null) { shell(); return }
+        val host = navigationViews["home"]?.parent as? LinearLayout ?: return
         if (wanted == null) {
             val hadFocus = existing?.hasFocus() == true
             (existing?.parent as? ViewGroup)?.removeView(existing); navigationViews.remove("live")
@@ -5727,7 +5880,7 @@ class MainActivity : Activity() {
         /** Chips and buttons everywhere: fully round ends (a pill) at chip height, softly rounded when taller. */
         const val CHIP_RADIUS = 20
         const val LIVE_CARD_RADIUS = 12
-        const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val SHELF_LOOP_AHEAD = 6; const val KITSU_ITEM = "kitsu:"; const val LIVE_PAGE = 60; const val LIVE_CHIPS_MAX = 12; const val LIVE_FAVOURITES = -2; const val LIVE_CARD_DP = 102; const val LIVE_FAVOURITES_MAX = 100; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
+        const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val SHELF_LOOP_AHEAD = 6; const val KITSU_ITEM = "kitsu:"; const val LIVE_PAGE = 60; const val LIVE_CHIPS_MAX = 12; const val LIVE_FAVOURITES = -2; const val LIVE_CARD_DP = 102; const val LIVE_FAVOURITES_MAX = 100; const val IPTV_LIBRARY_PAGE = 60; const val IPTV_FEATURE_DELAY_MS = 450L; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
         const val CAST_CARD_WIDTH = 132; const val CAST_PHOTO = 112
         /** Room kept for the cast row while it loads, so the details don't move when it arrives. */
         const val CAST_ROW_HEIGHT = 250
@@ -5936,7 +6089,7 @@ class MainActivity : Activity() {
     private fun details(item: MediaItemData) = detailsFor(item, null)
     private fun detailsFor(item: MediaItemData, episode: PlaybackIdentity?) {
         // A title only its add-on knows opens the add-on's own page (its details, episodes and links).
-        if (AddonContent.isItem(item.imdbId)) { addonTitlePage(item); return }
+        if (AddonContent.isItem(item.imdbId)) { if (!openIptvTitle(item)) addonTitlePage(item); return }
         current = { detailsFor(item, episode) }
         fun render(id: Int, result: MediaItemData) {
             body.removeAllViews(); hero(result, false, if (flix && result.type == "series") 3 else 0); mediaActions(result, episode)
@@ -7122,6 +7275,11 @@ class MainActivity : Activity() {
     private fun showSources(identity: PlaybackIdentity, manual: Boolean = false, autoplayNext: Boolean = false) {
         // A live channel or an add-on title: the same list, filled with that add-on's links only.
         addonLinkTargets[identityKey(identity)]?.let { target -> addonSources(identity, target); return }
+        // A title opened from an IPTV library: that IPTV source's copies only (played and tracked as the title itself).
+        iptvOnly[identity.imdbId]?.let { accountId -> IptvAccounts(store).load().firstOrNull { it.id == accountId } }?.let { account ->
+            val videoId = if (identity.type == "series") "${identity.imdbId}:${identity.season}:${identity.episode}" else identity.imdbId
+            addonSources(identity, AddonLinkTarget(account.address, account.name, identity.type, videoId, identity.title, "", false, "")); return
+        }
         current = { showSources(identity, manual) }
         onLinksPage = true; updateCastButton()
         val suffix = if (identity.type == "series") "  ·  S${identity.season} E${identity.episode}" else ""
@@ -7866,10 +8024,43 @@ class MainActivity : Activity() {
      * cached on (the preferred one first), then the connected services that can only check when played.
      */
     private fun debridMenu(source: SourceItem, identity: PlaybackIdentity, checkOnPlay: List<String>): Boolean {
-        val options = PlaybackDebrid.choices(source, checkOnPlay).map { (service, label) -> label to { resolve(source, identity, service) } }
+        val options = PlaybackDebrid.choices(source, checkOnPlay).map { (service, label) -> label to { resolve(source, identity, service) } } +
+            downloadChoices(source)
         if (options.isEmpty()) return false
         holdMenu(getString(R.string.t_play_with), options)
         return true
+    }
+
+    /**
+     * "Download on …" for a torrent link: each connected service it isn't ready on, to start it downloading there and
+     * play it from there later. A private tracker's torrent only on TorBox and Debrid-Link (they take its .torrent).
+     */
+    private fun downloadChoices(source: SourceItem): List<Pair<String, () -> Unit>> {
+        val hash = source.infoHash.lowercase(java.util.Locale.ROOT)
+        if (source.directUrl.isNotEmpty() || !hash.matches(Regex("[a-f0-9]{40}"))) return emptyList()
+        val private = dev.pov.tv.data.TorrentFiles.isPrivate(hash)
+        return DebridServices.connected(store).filter { it !in source.cachedServices }
+            .filter { !private || it == "torbox" || it == "debridlink" }
+            .map { service -> getString(R.string.dl_download_on_x, DebridServices.name(service)) to { startDownload(service, hash) } }
+    }
+
+    /** Sends the torrent to [service] to download; a message says when it was taken (or why not). The page stays as it is. */
+    private fun startDownload(service: String, hash: String) {
+        val name = DebridServices.name(service)
+        toast(getString(R.string.dl_adding_x, name))
+        worker.execute {
+            val result = runCatching {
+                when (service) {
+                    "torbox" -> { torbox.addMagnet(hash); Unit }
+                    "offcloud" -> OffcloudApi(store).keep(hash)
+                    else -> LinkDebrids(store).keep(service, hash)
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                toast(result.fold({ getString(R.string.dl_added_x, name) }, { error -> uiErrorMessage(error as? Exception ?: Exception(error)) }))
+            }
+        }
     }
 
     /**
@@ -8155,6 +8346,146 @@ class MainActivity : Activity() {
     }
 
     /**
+     * An IPTV source's films and shows (Library → IPTV · name): Movies and Shows tabs, the provider's categories as
+     * chips, and the same poster grid as the Movies and Shows pages, loading on as it is scrolled. The copies of one
+     * title (languages, qualities) are one poster.
+     */
+    private fun iptvLibraryPage(accountId: String, type: String = "movie", category: String = "") {
+        current = { iptvLibraryPage(accountId, type, category) }
+        destination = "library"; refreshNavigation()
+        val account = IptvAccounts(store).load().firstOrNull { it.id == accountId && it.xtream }
+        // Streaming layout: as on the Movies and Shows pages, a pinned feature shows the focused title (its backdrop,
+        // logo, synopsis and trailer once matched), and its filter button holds the tabs and categories.
+        val withFeature = flix && !publicPreview && account != null && account.enabled && IptvAccounts.vodOn(store)
+        val id = if (withFeature) page("").also { featurePage = true; body.setPadding(0, 0, 0, contentBottomPadding()) }
+            else page(account?.name ?: getString(R.string.t_library), getString(R.string.iptv_library_subtitle))
+        // Trailers play on a title's own page only, not as the posters are browsed here.
+        pageTrailersOff = true; heroTrailer?.stop()
+        if (account == null || !account.enabled || !IptvAccounts.vodOn(store)) {
+            body.addView(text(getString(R.string.iptv_library_off), 14, muted), margin(-1, -2, top = 12)); focusAfterRender(id); return
+        }
+        fun open(nextType: String, nextCategory: String) = iptvLibraryPage(accountId, nextType, nextCategory)
+        fun chip(label: String, selected: Boolean, action: () -> Unit) = button(if (selected) "●  $label" else label, action)
+        val tabs = listOf("movie" to getString(R.string.t_movies), "series" to getString(R.string.t_tv_shows))
+        if (withFeature) Unit
+        else if (DeviceLayout.phone) phoneTabs(tabs.map { (key, label) -> (if (key == type) "●  $label" else label) to { if (key != type) open(key, "") } })
+        else {
+            val row = horizontalRow()
+            tabs.forEach { (key, label) -> row.addView(chip(label, key == type) { if (key != type) open(key, "") }.apply { tag = "iptv-tab:$key" }, margin(-2, 38, right = 8)) }
+        }
+        val chipHost = column(); body.addView(chipHost)
+        var shown = 0
+        /** [pressed]: the More button had focus, so focus moves on to the new titles. */
+        fun show(items: List<IptvShelfItem>, pressed: Boolean) {
+            val before = body.childCount
+            if (items.isNotEmpty()) mediaGrid(items.map { iptvCard(accountId, type, it) })
+            if (pressed) (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
+            shown += items.size
+            if (items.size == IPTV_LIBRARY_PAGE) body.addView(button(getString(R.string.t_more_titles)) {}.apply {
+                tag = "catalog-more"
+                setOnClickListener {
+                    val focused = isFocused; body.removeView(this)
+                    read(id, { iptv.library(accountId, type, category, shown, IPTV_LIBRARY_PAGE) }) { show(it, focused) }
+                }
+                autoMore(this)
+            }, margin(180, 42, top = 20))
+        }
+        read(id, { iptv.libraryCategories(accountId, type) to iptv.library(accountId, type, category, 0, IPTV_LIBRARY_PAGE) }) { (categories, first) ->
+            // A category the provider has since removed: all of them instead.
+            if (category.isNotEmpty() && categories.none { it.first == category }) { open(type, ""); return@read }
+            val typeLabel = tabs.first { it.first == type }.second
+            val categoryLabel = categories.firstOrNull { it.first == category }?.second ?: getString(R.string.iptv_all_categories)
+            /** The feature's one filter button: Movies or Shows, and the category. */
+            fun filters() {
+                val options = tabs.map { (key, label) -> (if (key == type) "●  $label" else label) to { if (key != type) open(key, "") } } +
+                    (getString(R.string.live_category, categoryLabel) to {
+                        val keys = listOf("") + categories.map { it.first }
+                        val names = listOf(getString(R.string.iptv_all_categories)) + categories.map { it.second }
+                        AlertDialog.Builder(this).setTitle(typeLabel)
+                            .setSingleChoiceItems(names.toTypedArray(), keys.indexOf(category).coerceAtLeast(0)) { dialog, index ->
+                                dialog.dismiss(); if (keys[index] != category) open(type, keys[index])
+                            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+                    })
+                AlertDialog.Builder(this).setTitle(account.name)
+                    .setItems(options.map { it.first }.toTypedArray()) { _, index -> options[index].second() }
+                    .setNegativeButton(getString(R.string.t_cancel), null).show()
+            }
+            val filterLabel = "$typeLabel · $categoryLabel  ▾"
+            if (withFeature) {
+                val cards = first.map { iptvCard(accountId, type, it) }
+                if (cards.isEmpty()) body.addView(button(filterLabel) { filters() }, margin(-2, 40, top = 60))
+                else if (featureHero() == null) {
+                    // The phone has no focus to follow, so its feature turns through the first titles as Home's does.
+                    streamingHero(cards.first(), true, if (DeviceLayout.phone) cards.take(10) else emptyList(), compact = true, at = 0,
+                        extra = filterLabel to { filters() })
+                    featureShown = cards.first()
+                    showFeature(cards.first())
+                }
+            } else if (categories.isNotEmpty()) {
+                val row = horizontalRow(chipHost)
+                row.addView(chip(getString(R.string.iptv_all_categories), category.isEmpty()) { if (category.isNotEmpty()) open(type, "") }.apply { tag = "genre:" },
+                    margin(-2, 36, right = 8))
+                categories.forEach { (key, name) ->
+                    row.addView(chip(name, key == category) { if (key != category) open(type, key) }.apply { tag = "genre:$key"; maxLines = 1 }, margin(-2, 36, right = 8))
+                }
+            }
+            if (first.isEmpty()) body.addView(text(getString(R.string.iptv_library_empty), 14, muted), margin(-1, -2, top = 20))
+            show(first, false)
+            focusAfterRender(id)
+        }
+    }
+
+    /** An IPTV library title as a card: "addon|<source>|iv:<copy>" for a film, "is:<copy>" for a show. */
+    private fun iptvCard(accountId: String, type: String, item: IptvShelfItem) = MediaItemData(
+        imdbId = AddonContent.itemId(accountId, (if (type == "movie") "iv:" else "is:") + item.id), type = type, title = item.name,
+        year = item.year?.toString().orEmpty(), poster = item.poster)
+
+    /**
+     * An IPTV library title opens like any film or show: matched to it (by the provider's TMDB id, else by name and
+     * year) it opens that title's own page, whose links list every IPTV copy beside the other sources. A title that
+     * matches nothing opens the provider's own details and links. False for any other card.
+     */
+    private fun openIptvTitle(item: MediaItemData): Boolean {
+        val (accountId, own) = AddonContent.parseItem(item.imdbId) ?: return false
+        if (!(own.startsWith("iv:") || own.startsWith("is:")) || IptvAccounts(store).load().none { it.id == accountId }) return false
+        current = { detailsFor(item, null) }
+        val id = page("")
+        read(id, { iptvMatch(item, accountId, own) }) { match ->
+            if (match == null) { addonTitlePage(item); return@read }
+            // Its links (and its episodes') come from this IPTV source only, until another menu entry is opened.
+            if (iptvOnly.size > 200) iptvOnly.clear()
+            iptvOnly[match.imdbId] = accountId
+            detailsFor(match, null)
+        }
+        return true
+    }
+
+    /** Titles opened from an IPTV library (IMDb id → its IPTV source): their link lists show that source's links only. */
+    private val iptvOnly = HashMap<String, String>()
+
+    /** The known film or show an IPTV library title is, remembered on this device (as add-on titles are). Call on a worker. */
+    private fun iptvMatch(item: MediaItemData, accountId: String, own: String): MediaItemData? {
+        val type = if (own.startsWith("iv:")) "movie" else "series"
+        val saved = addonMatchPrefs.getString(item.imdbId, null)
+        if (saved == "-") return null
+        if (saved != null) {
+            val known = MediaItemData(saved.substringBefore('|'), saved.substringAfter('|', type), item.title, item.year)
+            return cachedDetails(known) ?: runCatching { fetchDetails(known) }.getOrDefault(known)
+        }
+        val tmdb = runCatching { iptv.libraryItem(accountId, type, own.substring(3)) }.getOrNull()?.tmdb.orEmpty()
+        var failed = false
+        val byTmdb = catalogAddons.imdbFromTmdb(type, tmdb)
+        val found = if (byTmdb != null) MediaItemData(byTmdb, type, item.title, item.year).let { cachedDetails(it) ?: runCatching { fetchDetails(it) }.getOrDefault(it) }
+            else runCatching { findAddonMatch(AddonMatch.cleanTitle(item.title), type, item.year) }.onFailure { failed = true }.getOrNull()
+        // A failed search is not remembered as "no match": the next visit tries again.
+        if (found != null || !failed) addonMatchPrefs.edit().apply {
+            if (addonMatchPrefs.all.size > 3000) clear()
+            putString(item.imdbId, found?.let { "${it.imdbId}|${it.type}" } ?: "-")
+        }.apply()
+        return found
+    }
+
+    /**
      * The Library: each connected debrid cloud, and each AIOStreams library among the source providers (found from
      * their manifests). With only one of them, it opens straight away.
      */
@@ -8165,10 +8496,13 @@ class MainActivity : Activity() {
         val providers = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
         val nzbLibraries = streamNzbLibraries(providers)
         val altLibraries = altMountLibraries(providers)
+        // Each Xtream IPTV source's films and shows (they follow the IPTV Sources switch).
+        val iptvLibraries = if (IptvAccounts.vodOn(store)) IptvAccounts(store).load().filter { it.enabled && it.xtream } else emptyList()
         read(id, { AioLibrary().sources(providers) }) { libraries ->
-            if (services.size + libraries.size + nzbLibraries.size + altLibraries.size == 1) {
+            if (services.size + libraries.size + nzbLibraries.size + altLibraries.size + iptvLibraries.size == 1) {
                 // Only one place to browse: open it in place of this page.
                 when {
+                    iptvLibraries.isNotEmpty() -> iptvLibraryPage(iptvLibraries.first().id)
                     libraries.isNotEmpty() -> aioLibraryPage(libraries.first())
                     nzbLibraries.isNotEmpty() -> openStreamNzbLibrary(nzbLibraries.first(), replace = true)
                     altLibraries.isNotEmpty() -> openAltMountLibrary(altLibraries.first(), replace = true)
@@ -8178,7 +8512,7 @@ class MainActivity : Activity() {
                 }
                 return@read
             }
-            if (services.isEmpty() && libraries.isEmpty() && nzbLibraries.isEmpty() && altLibraries.isEmpty()) body.addView(button(getString(R.string.t_connect_a_debrid_service_in_settings)) { navigate { debridServicesPage() } }, margin(-1, 44))
+            if (services.isEmpty() && libraries.isEmpty() && nzbLibraries.isEmpty() && altLibraries.isEmpty() && iptvLibraries.isEmpty()) body.addView(button(getString(R.string.t_connect_a_debrid_service_in_settings)) { navigate { debridServicesPage() } }, margin(-1, 44))
             services.forEach { service ->
                 body.addView(button(getString(R.string.t_x_cloud, DebridServices.name(service))) {
                     navigate { when (service) { "offcloud" -> offcloudCloud(); "premiumize" -> premiumizeCloud(null, DebridServices.name(service)); else -> cloud("torrents") } }
@@ -8190,6 +8524,10 @@ class MainActivity : Activity() {
             nzbLibraries.forEach { library ->
                 val signedIn = streamNzbToken(library.origin) != null
                 body.addView(button(getString(R.string.t_x_streamnzb_library_x, library.provider.name, if (signedIn) "" else L10n.tr(R.string.t_sign_in_2, " · sign in"))) { openStreamNzbLibrary(library) },
+                    margin(-1, 44, bottom = 8))
+            }
+            iptvLibraries.forEach { account ->
+                body.addView(button(getString(R.string.iptv_library_x, account.name)) { navigate { iptvLibraryPage(account.id) } }.apply { tag = "iptv-library:${account.id}" },
                     margin(-1, 44, bottom = 8))
             }
             altLibraries.forEach { library ->
@@ -9277,6 +9615,10 @@ class MainActivity : Activity() {
         settingsRow(indexerOptions, getString(R.string.t_add_indexer), "", if (providers.none { it.enabled }) getString(R.string.t_add_a_news_provider_first_indexer)
             else getString(R.string.t_pick_a_known_indexer_and_enter)) { chooseIndexerPreset() }
 
+        // How each indexer's releases and each provider have done lately (kept on this device only).
+        val statsCard = settingsGroup(getString(R.string.us_title), "library")
+        settingsRow(statsCard, getString(R.string.us_title), "", getString(R.string.us_row_hint)) { navigate { usenetStatsPage() } }
+
         val headerCard = settingsGroup(getString(R.string.t_indexer_headers), "library")
         val checked = store.get(UsenetHeaders.CHECKED).toLongOrNull()
         settingsRow(headerCard, getString(R.string.t_search_header), UsenetHeaders.query { store.get(it) }, getString(R.string.t_the_client_name_sent_with_indexer)) {
@@ -9287,6 +9629,349 @@ class MainActivity : Activity() {
             getString(R.string.t_moves_both_headers_to_their_tools)) { updateUsenetHeaders() }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
+    /** Usenet stats: per indexer, how its releases played; per news provider, pieces missing, rescues, data and speed. */
+    /** Indexers and providers opened on the Usenet stats page to show their detail ("i:<id>" / "p:<name>"). */
+    private val usenetStatsOpen = HashSet<String>()
+    private var usenetSampleFilled = false
+    /** The Usenet stats page's tab: "indexers" or "providers". */
+    private var usenetStatsTab = "indexers"
+    /** The Usenet stats page's period in days (1 = today), or null for all time. */
+    private var usenetStatsPeriod: Long? = dev.pov.tv.usenet.UsenetStats.DAYS
+
+    /**
+     * Settings → Usenet → Usenet stats: for indexers and for news providers, summary tiles, the top three, awards,
+     * a ranking (OK opens one's detail and its daily graphs) and side-by-side bars. Phones put the tiles two to a row.
+     */
+    private fun usenetStatsPage(focusTag: String? = null) {
+        val keepScroll = scroller.scrollY
+        current = { usenetStatsPage() }
+        destination = "settings"; refreshNavigation()
+        val period = usenetStatsPeriod
+        page(getString(R.string.us_title), when (period) {
+            null -> getString(R.string.us_subtitle_all)
+            1L -> getString(R.string.us_subtitle_today)
+            else -> getString(R.string.us_subtitle, period)
+        })
+        if (dev.pov.tv.usenet.UsenetStats.file == null) dev.pov.tv.usenet.UsenetStats.file = java.io.File(filesDir, "usenet-stats.json")
+        val searchPreferences = SourceSearchPreferences(this)
+        // Preview builds: made-up figures (once) when there are none yet, to look at the page before any Usenet playback.
+        // The stream kept open for resuming hasn't saved its provider figures yet: count them now.
+        UsenetSessions.flushStats()
+        val noIndexers = dev.pov.tv.usenet.UsenetStats.indexers(null).isEmpty()
+        val noProviders = dev.pov.tv.usenet.UsenetStats.providers(null).isEmpty()
+        if (BuildConfig.SAMPLE_STATS && !usenetSampleFilled && (noIndexers || noProviders)) {
+            usenetSampleFilled = true
+            dev.pov.tv.usenet.UsenetStats.fillSample(indexers = noIndexers, providers = noProviders)
+            if (noIndexers) listOf("indexer:sample-a" to 850L, "indexer:sample-b" to 2_300L, "indexer:sample-c" to 5_200L).forEach { (id, ms) -> searchPreferences.record(id, ms) }
+        }
+        val indexers = dev.pov.tv.usenet.UsenetStats.indexers(period)
+        val providers = dev.pov.tv.usenet.UsenetStats.providers(period)
+        // The period: every figure below follows it (the daily graphs always show the last 30 days).
+        val periods = listOf<Pair<Long?, Int>>(1L to R.string.us_period_today, 7L to R.string.us_period_week,
+            dev.pov.tv.usenet.UsenetStats.DAYS to R.string.us_period_month, null to R.string.us_period_all)
+        fun chip(label: String, chosen: Boolean, key: String, pick: () -> Unit) = text(label, 13, if (chosen) Color.BLACK else ink, true).apply {
+            tag = key; gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8)); isClickable = true
+            background = rounded(if (chosen) Color.WHITE else withAlpha(Color.WHITE, 20), 18)
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv
+            setOnFocusChangeListener { view, focused ->
+                view.foreground = if (focused) FocusRingDrawable(if (flix) Color.WHITE else accent, dp(18).toFloat(), true, dp(1).toFloat()) else null
+            }
+            setOnClickListener { if (!chosen) { pick(); usenetStatsPage(key) } }
+        }.pressable(18)
+        val tabRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        listOf("indexers" to R.string.t_indexers, "providers" to R.string.t_news_providers).forEachIndexed { index, (tab, label) ->
+            tabRow.addView(chip(getString(label), tab == usenetStatsTab, "stat-tab:$tab") { usenetStatsTab = tab }, margin(-2, -2).apply { if (index > 0) leftMargin = dp(8) })
+        }
+        // The period is one button at the end of the tab row ("30 days ▾"); it opens a short menu of the periods.
+        val periodLabel = getString(periods.first { it.first == period }.second)
+        val periodButton = text("$periodLabel  \u25BE", 13, ink, true).apply {
+            tag = "stat-period"; gravity = Gravity.CENTER; contentDescription = periodLabel
+            setPadding(dp(16), dp(8), dp(14), dp(8)); isClickable = true
+            background = rounded(Color.TRANSPARENT, 18, withAlpha(Color.WHITE, 60))
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv
+            setOnFocusChangeListener { view, focused ->
+                view.foreground = if (focused) FocusRingDrawable(if (flix) Color.WHITE else accent, dp(18).toFloat(), true, dp(1).toFloat()) else null
+            }
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setSingleChoiceItems(periods.map { getString(it.second) }.toTypedArray(), periods.indexOfFirst { it.first == period }) { dialog, picked ->
+                    dialog.dismiss()
+                    if (periods[picked].first != period) { usenetStatsPeriod = periods[picked].first; usenetStatsPage("stat-period") }
+                }.show()
+            }
+        }.pressable(18)
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(tabRow, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(periodButton, margin(-2, -2).apply { leftMargin = dp(10) })
+        body.addView(bar, margin(-1, -2, top = 4, bottom = 4))
+        val locale = java.util.Locale.getDefault()
+        fun seconds(ms: Long) = String.format(locale, "%.1f s", ms / 1000.0)
+        fun share(perMille: Long) = String.format(locale, "%.1f%%", perMille / 10.0)
+        fun mbits(rate: Long) = "${rate * 8 / 1_000_000} Mbit/s"
+        fun grade(good: Boolean, fair: Boolean) = when { good -> USENET_PLAYED; fair -> USENET_MISSING; else -> USENET_GRAB }
+        fun searchMs(indexer: dev.pov.tv.usenet.UsenetStats.IndexerSummary) =
+            searchPreferences.averageMs(if (indexer.id == "easynews") "easynews" else "indexer:${indexer.id}")
+
+        if (usenetStatsTab == "indexers") {
+            // Indexers.
+            if (indexers.isEmpty()) statEmpty() else {
+                val total = indexers.sumOf { it.total }
+                val searched = indexers.map { searchMs(it) }.filter { it >= 0 }
+                statTiles(listOf(
+                    StatTile(getString(R.string.us_tile_releases), String.format(locale, "%,d", total), USENET_DATA),
+                    StatTile(getString(R.string.us_tile_worked), "${indexers.sumOf { it.played } * 100 / total}%", USENET_PLAYED),
+                    StatTile(getString(R.string.us_tile_nzb_failed), "${indexers.sumOf { it.grabFailed }}", USENET_GRAB),
+                    StatTile(getString(R.string.us_tile_search), if (searched.isEmpty()) "–" else seconds(searched.average().toLong()), USENET_MISSING)))
+                // Ranked by how often its releases played, trusted more as it has more of them.
+                val ranked = indexers.sortedWith(compareByDescending<dev.pov.tv.usenet.UsenetStats.IndexerSummary> { it.worked * minOf(it.total, 5) }.thenByDescending { it.total })
+                val qualified = ranked.filter { it.total >= 3 }
+                if (qualified.size >= 2) statPodium(qualified.take(3).map { it.name to getString(R.string.us_worked, it.worked) })
+                val fastest = indexers.filter { searchMs(it) >= 0 }.minByOrNull { searchMs(it) }
+                statTiles(listOfNotNull(
+                    qualified.maxByOrNull { it.worked }?.let { StatTile(getString(R.string.us_award_reliable), it.name, USENET_PLAYED, getString(R.string.us_worked, it.worked)) },
+                    fastest?.let { StatTile(getString(R.string.us_award_fastest), it.name, USENET_MISSING, seconds(searchMs(it))) },
+                    indexers.maxByOrNull { it.total }?.let { StatTile(getString(R.string.us_award_busiest), it.name, USENET_DATA, getString(R.string.us_releases, it.total)) }))
+                val rankCard = statCard(getString(R.string.us_rankings))
+                ranked.forEachIndexed { index, indexer ->
+                    statRankRow(rankCard, "i:${indexer.id}", index + 1, indexer.name, getString(R.string.us_releases, indexer.total),
+                        getString(R.string.us_worked, indexer.worked), indexer.worked / 100f, grade(indexer.worked >= 80, indexer.worked >= 50)) { detail ->
+                        val outcomes = listOf(indexer.played, indexer.missing, indexer.broke, indexer.grabFailed, indexer.other)
+                        val colours = listOf(USENET_PLAYED, USENET_MISSING, USENET_BROKE, USENET_GRAB, USENET_OTHER)
+                        detail.addView(UsenetShareBar(this, outcomes.zip(colours), dp(1).toFloat(), withAlpha(Color.WHITE, 20)), margin(-1, 10, bottom = 8))
+                        detail.addView(statLegend(colours, listOf(R.string.us_legend_played, R.string.us_legend_missing, R.string.us_legend_broke, R.string.us_legend_grab, R.string.us_legend_other)
+                            .map { getString(it) }.zip(outcomes).filter { it.second > 0 }.map { (name, count) -> "$name $count" }, outcomes.map { it > 0 }))
+                        listOf(
+                            getString(R.string.us_played, indexer.played),
+                            if (indexer.missing > 0) getString(R.string.us_missing_pieces, indexer.missing) else "",
+                            if (indexer.broke > 0) getString(R.string.us_broke, indexer.broke) else "",
+                            if (indexer.grabFailed > 0) getString(R.string.us_grab_failed, indexer.grabFailed) else "",
+                            if (indexer.other > 0) getString(R.string.us_other_failed, indexer.other) else "",
+                            searchMs(indexer).takeIf { it >= 0 }?.let { "${getString(R.string.us_tile_search)} ${seconds(it)}" }.orEmpty()
+                        ).filter { it.isNotBlank() }.joinToString(" · ").let { detail.addView(text(it, 11, muted), margin(-1, -2, top = 6)) }
+                    }
+                }
+                val compare = statCard(getString(R.string.us_compare))
+                statBars(compare, getString(R.string.us_compare_worked), ranked.map { StatBar(it.name, it.worked / 100f, grade(it.worked >= 80, it.worked >= 50), "${it.worked}%") })
+                if (searched.isNotEmpty()) {
+                    val slowest = searched.max().coerceAtLeast(1)
+                    statBars(compare, getString(R.string.us_search_speed), indexers.filter { searchMs(it) >= 0 }.sortedBy { searchMs(it) }.map {
+                        val ms = searchMs(it); StatBar(it.name, ms / slowest.toFloat(), grade(ms < 1_500, ms < 4_000), seconds(ms))
+                    })
+                }
+                val most = ranked.maxOf { it.total }.coerceAtLeast(1)
+                statBars(compare, getString(R.string.us_compare_share), ranked.sortedByDescending { it.total }.map {
+                    StatBar(it.name, it.total / most.toFloat(), USENET_DATA, "${it.total} (${it.total * 100 / total}%)")
+                })
+            }
+        } else {
+            // News providers.
+            if (providers.isEmpty()) statEmpty() else {
+                val pieces = providers.sumOf { it.articles + it.missing }
+                val bytes = providers.sumOf { it.bytes }
+                statTiles(listOf(
+                    StatTile(getString(R.string.us_tile_pieces), String.format(locale, "%,d", pieces), USENET_DATA),
+                    StatTile(getString(R.string.us_tile_data), dev.pov.tv.data.SourceMetadata.sizeLabel(bytes), USENET_PLAYED),
+                    StatTile(getString(R.string.us_tile_missing), share(if (pieces == 0L) 0 else providers.sumOf { it.missing } * 1000 / pieces), USENET_MISSING),
+                    StatTile(getString(R.string.us_tile_best_speed), mbits(providers.maxOf { it.bestRate }), USENET_BROKE)))
+                // Ranked by the share of pieces it had, then by speed; the top three need a fair number of pieces asked.
+                val ranked = providers.sortedWith(compareBy<dev.pov.tv.usenet.UsenetStats.ProviderSummary> { it.missingPerMille }.thenByDescending { it.bestRate })
+                val qualified = ranked.filter { it.articles + it.missing >= 1_000 }
+                if (qualified.size >= 2) statPodium(qualified.take(3).map { it.name to getString(R.string.us_missing_share, share(it.missingPerMille)) })
+                statTiles(listOfNotNull(
+                    qualified.minByOrNull { it.missingPerMille }?.let { StatTile(getString(R.string.us_award_complete), it.name, USENET_PLAYED, getString(R.string.us_missing_share, share(it.missingPerMille))) },
+                    providers.maxByOrNull { it.bestRate }?.takeIf { it.bestRate > 0 }?.let { StatTile(getString(R.string.us_award_fastest), it.name, USENET_MISSING, mbits(it.bestRate)) },
+                    providers.maxByOrNull { it.bytes }?.let { StatTile(getString(R.string.us_award_data), it.name, USENET_DATA, dev.pov.tv.data.SourceMetadata.sizeLabel(it.bytes)) },
+                    providers.maxByOrNull { it.rescued }?.takeIf { it.rescued > 0 }?.let { StatTile(getString(R.string.us_award_backup), it.name, USENET_BROKE, getString(R.string.us_rescued, it.rescued)) }))
+                val rankCard = statCard(getString(R.string.us_rankings))
+                ranked.forEachIndexed { index, provider ->
+                    val sub = listOf(getString(R.string.us_pieces, String.format(locale, "%,d", provider.articles + provider.missing)),
+                        dev.pov.tv.data.SourceMetadata.sizeLabel(provider.bytes)).joinToString(" · ")
+                    statRankRow(rankCard, "p:${provider.name}", index + 1, provider.name, sub, getString(R.string.us_missing_share, share(provider.missingPerMille)),
+                        1f - provider.missingPerMille / 1000f, grade(provider.missingPerMille < 10, provider.missingPerMille < 50)) { detail ->
+                        // Each day's data and missing share, so a provider getting worse shows as a change, not just a total.
+                        val daily = dev.pov.tv.usenet.UsenetStats.daily(provider.name)
+                        fun chart(title: String, values: List<Float>, colour: Int) {
+                            detail.addView(text(title, 11, muted), margin(-1, -2, top = 8, bottom = 6))
+                            detail.addView(UsenetDayChart(this, values, colour, dp(1).toFloat(), withAlpha(Color.WHITE, 22), muted,
+                                getString(R.string.us_chart_days_ago, dev.pov.tv.usenet.UsenetStats.DAYS.toInt()), getString(R.string.us_chart_today)), margin(-1, 64))
+                        }
+                        chart(getString(R.string.us_chart_data, dev.pov.tv.data.SourceMetadata.sizeLabel(daily.maxOf { it.bytes })), daily.map { it.bytes.toFloat() }, USENET_DATA)
+                        if (provider.missing > 0) {
+                            val missing = daily.map { it.missingPercent }
+                            chart(getString(R.string.us_chart_missing, String.format(locale, "%.1f%%", missing.maxOrNull() ?: 0f)), missing, USENET_MISSING)
+                        }
+                        listOf(
+                            if (provider.bestRate > 0) getString(R.string.us_best_speed, provider.bestRate * 8 / 1_000_000) else "",
+                            if (provider.rescued > 0) getString(R.string.us_rescued, provider.rescued) else ""
+                        ).filter { it.isNotBlank() }.joinToString(" · ").takeIf { it.isNotBlank() }?.let { detail.addView(text(it, 11, muted), margin(-1, -2, top = 8)) }
+                    }
+                }
+                val compare = statCard(getString(R.string.us_compare))
+                val fastest = providers.maxOf { it.bestRate }.coerceAtLeast(1)
+                if (providers.any { it.bestRate > 0 }) statBars(compare, getString(R.string.us_tile_best_speed), providers.sortedByDescending { it.bestRate }.map {
+                    StatBar(it.name, it.bestRate / fastest.toFloat(), USENET_BROKE, mbits(it.bestRate))
+                })
+                val worst = ranked.maxOf { it.missingPerMille }.coerceAtLeast(1)
+                statBars(compare, getString(R.string.us_tile_missing), ranked.map {
+                    StatBar(it.name, it.missingPerMille / worst.toFloat(), grade(it.missingPerMille < 10, it.missingPerMille < 50), share(it.missingPerMille))
+                })
+                val most = providers.maxOf { it.bytes }.coerceAtLeast(1)
+                statBars(compare, getString(R.string.us_compare_data), providers.sortedByDescending { it.bytes }.map {
+                    StatBar(it.name, it.bytes / most.toFloat(), USENET_DATA, "${dev.pov.tv.data.SourceMetadata.sizeLabel(it.bytes)} (${if (bytes == 0L) 0 else it.bytes * 100 / bytes}%)")
+                })
+            }
+        }
+
+        val resetCard = settingsGroup("", null, heading = false)
+        settingsRow(resetCard, getString(R.string.us_reset), "", getString(R.string.us_reset_hint), danger = true) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.us_reset)).setMessage(getString(R.string.us_reset_confirm))
+                .setPositiveButton(getString(R.string.us_reset)) { _, _ -> dev.pov.tv.usenet.UsenetStats.reset(); usenetStatsOpen.clear(); usenetStatsPage() }
+                .setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        body.addView(View(this), margin(-1, 24))
+        if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
+    private class StatTile(val label: String, val value: String, val colour: Int, val note: String = "")
+    private class StatBar(val name: String, val fraction: Float, val colour: Int, val label: String)
+
+    /** A stats block the remote can stop on (so the page scrolls through it), with the settings focus look. */
+    private fun statFocusable(view: View, radius: Int = 12) {
+        view.isFocusable = true; view.isFocusableInTouchMode = DeviceLayout.tv
+        val rest = view.background
+        view.setOnFocusChangeListener { v, focused ->
+            v.foreground = if (focused) FocusRingDrawable(if (flix) Color.WHITE else accent, dp(radius).toFloat(), true, dp(1).toFloat()) else null
+            v.background = if (focused) rounded(withAlpha(Color.WHITE, if (flix) 30 else 22), radius) else rest
+        }
+    }
+
+    private fun statEmpty() {
+        val card = settingsGroup("", null, heading = false)
+        settingsRow(card, getString(R.string.us_nothing_yet), "", getString(R.string.us_nothing_yet_hint)) {}
+    }
+
+    private fun statCard(title: String): LinearLayout {
+        val card = column().apply { background = rounded(if (flix) withAlpha(Color.WHITE, 13) else panel, 12); setPadding(dp(4), dp(10), dp(4), dp(6)) }
+        card.addView(text(title.uppercase(), 10, muted, true).apply { letterSpacing = 0.1f }, margin(-1, -2, bottom = 4).apply { leftMargin = dp(14) })
+        body.addView(card, margin(-1, -2, top = 12))
+        return card
+    }
+
+    /** Tiles side by side: four to a row on TV, two on a phone. A [StatTile.note] adds a third line (awards). */
+    private fun statTiles(tiles: List<StatTile>) {
+        if (tiles.isEmpty()) return
+        val perRow = if (DeviceLayout.phone) 2 else maxOf(tiles.size, 3)
+        tiles.chunked(perRow).forEach { chunk ->
+            val row = LinearLayout(this)
+            chunk.forEachIndexed { index, tile ->
+                val cell = column().apply { background = rounded(if (flix) withAlpha(Color.WHITE, 13) else panel, 12); setPadding(dp(14), dp(12), dp(14), dp(12)) }
+                val label = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                label.addView(View(this).apply { background = rounded(tile.colour, 4) }, margin(8, 8, right = 7))
+                label.addView(text(tile.label, 11, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                cell.addView(label)
+                cell.addView(text(tile.value, if (tile.note.isEmpty()) 20 else 15, ink, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 6))
+                if (tile.note.isNotEmpty()) cell.addView(text(tile.note, 11, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 2))
+                cell.contentDescription = listOf(tile.label, tile.value, tile.note).filter { it.isNotBlank() }.joinToString(", ")
+                statFocusable(cell)
+                row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) leftMargin = dp(10) })
+            }
+            // A short last row keeps the tile width of the rows above.
+            repeat(perRow - chunk.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(10) }) }
+            body.addView(row, margin(-1, -2, top = 10))
+        }
+    }
+
+    /** The top three as a podium: first in the middle and tallest, second on the left, third on the right. */
+    private fun statPodium(entries: List<Pair<String, String>>) {
+        val medals = listOf(0xFFF5C542.toInt(), 0xFFC8CDD6.toInt(), 0xFFE08A4C.toInt())
+        val places = listOf(R.string.us_place_1, R.string.us_place_2, R.string.us_place_3)
+        val heights = if (DeviceLayout.phone) listOf(132, 112, 98) else listOf(150, 124, 106)
+        val row = LinearLayout(this).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL }
+        listOf(1, 0, 2).filter { it < entries.size }.forEachIndexed { slot, place ->
+            val (name, value) = entries[place]
+            val step = column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM; setPadding(dp(10), dp(10), dp(10), dp(12))
+                background = rounded(withAlpha(medals[place], 26), 14, withAlpha(medals[place], 110))
+            }
+            step.addView(text(getString(places[place]), if (place == 0) 15 else 13, medals[place], true).apply { gravity = Gravity.CENTER })
+            step.addView(text(name, if (place == 0) 15 else 13, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 6))
+            step.addView(text(value, 11, muted).apply { gravity = Gravity.CENTER; maxLines = 1 }, margin(-1, -2, top = 3))
+            step.contentDescription = "${getString(places[place])}, $name, $value"
+            statFocusable(step, 14)
+            row.addView(step, LinearLayout.LayoutParams(0, dp(heights[place]), 1f).apply { if (slot > 0) leftMargin = dp(10) })
+        }
+        val width = if (DeviceLayout.phone) -1 else dp(620)
+        body.addView(row, LinearLayout.LayoutParams(width, -2).apply { topMargin = dp(14); gravity = Gravity.CENTER_HORIZONTAL })
+    }
+
+    /** "● Played 4   ● Missing pieces 1 …" for the outcomes that happened. */
+    private fun statLegend(colours: List<Int>, labels: List<String>, shown: List<Boolean>): TextView = TextView(this).apply {
+        textSize = 11f; setTextColor(muted); setLineSpacing(dp(3).toFloat(), 1f)
+        val used = colours.filterIndexed { index, _ -> shown[index] }
+        text = android.text.SpannableStringBuilder().also { legend ->
+            labels.forEachIndexed { index, label ->
+                if (index > 0) legend.append("   ")
+                val start = legend.length; legend.append("● ")
+                legend.setSpan(android.text.style.ForegroundColorSpan(used[index]), start, start + 1, 0)
+                legend.append(label.replace(' ', ' '))
+            }
+        }
+    }
+
+    /**
+     * One ranked indexer or provider: place, name, its main figure with a small bar in its grade colour. OK (a tap on
+     * a phone) opens or closes its detail, built by [detail], right under it.
+     */
+    private fun statRankRow(card: LinearLayout, key: String, rank: Int, name: String, sub: String, value: String, fraction: Float, colour: Int,
+                            detail: (LinearLayout) -> Unit) {
+        val open = key in usenetStatsOpen
+        settingsDivider(card)
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(11), dp(12), dp(11))
+            isClickable = true; tag = "setting:stat:$key"; contentDescription = "$rank. $name, $value"
+        }
+        row.addView(text("#$rank", 13, if (rank <= 3) ink else muted, true), LinearLayout.LayoutParams(dp(38), -2))
+        val copy = column()
+        copy.addView(text(name, 14, ink, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(text(sub, 11, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 3))
+        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        val figure = column().apply { gravity = Gravity.END }
+        figure.addView(text(value, 12, colour, true).apply { gravity = Gravity.END; maxLines = 1 })
+        figure.addView(UsenetShareBar(this, listOf((fraction.coerceIn(0f, 1f) * 1000).toInt() to colour, ((1f - fraction.coerceIn(0f, 1f)) * 1000).toInt() to Color.TRANSPARENT),
+            dp(1).toFloat(), withAlpha(Color.WHITE, 20)), margin(if (DeviceLayout.phone) 72 else 110, 6, top = 5))
+        row.addView(figure, margin(-2, -2).apply { leftMargin = dp(12) })
+        row.addView(text(if (open) "⌃" else "⌄", 14, muted, true), margin(-2, -2).apply { leftMargin = dp(12) })
+        statFocusable(row, 9)
+        row.setOnClickListener {
+            if (!usenetStatsOpen.remove(key)) usenetStatsOpen += key
+            usenetStatsPage("setting:stat:$key")
+        }
+        card.addView(row.pressable(9), margin(-1, -2))
+        if (open) {
+            val box = column().apply { setPadding(dp(52), 0, dp(14), dp(12)) }
+            detail(box)
+            card.addView(box, margin(-1, -2))
+        }
+    }
+
+    /** Side-by-side bars under a small title: one line per indexer or provider, the longest bar the full width. */
+    private fun statBars(card: LinearLayout, title: String, bars: List<StatBar>) {
+        if (bars.isEmpty()) return
+        val block = column().apply { setPadding(dp(14), dp(8), dp(12), dp(8)); contentDescription = title }
+        block.addView(text(title, 11, muted, true), margin(-1, -2, bottom = 6))
+        bars.forEach { bar ->
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
+            line.addView(text(bar.name, 12, ink).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(dp(if (DeviceLayout.phone) 96 else 170), -2))
+            val fraction = bar.fraction.coerceIn(0.03f, 1f)
+            line.addView(UsenetShareBar(this, listOf((fraction * 1000).toInt() to bar.colour, ((1f - fraction) * 1000).toInt() to Color.TRANSPARENT), dp(1).toFloat(), withAlpha(Color.WHITE, 20)),
+                LinearLayout.LayoutParams(0, dp(8), 1f))
+            line.addView(text(bar.label, 11, muted, true).apply { gravity = Gravity.END; maxLines = 1 }, LinearLayout.LayoutParams(dp(if (DeviceLayout.phone) 84 else 120), -2))
+            block.addView(line)
+        }
+        statFocusable(block, 9)
+        card.addView(block, margin(-1, -2))
     }
 
     private fun saveNewsProviders(providers: List<NewsProvider>, focus: String? = null) {
@@ -9816,7 +10501,7 @@ class MainActivity : Activity() {
     private fun torznabKindName(kind: String) = when (kind) { TorznabIndexers.JACKETT -> "Jackett"; TorznabIndexers.PROWLARR -> "Prowlarr"; else -> "Torznab" }
 
     private fun saveTorznab(indexers: List<TorznabIndexer>, focus: String? = null) {
-        try { TorznabIndexers(store).save(indexers); torznabPage(focus) } catch (error: Exception) { toast(uiErrorMessage(error)) }
+        try { TorznabIndexers(store).save(indexers); dev.pov.tv.data.Torznab.results.clear(); torznabPage(focus) } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
 
     private fun torznabActions(indexer: TorznabIndexer) {
@@ -10299,11 +10984,17 @@ class MainActivity : Activity() {
                     SourceKinds.setEnabled(store, kind, on)
                 }
             }
-            // IPTV: its Live TV sources and its movie and show links, all at once (each source also has its own switch).
+            // IPTV: two switches, its Live TV channels and its film and show links (each source also has its own switch).
+            // Both change in place: the page, its scroll and focus stay as they are.
             settingsToggle(kinds, getString(R.string.iptv_links), getString(R.string.iptv_links_hint), iptvOn()) { on ->
+                // The films switch keeps its own state from now on, whatever it followed before.
+                if (store.get(IptvAccounts.VOD_OFF).isBlank()) store.put(IptvAccounts.VOD_OFF, if (IptvAccounts.vodOn(store)) "false" else "true")
                 store.put(IptvAccounts.OFF, if (on) "false" else "true")
-                // The menu gains or loses Live TV; the page and its focus stay as they are.
+                // The menu gains or loses Live TV in place.
                 updateLiveNavigation()
+            }
+            settingsToggle(kinds, getString(R.string.iptv_vod_links), getString(R.string.iptv_vod_links_hint), IptvAccounts.vodOn(store)) { on ->
+                store.put(IptvAccounts.VOD_OFF, if (on) "false" else "true")
             }
             val sources = settingsGroup(getString(R.string.t_sources), "library")
             val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
@@ -11622,12 +12313,12 @@ class MainActivity : Activity() {
         val iptvColumns = mutableListOf<List<View?>>()
         IptvAccounts(store).load().forEach { account ->
             settingsDivider(iptvGroup)
-            val on = account.enabled && iptvOn()
+            val on = account.enabled && (iptvOn() || IptvAccounts.vodOn(store))
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)) }
             val copy = column()
             copy.addView(text(account.name, 14, if (on) ink else muted, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             val details = listOf(
-                getString(if (!iptvOn()) R.string.iptv_all_off else if (account.enabled) R.string.t_on else R.string.t_off),
+                getString(if (!iptvOn() && !IptvAccounts.vodOn(store)) R.string.iptv_all_off else if (account.enabled) R.string.t_on else R.string.t_off),
                 getString(if (account.xtream) R.string.iptv_kind_xtream else R.string.iptv_kind_m3u),
                 runCatching { java.net.URI(account.server).host }.getOrNull().orEmpty()).filter(String::isNotBlank).joinToString(" · ")
             copy.addView(text(details, 11, if (on) 0xFF46D369.toInt() else muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 2))
@@ -11645,6 +12336,10 @@ class MainActivity : Activity() {
         }
         linkColumns(iptvColumns)
         settingsRow(iptvGroup, getString(R.string.iptv_add), "", getString(R.string.iptv_add_hint)) { navigate { iptvEditPage(null) } }
+        // Some providers are strict about connections: off, films show only what the provider's details say.
+        settingsToggle(iptvGroup, getString(R.string.iptv_read_files), getString(R.string.iptv_read_files_hint), store.get(IptvAccounts.READ_FILES) != "false") { on ->
+            store.put(IptvAccounts.READ_FILES, if (on) "true" else "false")
+        }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
     }

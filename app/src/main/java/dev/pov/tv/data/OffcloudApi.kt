@@ -83,6 +83,25 @@ class OffcloudApi internal constructor(
         return hashes.filterIndexed { index, _ -> response.optJSONObject(index)?.optBoolean("cached", false) == true }.toSet()
     }
 
+    /**
+     * Starts the torrent [hash] downloading to the Offcloud cloud (a link's hold menu) without waiting for it. The
+     * transfer is remembered, so playing the link later picks it up instead of starting another.
+     */
+    fun keep(hash: String) {
+        val value = hash.lowercase(Locale.ROOT)
+        require(Regex("[a-f0-9]{40}").matches(value)) { "This source has no valid torrent hash." }
+        val key = credential()
+        synchronized(transferLock) {
+            checkCurrent(key)
+            if (synchronized(lock) { account.transfers().optString(value) }.isNotBlank()) return
+            val created = call("cloud", key, JSONObject().put("url", "magnet:?xt=urn:btih:$value")) as? JSONObject
+                ?: throw IllegalStateException(L10n.tr(R.string.t_offcloud_did_not_return_a_transfer, "Offcloud did not return a transfer."))
+            val id = created.optString("requestId")
+            require(REQUEST_ID.matches(id)) { "Offcloud did not return a valid transfer identifier." }
+            synchronized(lock) { if (account.key() == key) account.save(key, account.transfers().put(value, id)) }
+        }
+    }
+
     fun prepare(source: SourceItem, identity: PlaybackIdentity): PreparedSource.OffcloudFiles {
         val hash = source.infoHash.lowercase(Locale.ROOT)
         require(Regex("[a-f0-9]{40}").matches(hash)) { "This source has no valid torrent hash." }

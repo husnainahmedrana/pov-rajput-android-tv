@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dl_download_on_x">Download on %1$s</string>
+    <string name="dl_adding_x">Adding to %1$s…</string>
+    <string name="dl_added_x">Added to %1$s. It plays from there once it has downloaded.</string>
+    <string name="dl_not_taken_x">%1$s did not take this torrent.</string>
+    <string name="dl_rd_reading">Real-Debrid is still reading this torrent. Pick its files on real-debrid.com to start it.</string>
+</resources>

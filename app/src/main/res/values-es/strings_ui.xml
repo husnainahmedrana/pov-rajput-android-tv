@@ -1974,6 +1974,7 @@
     <string name="t_usenet_links">Enlaces Usenet</string>
     <string name="t_usenet_links_hint">Tus proveedores de noticias e indexadores, Easynews y enlaces Usenet de complementos. Desactivado los oculta todos; no se borra nada.</string>
     <string name="t_direct_links">Enlaces directos</string>
-    <string name="t_direct_links_hint">Complementos que transmiten enlaces web por sí mismos, sin debrid ni Usenet (PenguPlay, CNCVerse…). Desactivado los oculta.</string>
+    <string name="t_direct_links_hint">Complementos que transmiten enlaces web por sí mismos, sin debrid ni Usenet (PenguPlay, CNCVerse…). Desactivado los oculta; tu IPTV tiene su propio interruptor abajo.</string>
+    <string name="t_all_link_types_off">Todos los tipos de enlace de tus fuentes están desactivados. Activa uno en Ajustes → Fuentes → Tipos de enlace.</string>
     <string name="t_usenet_fallback_hint">Desactivado: tus indexadores se buscan con todo lo demás. Si no, esperan y solo se buscan cuando los otros enlaces no tienen nada, o nada en la calidad indicada.</string>
 </resources>

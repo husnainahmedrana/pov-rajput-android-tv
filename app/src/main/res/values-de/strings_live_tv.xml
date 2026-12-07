@@ -66,8 +66,12 @@
     <string name="iptv_count_channels">Sender %1$s</string>
     <string name="iptv_count_films">Filme %1$s</string>
     <string name="iptv_count_shows">Serien %1$s</string>
-    <string name="iptv_links">IPTV</string>
-    <string name="iptv_links_hint">Live-TV-Sender sowie Film- und Serienlinks aus deinen IPTV-Quellen</string>
+    <string name="iptv_links">IPTV Live</string>
+    <string name="iptv_links_hint">Sender und TV-Programm aus deinen IPTV-Quellen</string>
+    <string name="iptv_vod_links">IPTV-Quellen</string>
+    <string name="iptv_vod_links_hint">IPTV-Links auf Film- und Serienseiten und deine IPTV-Mediathek</string>
+    <string name="iptv_read_files">Größe und Qualität aus Dateien lesen</string>
+    <string name="iptv_read_files_hint">Für Filme ohne diese Angaben: öffnet kurz die Datei, nur wenn eine Verbindung frei ist</string>
     <string name="iptv_all_off">IPTV aus</string>
     <string name="iptv_edit_short">Bearbeiten</string>
     <string name="live_category">Kategorie: %1$s</string>
@@ -93,7 +97,7 @@
     <string name="live_category_hidden">%1$s ausgeblendet</string>
     <string name="live_category_shown">%1$s wieder eingeblendet</string>
     <string name="live_hide_category">Kategorie ausblenden</string>
-    <string name="live_categories_hold">Kategorien · OK halten zum Ausblenden</string>
+    <string name="live_categories_hold">Kategorien · OK halten zum Ausblenden oder als Favorit</string>
     <string name="live_preview_follows">Vorschau: folgt Auswahl</string>
     <string name="live_preview_on_ok">Vorschau: OK drücken</string>
     <string name="live_preview_follows_hint">Das Bild folgt jetzt dem gewählten Sender</string>
@@ -105,4 +109,9 @@
     <string name="live_watch_full">Im Vollbild ansehen</string>
     <string name="live_list">Liste: %1$s</string>
     <string name="live_lists_title">%1$s · Listen</string>
+    <string name="iptv_library_x">IPTV · %1$s</string>
+    <string name="iptv_library_subtitle">Filme und Serien aus dieser IPTV-Quelle</string>
+    <string name="iptv_all_categories">Alle Kategorien</string>
+    <string name="iptv_library_empty">Hier ist noch nichts. Versuche eine andere Kategorie.</string>
+    <string name="iptv_library_off">Schalte diese Quelle und IPTV-Quellen (Einstellungen → Quellen → Linkarten) ein, um ihre Filme und Serien zu durchsuchen.</string>
 </resources>

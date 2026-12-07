@@ -1,19 +1,23 @@
-# Nabrio 0.4.32
+# Nabrio 0.4.33
 
-**Endless lists, Usenet fallback by quality and better season packs.**
+**IPTV library, Torrin and download on any debrid service.**
 
 ## New
 
-- **Endless scrolling.** Movies, TV Shows, See all, More like this and keyword pages keep loading titles as you scroll.
-- **Usenet fallback by quality.** Search Usenet only when nothing else is found, or when there is no 4K, 1080p or 720p yet.
+- **IPTV library.** Your IPTV films and shows are in Library, with Movies and Shows tabs and every category. Copies of the same title show as one poster.
+- **Torrin.** Added as a debrid service.
+- **Download on another service.** Hold OK on a torrent link to start it downloading on any connected service it is not ready on yet.
+- **Favourite categories in Live TV.** Hold OK on a category to add it to Favourites. Live TV reopens on the last category you watched.
+- **Usenet stats.** Settings → Usenet shows how each indexer and news provider did, with rankings and daily graphs for today, 7 days, 30 days or all time.
+- **Live TV tab on phones.** When you have live sources, Live TV takes the fourth tab and Library moves to More.
 
 ## Changed
 
-- **Torznab finds more.** Shows filed under their original name (for example their Urdu or Hindi title) are now found too.
-- **Season packs.** Episode counts also come from TMDB, so packs of new seasons show a size per episode and stay under your auto-play limit.
+- **Two IPTV switches.** IPTV Live turns channels and the guide on or off, IPTV Sources does the same for film and show links.
+- **IPTV size and quality.** IPTV links show their file size on the first search, and their quality from the next one.
+- **Faster Torznab searches.**
 
 ## Fixed
 
-- **Link filters.** The Qualities to show and Release groups rows show again.
-- **See all.** The focus outline moves onto See all instead of staying half over the next poster.
-- **IPTV switch.** Turning IPTV on or off no longer blanks the screen or moves focus.
+- **IPTV links** are no longer hidden when direct links are turned off.
+- **IPTV switch on phones** no longer blanks the screen.

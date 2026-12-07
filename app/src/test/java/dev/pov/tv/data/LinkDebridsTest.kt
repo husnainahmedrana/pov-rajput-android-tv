@@ -190,6 +190,36 @@ class LinkDebridsTest {
         assertEquals(emptySet<String>(), api(fake).cached("realdebrid", listOf(hash)))
     }
 
+    @Test fun `torrin answers the cache up front and plays a ready torrent from its signed links without adding it`() {
+        val other = "b".repeat(40)
+        val fake = Fake(mapOf("POST https://api.torrin.app/api/availability" to
+            """{"$hash":{"available":true,"files":[{"file_name":"Movie.2024.1080p.mkv","size":4000000000,"url":"https://beam-in.torrin.app/blobs/b_1?expires=1&sig=x"},
+                {"file_name":"Sample.mkv","size":20000000,"url":"http://insecure.example/sample.mkv"}]},"$other":{"available":false}}"""))
+        assertEquals(setOf(hash), api(fake).cached("torrin", listOf(hash, other)))
+        val prepared = checkNotNull(api(fake).prepare("torrin", source, movie))
+        assertEquals(listOf("Movie.2024.1080p.mkv"), prepared.files.map { it.name })
+        assertEquals("https://beam-in.torrin.app/blobs/b_1?expires=1&sig=x", api(fake).streamUrl(prepared, prepared.files.single()))
+        // Only availability questions: nothing was added to the account.
+        assertTrue(fake.calls.all { it == "POST https://api.torrin.app/api/availability" })
+        assertNull(api(Fake(mapOf("POST https://api.torrin.app/api/availability" to """{"$hash":{"available":false}}"""))).prepare("torrin", source, movie))
+    }
+
+    @Test fun `a download started from the hold menu is left on the service`() {
+        // Real-Debrid: added, its files chosen once it has read the torrent, and never removed.
+        val rd = Fake(mapOf("POST https://api.real-debrid.com/rest/1.0/torrents/addMagnet" to """{"id":"ABC123"}""",
+            "GET https://api.real-debrid.com/rest/1.0/torrents/info/ABC123" to """{"status":"waiting_files_selection"}"""))
+        api(rd).keep("realdebrid", hash.uppercase())
+        assertTrue(rd.calls.contains("POST https://api.real-debrid.com/rest/1.0/torrents/selectFiles/ABC123"))
+        assertTrue(rd.calls.none { it.startsWith("DELETE") })
+        // Torrin: one job.
+        val torrin = Fake(mapOf("POST https://api.torrin.app/api/jobs" to """{"id":"j1","status":"downloading"}"""))
+        api(torrin).keep("torrin", hash)
+        assertEquals(listOf("POST https://api.torrin.app/api/jobs"), torrin.calls)
+        // A refusal is told, with the service's own reason.
+        val ad = Fake(mapOf("POST https://api.alldebrid.com/v4/magnet/upload" to """{"status":"success","data":{"magnets":[{"error":{"message":"Too many magnets"}}]}}"""))
+        assertEquals("AllDebrid: Too many magnets", runCatching { api(ad).keep("alldebrid", hash) }.exceptionOrNull()?.message)
+    }
+
     @Test fun `debrid-link removes a seedbox entry that is still downloading`() {
         val fake = Fake(mapOf("POST https://debrid-link.com/api/v2/seedbox/add" to
             """{"success":true,"value":{"id":"S1","downloadPercent":12,"files":[{"name":"Movie.2024.1080p.mkv","downloadUrl":""}]}}"""))

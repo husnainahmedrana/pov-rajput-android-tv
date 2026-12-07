@@ -39,6 +39,9 @@ import dev.pov.tv.data.StreamSubtitle
  * other apps").
  */
 internal object ExternalPlayer {
+    /** A link was handed to another app's player and Nabrio hasn't come back yet: IPTV file reads wait meanwhile. */
+    @Volatile var handedOver = false
+
     const val BUILT_IN = ""
     const val ASK = "ask"
     const val REQUEST = 704
@@ -134,6 +137,7 @@ internal object ExternalPlayer {
                 try {
                     // For a result, in Nabrio's own task: a player that closes at the end lands back on this page.
                     launchedAt = SystemClock.elapsedRealtime()
+                    handedOver = true; dev.pov.tv.data.IptvReads.playing = true
                     @Suppress("DEPRECATION")
                     activity.startActivityForResult(if (chosen == ASK) Intent.createChooser(view, activity.getString(R.string.t_play_with)) else view, REQUEST)
                     status("", 100)
@@ -144,7 +148,11 @@ internal object ExternalPlayer {
                             tick(activity.applicationContext); bringBack(activity.applicationContext)
                         }
                     }
-                } catch (launch: Exception) { stop(activity); failed(launch) }
+                } catch (launch: Exception) {
+                    // Nothing was handed over after all: IPTV file reads may run again.
+                    handedOver = false; dev.pov.tv.data.IptvReads.playing = InAppPlaybackSession.hasSource
+                    stop(activity); failed(launch)
+                }
             }
         }, "external-warm").start()
         return true

@@ -66,8 +66,12 @@
     <string name="iptv_count_channels">Zenders %1$s</string>
     <string name="iptv_count_films">Films %1$s</string>
     <string name="iptv_count_shows">Series %1$s</string>
-    <string name="iptv_links">IPTV</string>
-    <string name="iptv_links_hint">Live-tv-zenders en film- en serielinks van je IPTV-bronnen</string>
+    <string name="iptv_links">IPTV Live</string>
+    <string name="iptv_links_hint">Zenders en tv-gids van je IPTV-bronnen</string>
+    <string name="iptv_vod_links">IPTV-bronnen</string>
+    <string name="iptv_vod_links_hint">IPTV-links op film- en seriepagina\'s, en je IPTV-bibliotheek</string>
+    <string name="iptv_read_files">Grootte en kwaliteit uit bestanden lezen</string>
+    <string name="iptv_read_files_hint">Voor films zonder deze gegevens: opent kort het bestand, alleen als er een verbinding vrij is</string>
     <string name="iptv_all_off">IPTV uit</string>
     <string name="iptv_edit_short">Bewerken</string>
     <string name="live_category">Categorie: %1$s</string>
@@ -93,7 +97,7 @@
     <string name="live_category_hidden">%1$s verborgen</string>
     <string name="live_category_shown">%1$s weer zichtbaar</string>
     <string name="live_hide_category">Categorie verbergen</string>
-    <string name="live_categories_hold">Categorieën · houd OK ingedrukt om te verbergen</string>
+    <string name="live_categories_hold">Categorieën · houd OK ingedrukt om te verbergen of als favoriet</string>
     <string name="live_preview_follows">Voorbeeld: volgt selectie</string>
     <string name="live_preview_on_ok">Voorbeeld: druk op OK</string>
     <string name="live_preview_follows_hint">Het beeld volgt nu de gekozen zender</string>
@@ -105,4 +109,9 @@
     <string name="live_watch_full">Volledig scherm kijken</string>
     <string name="live_list">Lijst: %1$s</string>
     <string name="live_lists_title">%1$s · lijsten</string>
+    <string name="iptv_library_x">IPTV · %1$s</string>
+    <string name="iptv_library_subtitle">Films en series van deze IPTV-bron</string>
+    <string name="iptv_all_categories">Alle categorieën</string>
+    <string name="iptv_library_empty">Hier staat nog niets. Probeer een andere categorie.</string>
+    <string name="iptv_library_off">Zet deze bron en IPTV-bronnen aan (Instellingen → Bronnen → Linktypen) om de films en series te bekijken.</string>
 </resources>

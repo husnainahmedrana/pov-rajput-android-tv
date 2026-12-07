@@ -67,4 +67,27 @@ class SourceKindsTest {
         assertEquals(setOf("Direct", "Torrent"), search(emptySet()).toSet())
         assertEquals(setOf("https://torrents.example", "https://direct.example"), asked.toSet())
     }
+
+    @Test fun `IPTV links aren't direct links, Direct off keeps them and an IPTV source once seen as direct is still asked`() {
+        assertEquals(SourceKinds.IPTV, SourceKinds.of(SourceItem("t", "IPTV · Home", directUrl = "http://iptv.example/movie/u/p/1.mkv", providerId = "iptv-abc")))
+        val iptv = SourceProvider("iptv-abc", "IPTV · Home", IptvAccounts.address("abc"))
+        val asked: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+        val found = SourceResolver({ error("legacy") }, cloud, { url ->
+            asked += url
+            JSONObject().put("streams", JSONArray().put(JSONObject().put("url", "http://iptv.example/movie/u/p/1.mkv").put("title", "Clayface (2026).mkv")))
+        }, serviceOrder = { emptyList() }, configuredProviders = { listOf(iptv) }, kindOn = { it != SourceKinds.DIRECT },
+            seenKinds = { setOf(SourceKinds.DIRECT) })
+            .search(PlaybackIdentity("tt1234567", "movie", "Example")).items.map { it.title }
+        assertEquals(listOf("Clayface (2026).mkv"), found)
+        assertEquals(1, asked.size)
+    }
+
+    @Test fun `every kind off says so, instead of saying the sources couldn't be reached`() {
+        val error = runCatching {
+            SourceResolver({ error("legacy") }, cloud, { error("not asked") }, serviceOrder = { emptyList() },
+                configuredProviders = { listOf(SourceProvider("t", "Torrents", "https://torrents.example")) },
+                kindOn = { false }, seenKinds = { setOf(SourceKinds.DEBRID) }).search(PlaybackIdentity("tt1234567", "movie", "Example"))
+        }.exceptionOrNull()
+        assertEquals(true, error?.message?.contains("Link types"))
+    }
 }

@@ -193,6 +193,42 @@ class TorznabTest {
         assertFalse(unknown.seasonPack); assertEquals(40_000_000_000L, unknown.sizeBytes)
     }
 
+    @Test fun `the id and name searches go out together, and the name's answer counts only when the id found nothing`() {
+        val movie = """<rss><channel><item><title>The.Matrix.1999.1080p</title><torznab:attr name="infohash" value="${"a".repeat(40)}"/></item></channel></rss>"""
+        val caps = """<caps><searching><movie-search available="yes" supportedParams="q,imdbid"/><tv-search available="yes" supportedParams="q,imdbid,season,ep"/></searching></caps>"""
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        val byIdEmpty: (String, String) -> String = { address, _ ->
+            asked += address
+            when { "t=caps" in address -> caps; "imdbid=" in address -> "<rss><channel></channel></rss>"; else -> movie }
+        }
+        val indexer = TorznabIndexers.create("TL", "http://prowlarr:9696/45/api", "k", TorznabIndexers.PROWLARR)
+        assertEquals(listOf("a".repeat(40)), Torznab(byIdEmpty).searchMain(indexer, matrix, 1999, "test").map { it.infoHash })
+        assertTrue(asked.any { "imdbid=" in it } && asked.any { "t=search&q=" in it })
+        // The id found it: the name's answer isn't used.
+        val other = """<rss><channel><item><title>The.Matrix.1999.720p</title><torznab:attr name="infohash" value="${"b".repeat(40)}"/></item></channel></rss>"""
+        val byIdFound: (String, String) -> String = { address, _ -> when { "t=caps" in address -> caps; "imdbid=" in address -> movie; else -> other } }
+        val indexer2 = TorznabIndexers.create("TL2", "http://prowlarr:9696/46/api", "k", TorznabIndexers.PROWLARR)
+        assertEquals(listOf("a".repeat(40)), Torznab(byIdFound).searchMain(indexer2, matrix, 1999, "test").map { it.infoHash })
+    }
+
+    @Test fun `answers are kept a while, a found nothing a shorter while`() {
+        var clock = 0L
+        val cache = ResultCache { clock }
+        val release = Torznab.Release("The.Matrix.1999.1080p", "a".repeat(40), null, null, "")
+        cache.put("full", listOf(release)); cache.put("empty", emptyList())
+        clock = ResultCache.EMPTY_KEEP_MS + 1
+        assertEquals(listOf(release), cache.get("full")); assertEquals(null, cache.get("empty"))
+        clock = ResultCache.KEEP_MS + 1
+        assertEquals(null, cache.get("full"))
+        // A search with the cache asks the indexer only once.
+        var calls = 0
+        val get: (String, String) -> String = { address, _ -> if ("t=caps" in address) "<caps/>" else { calls++; """<rss><channel><item><title>The.Matrix.1999.1080p</title><torznab:attr name="infohash" value="${"a".repeat(40)}"/></item></channel></rss>""" } }
+        val client = Torznab(get, cache = ResultCache())
+        val indexer = TorznabIndexers.create("TL3", "http://prowlarr:9696/47/api", "k", TorznabIndexers.PROWLARR)
+        repeat(2) { client.searchMain(indexer, matrix, 1999, "test") }
+        assertEquals(1, calls)
+    }
+
     @Test fun `Prowlarr marks private results on its indexer tag`() {
         val feed = """<rss><channel><item><title>Clayface.2026.1080p</title><guid>https://tl.example/download/1/a.torrent</guid>
             <prowlarrindexer id="45" type="private">TorrentLeech</prowlarrindexer>

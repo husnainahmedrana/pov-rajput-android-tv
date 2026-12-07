@@ -153,43 +153,98 @@ class Torznab(
     private val episodesIn: (String, Int, Int) -> Int? = SeasonPacks::episodeCount,
     /** The title's other names (original, local); injected so tests need no network. */
     private val otherTitles: (PlaybackIdentity) -> List<String> = ::titlesFor,
+    /** Answers kept for a while by address ([results] in the app); null asks every time. */
+    private val cache: ResultCache? = null,
 ) {
     /** [hash] is empty for a result with only a .torrent [link] (most private trackers); [key] names it across searches. */
     data class Release(val title: String, val hash: String, val size: Long?, val seeders: Int?, val tracker: String,
                        val link: String? = null, val key: String = "", val private: Boolean = false)
     private class Caps(val movie: Set<String>, val tv: Set<String>)
 
-    /** The indexer's torrents for [identity], best-seeded first, at most [limit]. [year] is a movie's release year, when known. */
+    /** The indexer's torrents for [identity], best-seeded first, at most [limit]: its main search and its extra ones together. */
     fun search(indexer: TorznabIndexer, identity: PlaybackIdentity, year: Int?, agent: String, limit: Int = 100): List<SourceItem> {
+        val others = otherNamesAsync(identity)
+        val extra = submit { runCatching { extraReleases(indexer, identity, year, agent, others) }.getOrDefault(emptyList()) }
+        val main = mainReleases(indexer, identity, year, agent)
+        val more = runCatching { extra.get(EXTRA_WAIT_S, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
+        return finish(indexer, identity, year, agent, limit, main + more, names(others))
+    }
+
+    /**
+     * The main search alone (by IMDb id and by name at the same time), so its links show without waiting for the
+     * season packs and other names, which [searchExtra] brings.
+     */
+    fun searchMain(indexer: TorznabIndexer, identity: PlaybackIdentity, year: Int?, agent: String, limit: Int = 100): List<SourceItem> {
+        val others = otherNamesAsync(identity)
+        val main = mainReleases(indexer, identity, year, agent)
+        return finish(indexer, identity, year, agent, limit, main, names(others))
+    }
+
+    /** A show's season packs and the title's other names (a Pakistani show is filed under its Urdu name). */
+    fun searchExtra(indexer: TorznabIndexer, identity: PlaybackIdentity, year: Int?, agent: String, limit: Int = 100): List<SourceItem> {
+        val others = otherNamesAsync(identity)
+        val releases = extraReleases(indexer, identity, year, agent, others)
+        return if (releases.isEmpty()) emptyList() else finish(indexer, identity, year, agent, limit, releases, names(others))
+    }
+
+    private fun ask(indexer: TorznabIndexer, parameters: String, agent: String): List<Release> {
+        val address = address(indexer, parameters)
+        cache?.get(address)?.let { return it }
+        return parse(get(address, agent)).also { cache?.put(address, it) }
+    }
+
+    /** The title's other names, looked up beside the searches instead of before them. */
+    private val pendingNames = ConcurrentHashMap<String, java.util.concurrent.Future<List<String>>>()
+    /** One lookup per title for all indexers and both their searches. */
+    private fun otherNamesAsync(identity: PlaybackIdentity): java.util.concurrent.Future<List<String>> {
+        if (pendingNames.size > 50) pendingNames.clear()
+        return pendingNames.computeIfAbsent("${identity.imdbId}|${identity.type}|${identity.title}") {
+            submit { runCatching { otherTitles(identity) }.getOrDefault(emptyList()) }
+        }
+    }
+    private fun names(others: java.util.concurrent.Future<List<String>>) =
+        runCatching { others.get(OTHER_NAMES_WAIT_S, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
+
+    private fun mainReleases(indexer: TorznabIndexer, identity: PlaybackIdentity, year: Int?, agent: String): List<Release> {
         val caps = caps(indexer, agent)
+        val series = identity.type == "series"
+        // No TV category for shows: trackers file them under their own ones (BwTorrents puts web series under Movies ›
+        // WEB-DL), and every result's name is checked against the show anyway.
+        val episode = "&season=${identity.season}&ep=${identity.episode}"
+        val byId = if (series) "t=tvsearch&imdbid=${identity.imdbId}$episode".takeIf { "imdbid" in caps.tv }
+            else "t=movie&imdbid=${identity.imdbId}&cat=2000".takeIf { "imdbid" in caps.movie }
+        val byName = if (identity.title.isBlank()) null
+            else if (series) "t=tvsearch&q=${Net.encode(identity.title)}$episode"
+            else "t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000"
+        // Both at once: most trackers answer an id search with nothing, and asking by name only after that cost a
+        // whole extra round trip. The name's answer is used only when the id found nothing, as before.
+        val nameSearch = if (byId != null && byName != null) submit { runCatching { ask(indexer, byName, agent) } } else null
+        if (byId != null) {
+            val found = ask(indexer, byId, agent)
+            if (found.isNotEmpty() || nameSearch == null) { nameSearch?.cancel(true); return found }
+            return nameSearch.get(NAME_WAIT_S, java.util.concurrent.TimeUnit.SECONDS).getOrThrow()
+        }
+        return if (byName != null) ask(indexer, byName, agent) else emptyList()
+    }
+
+    private fun extraReleases(indexer: TorznabIndexer, identity: PlaybackIdentity, year: Int?, agent: String,
+                              others: java.util.concurrent.Future<List<String>>): List<Release> {
+        val series = identity.type == "series"
+        // Season packs: private trackers often keep only those, and an aggregate's other trackers answering the
+        // episode would otherwise hide them. Kept a while, so the next episode of the season finds them at once.
+        val packs: java.util.concurrent.Future<List<Release>>? = if (series && identity.title.isNotBlank())
+            submit { runCatching { ask(indexer, "t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}", agent) }.getOrDefault(emptyList()) } else null
+        val otherSearches = names(others).map { other -> submit {
+            runCatching { if (series) ask(indexer, "t=tvsearch&q=${Net.encode(other)}&season=${identity.season}", agent)
+                else ask(indexer, "t=search&q=${Net.encode(listOfNotNull(other, year?.toString()).joinToString(" "))}&cat=2000", agent) }.getOrDefault(emptyList())
+        } }
+        return (listOfNotNull(packs) + otherSearches).flatMap { runCatching { it.get(EXTRA_WAIT_S, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList()) }
+    }
+
+    private fun finish(indexer: TorznabIndexer, identity: PlaybackIdentity, year: Int?, agent: String, limit: Int,
+                       releases: List<Release>, others: List<String>): List<SourceItem> {
         val logo = logoOf(indexer)
         val series = identity.type == "series"
-        fun ask(parameters: String) = parse(get(address(indexer, parameters), agent))
-        // Its other names too (a Pakistani show is filed under its Urdu name), each as a season or name search beside the rest.
-        val others = runCatching { otherTitles(identity) }.getOrDefault(emptyList())
-        val otherSearches = others.map { other -> java.util.concurrent.CompletableFuture.supplyAsync {
-            runCatching { if (series) ask("t=tvsearch&q=${Net.encode(other)}&season=${identity.season}")
-                else ask("t=search&q=${Net.encode(listOfNotNull(other, year?.toString()).joinToString(" "))}&cat=2000") }.getOrDefault(emptyList())
-        } }
-        var releases = emptyList<Release>()
-        if (series) {
-            // No TV category: trackers file shows under their own ones (BwTorrents puts web series under Movies ›
-            // WEB-DL), and every result's name is checked against the show anyway.
-            val episode = "&season=${identity.season}&ep=${identity.episode}"
-            // Season packs, asked beside the episode: private trackers often keep only those, and an aggregate's
-            // other trackers answering the episode would otherwise hide them. A failed season search costs nothing.
-            val packs: java.util.concurrent.CompletableFuture<List<Release>>? = if (identity.title.isBlank()) null else java.util.concurrent.CompletableFuture.supplyAsync {
-                runCatching { ask("t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}") }.getOrDefault(emptyList())
-            }
-            if ("imdbid" in caps.tv) releases = ask("t=tvsearch&imdbid=${identity.imdbId}$episode")
-            if (releases.isEmpty() && identity.title.isNotBlank()) releases = ask("t=tvsearch&q=${Net.encode(identity.title)}$episode")
-            releases = releases + (runCatching { packs?.get(30, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() ?: emptyList())
-        } else {
-            if ("imdbid" in caps.movie) releases = ask("t=movie&imdbid=${identity.imdbId}&cat=2000")
-            if (releases.isEmpty() && identity.title.isNotBlank())
-                releases = ask("t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000")
-        }
-        releases = releases + otherSearches.flatMap { runCatching { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() ?: emptyList() }
         // Aggregators match loosely even by id ("Home Before Dark S01E02" for Dark): the name must be this title's (any of its names).
         val matching = releases.filter { release -> fits(release.title, identity, year) || others.any { fits(release.title, identity.copy(title = it), year) } }
             .distinctBy { it.hash.ifEmpty { it.key } }
@@ -224,7 +279,7 @@ class Torznab(
         val text = get(address(indexer, "t=caps"), agent)
         error(text)?.let { throw ApiException(0, it) }
         if ("<caps" !in text) throw ApiException(0, L10n.tr(R.string.tz_not_torznab, "This address didn't answer like a Torznab indexer."))
-        capsCache.remove(indexer.id)
+        capsCache.remove(indexer.id); saveCaps(indexer.id, null)
         val movie = supported(text, "movie-search"); val tv = supported(text, "tv-search")
         fun by(id: Boolean) = if (id) L10n.tr(R.string.t_by_imdb_id, "IMDb id") else L10n.tr(R.string.t_by_name, "name")
         return L10n.tr(R.string.t_connected_movies_by_x_shows_by_x, "Connected · movies by %1\$s · shows by %2\$s", by("imdbid" in movie), by("imdbid" in tv))
@@ -240,10 +295,13 @@ class Torznab(
         }
     }
 
-    private fun caps(indexer: TorznabIndexer, agent: String): Caps = capsCache.getOrPut(indexer.id) {
+    private fun caps(indexer: TorznabIndexer, agent: String): Caps = capsCache[indexer.id] ?: savedCaps(indexer.id) ?: run {
         val text = try { get(address(indexer, "t=caps"), agent) } catch (_: Exception) { "" }
-        // An indexer that won't describe itself is asked by name only.
-        Caps(supported(text, "movie-search"), supported(text, "tv-search"))
+        // An indexer that won't describe itself is asked by name only (this run; it is asked again next time).
+        Caps(supported(text, "movie-search"), supported(text, "tv-search")).also { caps ->
+            capsCache[indexer.id] = caps
+            if ("<caps" in text) saveCaps(indexer.id, caps)
+        }
     }
 
     companion object {
@@ -255,20 +313,60 @@ class Torznab(
         private val otherNames = ConcurrentHashMap<String, List<String>>()
         private val LATIN = Regex("""^[\p{IsLatin}0-9 .,:;'’&!?()-]+$""")
 
-        /** Up to 3 other names of [identity] in Latin letters, not its own title (kept per title). */
+        /**
+         * The title's original name, when it is another one in Latin letters (kept per title). Only that one: Prowlarr
+         * asks each indexer one request at a time (TorrentLeech every 4 s), and the translated names (French, Turkish,
+         * Portuguese…) filled that queue while finding almost nothing. A show filed under its Urdu name is filed under
+         * its original name.
+         */
         internal fun titlesFor(identity: PlaybackIdentity): List<String> {
             if (identity.imdbId.isBlank() || identity.title.isBlank()) return emptyList()
             val key = "${identity.imdbId}|${identity.type}"
             otherNames[key]?.let { return it }
             val found = runCatching { alternativeTitles?.invoke(identity.imdbId, identity.type) }.getOrNull() ?: return emptyList()
             val own = normalize(identity.title)
-            return found.map { it.trim() }.filter { it.isNotBlank() && LATIN.matches(it) && normalize(it) != own && normalize(it).length >= 3 }
-                .distinctBy { normalize(it) }.take(3)
+            // TMDB's list starts with the original name; the alternative titles after it aren't searched.
+            return found.take(1).map { it.trim() }.filter { it.isNotBlank() && LATIN.matches(it) && normalize(it) != own && normalize(it).length >= 3 }
                 .also { if (otherNames.size > 300) otherNames.clear(); otherNames[key] = it }
         }
         /** A short tag in brackets ("(ATLOHC)", "[NF]") between a name and its year: not part of the name. */
         private val BRACKET_TAG = Regex("""[(\[][A-Za-z]{2,10}[)\]]""")
         private val capsCache = ConcurrentHashMap<String, Caps>()
+        private const val NAME_WAIT_S = 30L
+        private const val EXTRA_WAIT_S = 30L
+        private const val OTHER_NAMES_WAIT_S = 8L
+        private const val CAPS_KEEP_MS = 7L * 24 * 60 * 60 * 1000
+
+        /**
+         * Torznab requests run here, not on the shared pool: that one has only a thread or two on a TV box, so the
+         * searches "at the same time" (every indexer, each with several) waited in line for it.
+         */
+        private val pool = java.util.concurrent.Executors.newCachedThreadPool { task -> Thread(task, "torznab").apply { isDaemon = true } }
+        private fun <T> submit(task: () -> T): java.util.concurrent.Future<T> = pool.submit<T> { task() }
+
+        /** Answers by address, kept [ResultCache.KEEP_MS]: reopening a title, or the next episode's season packs, show at once. */
+        val results = ResultCache()
+
+        /** Where what each indexer can search by is kept between app starts (set by the app); null keeps it in memory only. */
+        @Volatile var capsFile: java.io.File? = null
+
+        private fun savedCaps(id: String): Caps? = synchronized(capsCache) {
+            val file = capsFile ?: return null
+            val item = runCatching { JSONObject(file.readText()).optJSONObject(id) }.getOrNull() ?: return null
+            if (System.currentTimeMillis() - item.optLong("at") > CAPS_KEEP_MS) return null
+            fun set(name: String) = item.optJSONArray(name)?.let { array -> (0 until array.length()).map { array.getString(it) }.toSet() }.orEmpty()
+            Caps(set("movie"), set("tv")).also { capsCache[id] = it }
+        }
+
+        private fun saveCaps(id: String, caps: Caps?) = synchronized(capsCache) {
+            val file = capsFile ?: return@synchronized
+            runCatching {
+                val all = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+                if (caps == null) all.remove(id)
+                else all.put(id, JSONObject().put("at", System.currentTimeMillis()).put("movie", JSONArray(caps.movie.toList())).put("tv", JSONArray(caps.tv.toList())))
+                file.parentFile?.mkdirs(); file.writeText(all.toString())
+            }
+        }
         private val HEX = Regex("[0-9a-f]{40}")
         private val BASE32 = Regex("[a-z2-7]{32}")
         private val SEASON_ONLY = Regex("(?i)(?<![a-z0-9])(?:s|season[ ._-]?)(\\d{1,2})(?![0-9]|[ ._-]*e\\d)")
@@ -410,6 +508,32 @@ class Torznab(
     }
 }
 
+/** Torznab answers by address, kept a while; a found nothing is kept a shorter time. */
+class ResultCache(private val now: () -> Long = System::currentTimeMillis) {
+    private class Entry(val at: Long, val releases: List<Torznab.Release>)
+    private val entries = ConcurrentHashMap<String, Entry>()
+
+    fun get(address: String): List<Torznab.Release>? {
+        val entry = entries[address] ?: return null
+        val keep = if (entry.releases.isEmpty()) EMPTY_KEEP_MS else KEEP_MS
+        if (now() - entry.at > keep) { entries.remove(address); return null }
+        return entry.releases
+    }
+
+    fun put(address: String, releases: List<Torznab.Release>) {
+        if (entries.size >= MAX) entries.clear()
+        entries[address] = Entry(now(), releases)
+    }
+
+    fun clear() = entries.clear()
+
+    companion object {
+        const val KEEP_MS = 30 * 60 * 1000L
+        const val EMPTY_KEEP_MS = 5 * 60 * 1000L
+        private const val MAX = 400
+    }
+}
+
 /** The viewer's Torznab indexers as searches for the link list. Without a debrid service their torrents couldn't play, so none are offered. */
 object TorznabSearch {
     fun tiers(indexers: List<TorznabIndexer>): List<List<TorznabIndexer>> =
@@ -422,12 +546,17 @@ object TorznabSearch {
         val agent = UsenetHeaders.query { store.get(it) }
         val limit = TorznabIndexers.resultLimit { store.get(it) }
         ProwlarrSync.syncIfDue(store)
-        val client = Torznab(lookup = if (TorrentFiles.enabled { store.get(it) }) { wanted, agent -> TorrentFiles.find(wanted, agent) } else null)
+        val client = Torznab(lookup = if (TorrentFiles.enabled { store.get(it) }) { wanted, agent -> TorrentFiles.find(wanted, agent) } else null,
+            cache = Torznab.results)
         fun search(indexer: TorznabIndexer, identity: PlaybackIdentity) = client.search(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, limit)
         val tiers = tiers(indexers)
-        // One priority and no backups: every indexer is its own search, answering as soon as it can.
-        if (tiers.size <= 1) return indexers.map { indexer ->
-            SourceResolver.IndexerSearch("torznab:${indexer.id}", indexer.name) { identity -> search(indexer, identity) }
+        // One priority and no backups: every indexer is two searches, each answering as soon as it can: the main one,
+        // and its season packs and other names, so a slow pack search doesn't hold back the links already found.
+        if (tiers.size <= 1) return indexers.flatMap { indexer -> listOf(
+            SourceResolver.IndexerSearch("torznab:${indexer.id}", indexer.name) { identity ->
+                client.searchMain(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, limit) },
+            SourceResolver.IndexerSearch("torznab:${indexer.id}:more", indexer.name) { identity ->
+                client.searchExtra(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, limit) })
         }
         val quality = TorznabIndexers.nextTierQuality { store.get(it) }
         val backupTier = indexers.any { it.backupOnly }

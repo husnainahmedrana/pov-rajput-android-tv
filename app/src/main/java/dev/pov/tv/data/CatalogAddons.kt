@@ -124,6 +124,18 @@ internal class CatalogAddons(
         return found
     }
 
+    /** The IMDb id of the film or show TMDB knows as [tmdb], with the viewer's TMDB key (null without one). Kept once found. */
+    fun imdbFromTmdb(type: String, tmdb: String): String? {
+        val key = tmdbKey().trim()
+        if (key.isBlank() || tmdb.isBlank() || !tmdb.all(Char::isDigit)) return null
+        val remembered = "tmdb|$type|$tmdb"
+        IDS[remembered]?.let { return it.takeIf(IMDB::matches) }
+        val found = runCatching { tmdbImdb(if (type == "movie") "movie" else "tv", tmdb, key) }.getOrNull() ?: return null
+        if (IDS.size > 5000) IDS.clear()
+        IDS[remembered] = found
+        return found
+    }
+
     private fun tmdbImdb(kind: String, number: String, key: String): String? {
         val bearer = key.startsWith("eyJ")
         val url = "https://api.themoviedb.org/3/$kind/$number/external_ids" + if (bearer) "" else "?api_key=${Net.encode(key)}"

@@ -119,7 +119,8 @@ internal object UsenetStartTimes {
 /** The video now streaming from a news server: its connections and read-ahead outlive the player's seeks and reopens. */
 internal object UsenetSessions {
     /** [webFallback]: an Easynews link, which moves to the web servers when the news server keeps failing. */
-    class Session(val key: String, val pool: java.io.Closeable, val source: ByteSource, val webFallback: Boolean = false)
+    /** [finish]: run once when the stream closes (adds its figures to [dev.pov.tv.usenet.UsenetStats]). */
+    class Session(val key: String, val pool: java.io.Closeable, val source: ByteSource, val webFallback: Boolean = false, val finish: () -> Unit = {})
 
     /** Whether the device has a working internet connection now; set once the app starts (true until then, and in tests). */
     @Volatile var online: () -> Boolean = { true }
@@ -170,8 +171,10 @@ internal object UsenetSessions {
     fun steady(key: String) { stumbles.remove(key) }
 
     /** A read failed: this video is not streamed this way again for the rest of this app session. */
-    fun giveUp(key: String, why: String) {
+    /** [releaseFault]: the release itself failed (pieces missing), so Usenet stats count it as broken partway. */
+    fun giveUp(key: String, why: String, releaseFault: Boolean = false) {
         UsenetPlayback.invalidateHealth()
+        if (releaseFault) dev.pov.tv.usenet.UsenetStats.brokeDuringPlay(key)
         refuse(key, why)
         current?.takeIf { it.key == key }?.let(::closeSession)
     }
@@ -206,7 +209,10 @@ internal object UsenetSessions {
         if (session == null) return
         synchronized(this) { if (current === session) current = null }
         session.source.close(); session.pool.close()
+        runCatching { session.finish() }
     }
+    /** Adds the open stream's provider figures to the Usenet stats now (it stays open for resuming); safe to repeat. */
+    fun flushStats() { current?.let { runCatching { it.finish() } } }
     private const val TELL_AGAIN_MS = 30_000L
 }
 
@@ -230,6 +236,10 @@ internal object UsenetPlayback {
             if (UsenetSessions.shouldTell(key)) notify(reason)
             throw dev.pov.tv.usenet.UsenetRefusedException(reason)
         }
+        // For Usenet stats: the indexer the link came from (its host when it isn't one of the viewer's indexers).
+        val linkIndexer = runCatching { dev.pov.tv.data.NewznabIndexers(store).forLink(UsenetLinks.nzbAddress(address)) }.getOrNull()
+        val indexerId = linkIndexer?.id ?: runCatching { java.net.URI(UsenetLinks.nzbAddress(address)).host }.getOrNull().orEmpty().ifBlank { "other" }
+        fun outcome(outcome: dev.pov.tv.usenet.UsenetStats.Outcome) = dev.pov.tv.usenet.UsenetStats.release(key, indexerId, linkIndexer?.name ?: indexerId, outcome)
         val made = try {
             UsenetSessions.get(key) {
                 val providers = NewsProviders(store).active()
@@ -241,13 +251,19 @@ internal object UsenetPlayback {
                     NntpPool(NntpServer(provider.host, provider.port, provider.tls, provider.user, provider.password), provider.connections, provider.pipelineDepth,
                         log = { UsenetLog.i("${provider.name}: $it") }, keepOpen = if (index == 0) minOf(warm, provider.connections) else 0)
                 })
+                val names = providers.map { it.name }
+                var grabbed = false
                 try {
                     // All of them: one connection to a far server can carry only 1–1.5 Mbit/s, so a video starts on time only
                     // when every connection is downloading from the first second (with 6, the rest signed in after
                     // playback had already caught up with the download and stalled at 0:03).
                     chain.prestart(providers[0].connections)
                     PlaybackStatus.stage(L10n.tr(R.string.t_status_getting_nzb, "Getting the NZB from the indexer"))
-                    val text = nzbText(address, sha1(UsenetLinks.nzbKey(address)), store, cache)
+                    val text = try { nzbText(address, sha1(UsenetLinks.nzbKey(address)), store, cache) } catch (error: Exception) {
+                        if (!dev.pov.tv.usenet.isCancellation(error)) outcome(dev.pov.tv.usenet.UsenetStats.Outcome.GRAB_FAILED)
+                        throw error
+                    }
+                    grabbed = true
                     UsenetStartTimes.mark("NZB")
                     val nzb = Nzb.parse(text)
                     if (nzb.files.isEmpty()) throw IOException(L10n.tr(R.string.t_the_indexer_sent_an_empty_article, "The indexer sent an empty article list for this link."))
@@ -265,7 +281,7 @@ internal object UsenetPlayback {
                         } catch (error: dev.pov.tv.usenet.ReleaseIncompleteException) {
                             UsenetLog.w("health check found the release incomplete", error)
                             guard.fail(error)
-                            if (guard.attached) UsenetSessions.giveUp(key, error.message.orEmpty())
+                            if (guard.attached) UsenetSessions.giveUp(key, error.message.orEmpty(), releaseFault = true)
                         }
                     }.also { Thread(it, "usenet-health").apply { isDaemon = true }.start() }
                     PlaybackStatus.stage(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers[0].name))
@@ -290,8 +306,18 @@ internal object UsenetPlayback {
                     PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
                     UsenetLog.i("Streaming from ${providers[0].name} · ${providers[0].connections} connections · pipeline ${providers[0].pipelineDepth} · ${opened.kind}" +
                         if (providers.size > 1) " · ${providers.size - 1} backup" else "")
-                    UsenetSessions.Session(key, chain, guard)
-                } catch (error: Exception) { chain.close(); throw error }
+                    outcome(dev.pov.tv.usenet.UsenetStats.Outcome.PLAYED)
+                    UsenetSessions.Session(key, chain, guard, finish = { recordProviders(names, chain.pools) })
+                } catch (error: Exception) {
+                    chain.close(); recordProviders(names, chain.pools)
+                    // The release's fault, not a passing one (network, cancelled, the provider's login): counted against its indexer.
+                    if (grabbed && !dev.pov.tv.usenet.isCancellation(error) && error !is dev.pov.tv.usenet.NntpRefusedException) when {
+                        error is dev.pov.tv.usenet.ReleaseIncompleteException || error is dev.pov.tv.usenet.MissingArticleException ->
+                            outcome(dev.pov.tv.usenet.UsenetStats.Outcome.MISSING)
+                        dev.pov.tv.usenet.rememberOpeningFailure(error, UsenetSessions.online()) -> outcome(dev.pov.tv.usenet.UsenetStats.Outcome.OTHER)
+                    }
+                    throw error
+                }
             }
         } catch (error: Exception) {
             // Called off by the player (Stop, a seek, another link): nothing to tell, nothing remembered.
@@ -334,6 +360,12 @@ internal object UsenetPlayback {
         if (result.missing.isNotEmpty()) throw dev.pov.tv.usenet.ReleaseIncompleteException(L10n.tr(R.string.t_your_news_providers_are_missing_parts, "Your news providers are missing parts of this release (%1\$s of %2\$s checked). Choose another link.", result.missing.size, sample.size))
         // Unknown checks are inconclusive: actual BODY reads still enforce availability and checksums.
         return result.unknown.isEmpty()
+    }
+
+    /** Adds a finished (or failed) stream's figures per provider to the Usenet stats; each counter is taken once. */
+    internal fun recordProviders(names: List<String>, pools: List<NntpPool>) = pools.forEachIndexed { index, pool ->
+        dev.pov.tv.usenet.UsenetStats.provider(names.getOrElse(index) { "?" }, pool.statArticles.getAndSet(0), pool.statMissing.getAndSet(0),
+            pool.statRescued.getAndSet(0), pool.statBytes.getAndSet(0), pool.statBestRate)
     }
 
     /** Whether this Usenet link already failed this session (taken down, an archive it can't play…), for the link list. */
@@ -480,7 +512,9 @@ internal object EasynewsNntp {
                     val opened = UsenetMedia.open(made, nzb, cache, { UsenetLog.i(it) })
                     PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
                     UsenetLog.i("Streaming over NNTP · $count connections · pipeline $depth · ${opened.kind}")
-                    UsenetSessions.Session(key, made, opened.source, webFallback = true)
+                    dev.pov.tv.usenet.UsenetStats.release(key, "easynews", "Easynews", dev.pov.tv.usenet.UsenetStats.Outcome.PLAYED)
+                    UsenetSessions.Session(key, made, opened.source, webFallback = true,
+                        finish = { UsenetPlayback.recordProviders(listOf("Easynews"), listOf(made)) })
                 }
             } catch (error: Exception) {
                 pool?.close()
@@ -673,7 +707,7 @@ internal class UsenetDataSource(private val session: UsenetSessions.Session) : B
                 is dev.pov.tv.usenet.MissingArticleException -> "Your news providers are missing part of this release. Choose another link."
                 is dev.pov.tv.usenet.ReleaseIncompleteException -> error.message.orEmpty()
                 else -> ""
-            })
+            }, releaseFault = error is dev.pov.tv.usenet.MissingArticleException || error is dev.pov.tv.usenet.ReleaseIncompleteException)
             else if (UsenetSessions.stumble(session.key) > PASSING_RETRIES) {
                 if (session.webFallback && UsenetSessions.online()) UsenetSessions.giveUp(session.key, "")
                 else { UsenetLog.i("connection kept failing; stream closed, link not marked unplayable"); UsenetSessions.drop(session.key) }

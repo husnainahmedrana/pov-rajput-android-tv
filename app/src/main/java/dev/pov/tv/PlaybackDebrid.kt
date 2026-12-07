@@ -39,6 +39,7 @@ internal object PlaybackDebrid {
         "realdebrid" -> R.drawable.pov_realdebrid_logo
         "alldebrid" -> R.drawable.pov_alldebrid_logo
         "premiumize" -> R.drawable.pov_premiumize_logo
+        "torrin" -> R.drawable.pov_torrin_logo
         EASYNEWS -> R.drawable.pov_easynews_logo
         PENGUPLAY -> R.drawable.pov_penguplay_logo
         dev.pov.tv.data.MediaFlowProxy.LOGO -> R.drawable.pov_mediaflow_logo

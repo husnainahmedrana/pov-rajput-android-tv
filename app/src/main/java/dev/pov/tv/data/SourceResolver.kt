@@ -78,10 +78,18 @@ class SourceResolver internal constructor(
             ?: listOf(SourceProvider("legacy", "Source 1", sourceEndpoint()))).filter { it.enabled }
         // An add-on whose links were all of kinds now switched off (Settings → Sources → Link types) isn't asked at all;
         // one not seen yet, or with a kind still on, is.
-        val providers = configured.filter { provider -> seenKinds(provider)?.takeIf { it.isNotEmpty() }?.any(kindOn) ?: true }
+        // IPTV sources are always asked: they follow the IPTV switch themselves (and once counted as direct, so an old
+        // "direct" seen for them mustn't skip them).
+        val providers = configured.filter { provider ->
+            IptvAccounts.idOf(provider.address) != null || (seenKinds(provider)?.takeIf { it.isNotEmpty() }?.any(kindOn) ?: true)
+        }
         // Searches that are not add-ons: Easynews' own search, then each Usenet indexer.
         val extras = listOfNotNull(easynews()?.let { api -> IndexerSearch("easynews", "Easynews", search = api::search) }) + indexers()
         require(configured.isNotEmpty() || extras.isNotEmpty()) { "Add or enable a source provider in Settings before searching for links." }
+        // Sources are on, but every kind of link they give is switched off: nothing is asked, and that isn't a failure to reach them.
+        check(providers.isNotEmpty() || extras.isNotEmpty()) {
+            L10n.tr(R.string.t_all_link_types_off, "Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Link types.")
+        }
         // Validate before starting any requests; an empty legacy endpoint has the same setup guidance.
         val endpoints = providers.map { SourceProviders.endpoint(it.address) }
         val id = if (identity.type == "series") "${identity.imdbId}:${identity.season}:${identity.episode}" else identity.imdbId
@@ -168,7 +176,7 @@ class SourceResolver internal constructor(
                     cachedOn[result.service]?.addAll(result.hashes); if (result.failed) failedServices += result.service
                 }
                 val stop = progress?.invoke(SearchProgress(results(), names.size - pending.size, names.size,
-                    pending.sorted().map { names[it] }, failures.toList(),
+                    pending.sorted().map { names[it] }.distinct(), failures.toList(),
                     // Not finished while fallback searches are still to be asked because nothing was found.
                     pending.isEmpty() && (held.isEmpty() || results().isNotEmpty()))) == true
                 if (stop) { stoppedEarly = true; break }
@@ -319,7 +327,7 @@ class SourceResolver internal constructor(
             val hits = java.util.Collections.synchronizedSet(mutableSetOf<String>())
             // One Offcloud request answers 100 hashes in about the time it answers 40, and batches run
             // side by side, so a full Torrentio list costs roughly one round trip instead of several.
-            val batches = hashes.chunked(when (service) { "offcloud" -> 100; "premiumize" -> 50; else -> 40 })
+            val batches = hashes.chunked(when (service) { "offcloud", "torrin" -> 100; "premiumize" -> 50; else -> 40 })
             fun check(batch: List<String>) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_search_cancelled, "Source search cancelled."))
                 val found = when (service) {

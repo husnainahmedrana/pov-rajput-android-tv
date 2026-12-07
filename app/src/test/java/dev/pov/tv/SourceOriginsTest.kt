@@ -19,7 +19,7 @@ class SourceOriginsTest {
         assertEquals(setOf(SourceOrigins.USENET), SourceOrigins.of(usenet))
         assertEquals(emptySet<String>(), SourceOrigins.of(uncached))
         assertEquals(setOf("torbox", "offcloud"), SourceOrigins.of(torbox.copy(cachedServices = listOf("torbox", "offcloud"))))
-        val iptv = SourceItem("iptv", "IPTV · Star", directUrl = "http://iptv.example/movie/u/p/1.mp4", providerId = "iptv-abc")
+        val iptv = SourceItem("iptv", "IPTV · Home", directUrl = "http://iptv.example/movie/u/p/1.mp4", providerId = "iptv-abc")
         assertEquals(setOf(SourceOrigins.IPTV), SourceOrigins.of(iptv))
         assertEquals(setOf(SourceOrigins.ADDONS), SourceOrigins.of(iptv.copy(providerId = "p1")))
     }

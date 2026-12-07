@@ -53,8 +53,18 @@ internal class IptvAccounts(private val get: (String) -> String, private val put
 
     companion object {
         const val KEY = "iptv.accounts.v1"
-        /** The master switch (Settings → Sources → Link types): "true" when every IPTV source is off. */
+        /** IPTV Live TV switch (Settings → Sources → Link types): "true" when every IPTV source's channels are off. */
         const val OFF = "iptv.off"
+        /**
+         * IPTV films and shows switch: "true" when no IPTV source gives film or show links (or its library). Unset, it
+         * follows [OFF]: before the two were separate, that one switch turned both off.
+         */
+        const val VOD_OFF = "iptv.vod_off"
+
+        fun liveOn(store: SecureStore) = store.get(OFF) != "true"
+        fun vodOn(store: SecureStore) = store.get(VOD_OFF).ifBlank { store.get(OFF) } != "true"
+        /** "false": film sizes and qualities are never read from the files themselves. */
+        const val READ_FILES = "iptv.read_files"
         /** A name that never resolves (.invalid), so these addresses can only ever be answered inside the app. */
         const val HOST = "iptv.nabrio.invalid"
         private val ADDRESS = Regex("^https://iptv\\.nabrio\\.invalid/([A-Za-z0-9-]{1,64})(?:/|$)")
@@ -99,6 +109,15 @@ internal data class IptvChannel(val id: String, val name: String, val logo: Stri
 internal data class IptvProgramme(val title: String, val start: Long, val stop: Long, val description: String = "")
 /** A film or show in an Xtream account's library. [tmdb] when the provider lists it. */
 internal data class IptvTitle(val id: String, val name: String, val year: Int?, val tmdb: String, val ext: String)
+/** One copy of a film or show in an Xtream account's list, for the IPTV library: its poster, category and when it was added. */
+internal data class IptvCopy(val id: String, val name: String, val year: Int?, val tmdb: String, val ext: String,
+                             val icon: String, val category: String, val added: Long)
+/**
+ * A film or show of the IPTV library: every copy the provider lists of it (languages, qualities) under one poster.
+ * [id] is its best copy's (English first); [categories] holds every copy's category id.
+ */
+internal data class IptvShelfItem(val id: String, val name: String, val year: Int?, val tmdb: String, val poster: String,
+                                  val categories: Set<String>, val added: Long, val copies: List<IptvCopy>)
 /** What a movie or show page knows about its title, to find it in an IPTV library. */
 /** [runtimeSecs]: the film's or a typical episode's length, for a size when the provider's info has a bitrate but no length. */
 internal data class IptvLookup(val name: String, val year: Int?, val tmdb: String, val runtimeSecs: Long? = null)
@@ -117,14 +136,32 @@ internal class Iptv(
     private val accounts: () -> List<IptvAccount>,
     private val dir: File,
     private val open: (String, Map<String, String>) -> InputStream = ::httpOpen,
+    /** The IPTV Live TV switch: channels, their categories and guides. */
     private val switchedOn: () -> Boolean = { true },
+    /** The IPTV films and shows switch: links on film and show pages, and the IPTV library. */
+    private val vodOn: () -> Boolean = { true },
     private val titleOf: (String, String) -> IptvLookup? = ::cinemetaTitle,
+    /** Reads a film's size and quality from its file, for links the provider's details say nothing about; null reads none. */
+    private val prober: IptvProber? = null,
+    /** The viewer's "Read size and quality from files" setting. */
+    private val readFiles: () -> Boolean = { true },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private class Kept<T>(val at: Long, val value: T)
     private val channelCache = ConcurrentHashMap<String, Kept<List<IptvChannel>>>()
     private val episodeCache = ConcurrentHashMap<String, Kept<JSONObject>>()
     private val vodCache = ConcurrentHashMap<String, JSONObject>()
+    /** The IPTV library per "account:type", grouped, with the list file's time it was read from. */
+    private val shelves = ConcurrentHashMap<String, Pair<Long, List<IptvShelfItem>>>()
+    private val sizes = ConcurrentHashMap<String, Long>()
+    private val heights = ConcurrentHashMap<String, Int>()
+    /** Reads under way ("size:" or "height:" + the link), so a second search doesn't start them again. */
+    private val probing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val sizeReads by lazy { java.util.concurrent.Executors.newFixedThreadPool(2) { Thread(it, "iptv-size").apply { isDaemon = true } } }
+    private val heightReads by lazy { java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "iptv-quality").apply { isDaemon = true } } }
+    /** Per account: how many connections its reads hold now, and a lock so two reads don't both take the last one. */
+    private val locks = ConcurrentHashMap<String, Any>()
+    private val reading = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
     private val formats = ConcurrentHashMap<String, String>()
     private val lookups = ConcurrentHashMap<String, java.util.Optional<IptvLookup>>()
     private val guides = ConcurrentHashMap<String, Kept<List<IptvProgramme>>>()
@@ -236,18 +273,25 @@ internal class Iptv(
      * written while the provider's list streams in: lists of 200,000 films (70 MB) never sit in memory. The first line
      * is "#<TAB>count".
      */
-    private fun titles(account: IptvAccount, type: String): File = keptFile("${account.id}-$type.tsv") { out ->
+    private fun titles(account: IptvAccount, type: String): File = keptFile("${account.id}-$type.v2.tsv") { out ->
+        // The list before posters and categories were kept: replaced by this one.
+        File(dir, "${account.id}-$type.tsv").delete()
         val action = if (type == "movie") "get_vod_streams" else "get_series"
         val idField = if (type == "movie") "stream_id" else "series_id"
+        val iconField = if (type == "movie") "stream_icon" else "cover"
+        val addedField = if (type == "movie") "added" else "last_modified"
         val body = StringBuilder()
         var count = 0
         open(xtream(account, action), emptyMap()).use { input ->
-            forEachObject(input, setOf(idField, "name", "year", "releaseDate", "release_date", "tmdb", "tmdb_id", "container_extension")) { row ->
+            forEachObject(input, setOf(idField, "name", "year", "releaseDate", "release_date", "tmdb", "tmdb_id", "container_extension",
+                iconField, "category_id", addedField)) { row ->
                 val id = row[idField]?.let(::field)?.takeIf { it.isNotBlank() } ?: return@forEachObject
                 val name = AddonContent.cleanName(field(row["name"].orEmpty())).ifBlank { return@forEachObject }
                 val year = listOf(row["year"], row["releaseDate"], row["release_date"]).firstNotNullOfOrNull { IptvNames.year(it.orEmpty()) } ?: IptvNames.year(name)
                 val tmdb = row["tmdb"].orEmpty().ifBlank { row["tmdb_id"].orEmpty() }.takeIf { it.isNotBlank() && it.all(Char::isDigit) && it != "0" }.orEmpty()
-                val line = "$id\t${name.take(300)}\t${year ?: 0}\t$tmdb\t${row["container_extension"].orEmpty().filter(Char::isLetterOrDigit).take(5)}"
+                // Then, for the IPTV library: its poster, category and when it was added.
+                val line = "$id\t${name.take(300)}\t${year ?: 0}\t$tmdb\t${row["container_extension"].orEmpty().filter(Char::isLetterOrDigit).take(5)}" +
+                    "\t${web(field(row[iconField].orEmpty())).take(500)}\t${field(row["category_id"].orEmpty()).take(40)}\t${row[addedField]?.trim()?.toLongOrNull() ?: 0}"
                 // A TMDB id (when the provider lists one) is a key too: it finds the title under any name.
                 (IptvNames.keys(name) + listOfNotNull(tmdb.takeIf { it.isNotBlank() }?.let { "tmdb:$it" }))
                     .forEach { key -> body.append(key).append('\t').append(line).append('\n') }
@@ -259,6 +303,108 @@ internal class Iptv(
         }
         out.write(body.toString())
         out.write("#\t$count\n")
+    }
+
+    // ---- The IPTV library: an Xtream source's films and shows to browse, by category ----
+
+    private fun libraryAccount(accountId: String): IptvAccount {
+        check(vodOn()) { "IPTV Sources is switched off in Settings → Sources → Link types." }
+        return accounts().firstOrNull { it.id == accountId && it.enabled && it.xtream } ?: throw IllegalStateException("This IPTV source was removed.")
+    }
+
+    /** The source's [type] ("movie" or "series") titles, copies of one title together, newest first. Call on a worker. */
+    private fun shelf(account: IptvAccount, type: String): List<IptvShelfItem> {
+        val file = titles(account, type)
+        val key = "${account.id}:$type"
+        shelves[key]?.takeIf { it.first == file.lastModified() }?.let { return it.second }
+        val copies = LinkedHashMap<String, IptvCopy>()
+        file.bufferedReader().useLines { lines ->
+            lines.forEach { line ->
+                val parts = line.split('\t')
+                if (parts.size < 9 || parts[1] in copies) return@forEach
+                copies[parts[1]] = IptvCopy(parts[1], parts[2], parts[3].toIntOrNull()?.takeIf { it > 0 }, parts[4], parts[5], parts[6], parts[7],
+                    parts[8].toLongOrNull() ?: 0)
+            }
+        }
+        return IptvLibrary.group(copies.values.toList()).also { shelves[key] = file.lastModified() to it }
+    }
+
+    /** The categories (id, name) of the source's [type] that hold at least one title, in the provider's order. */
+    fun libraryCategories(accountId: String, type: String): List<Pair<String, String>> {
+        val account = libraryAccount(accountId)
+        val used = shelf(account, type).flatMapTo(HashSet()) { it.categories }
+        val file = keptFile("${account.id}-$type-categories.tsv") { out ->
+            open(xtream(account, if (type == "movie") "get_vod_categories" else "get_series_categories"), emptyMap()).use { input ->
+                forEachObject(input, setOf("category_id", "category_name")) { row ->
+                    val id = field(row["category_id"].orEmpty()); val name = AddonContent.cleanName(field(row["category_name"].orEmpty()))
+                    if (id.isNotBlank() && name.isNotBlank()) out.write("$id\t${name.take(80)}\n")
+                }
+            }
+        }
+        return file.readLines().mapNotNull { line -> line.split('\t').takeIf { it.size >= 2 && it[0] in used }?.let { it[0] to it[1] } }
+            .distinctBy { it.first }.take(MAX_GROUPS)
+    }
+
+    /** One page of the source's [type] titles, in [category] (an id; blank for all). Call on a worker. */
+    fun library(accountId: String, type: String, category: String, skip: Int, count: Int): List<IptvShelfItem> =
+        shelf(libraryAccount(accountId), type).asSequence().filter { category.isBlank() || category in it.categories }.drop(skip).take(count).toList()
+
+    /** The library title one of whose copies is [copyId]. */
+    fun libraryItem(accountId: String, type: String, copyId: String): IptvShelfItem? =
+        shelf(libraryAccount(accountId), type).firstOrNull { item -> item.copies.any { it.id == copyId } }
+
+    /**
+     * A library title's details for its own page, when it isn't matched to a known film or show: the provider's plot
+     * and artwork, and a show's episodes (ids "ie:<show>.<episode>.<file type>").
+     */
+    private fun libraryMeta(account: IptvAccount, type: String, id: String): JSONObject {
+        val series = id.startsWith("is:")
+        val item = libraryItem(account.id, if (series) "series" else "movie", id.substring(3)) ?: throw IllegalStateException("This title is no longer in your IPTV list.")
+        val meta = JSONObject().put("id", id).put("type", if (series) "series" else "movie").put("name", item.name).put("poster", item.poster)
+            .put("releaseInfo", item.year?.toString().orEmpty())
+        val info = if (series) seriesInfo(account, item.id) else vodInfo(account, listOf(item.id))[item.id]
+        val about = if (series) info?.optJSONObject("info") else info
+        about?.let { details ->
+            meta.put("description", details.optString("plot").ifBlank { details.optString("description") }.trim().take(2000))
+            val backdrop = details.optJSONArray("backdrop_path")?.optString(0) ?: details.optString("backdrop_path")
+            web(backdrop.orEmpty()).takeIf { it.isNotBlank() }?.let { meta.put("background", it) }
+            details.optString("genre").takeIf { it.isNotBlank() }?.let { genres -> meta.put("genres", JSONArray(genres.split(',', '/').map { it.trim() }.filter { it.isNotBlank() }.take(4))) }
+        }
+        if (series) meta.put("videos", JSONArray().apply {
+            IptvEpisodes.all(info ?: JSONObject()).forEach { (season, episode) ->
+                val episodeId = episode.optString("id").takeIf { it.isNotBlank() } ?: return@forEach
+                val number = episode.optString("episode_num").toIntOrNull() ?: 0
+                val ext = episode.optString("container_extension").filter(Char::isLetterOrDigit).take(5).ifBlank { "mp4" }
+                put(JSONObject().put("id", "ie:${item.id}.$episodeId.$ext").put("season", season).put("episode", number)
+                    .put("title", AddonContent.cleanName(episode.optString("title")).take(200))
+                    .put("thumbnail", web(episode.optJSONObject("info")?.optString("movie_image").orEmpty()))
+                    .put("released", episode.optJSONObject("info")?.optString("air_date").orEmpty().ifBlank { episode.optString("added") }.take(10)))
+            }
+        })
+        return meta
+    }
+
+    /** A library film's links: every copy of it, English first, with their quality and size. */
+    private fun libraryMovieStreams(account: IptvAccount, copyId: String): JSONArray {
+        val item = libraryItem(account.id, "movie", copyId) ?: return JSONArray()
+        return filmStreams(account, item.copies.map { IptvTitle(it.id, it.name, it.year, it.tmdb, it.ext) }.take(MAX_LINKS), null)
+    }
+
+    /** A library episode's link ("<show>.<episode>.<file type>"), with its quality and size. */
+    private fun libraryEpisodeStream(account: IptvAccount, id: String): JSONArray {
+        val (showId, episodeId, ext) = id.split('.').takeIf { it.size == 3 } ?: return JSONArray()
+        val info = seriesInfo(account, showId)
+        val found = info?.let { IptvEpisodes.all(it) }?.firstOrNull { it.second.optString("id") == episodeId }
+        val show = info?.optJSONObject("info")?.optString("name").orEmpty().ifBlank { libraryItem(account.id, "series", showId)?.name.orEmpty() }
+        val name = if (found == null) "$show.$ext" else
+            "$show S${found.first.toString().padStart(2, '0')}E${(found.second.optString("episode_num").toIntOrNull() ?: 0).toString().padStart(2, '0')}.$ext"
+        val link = IptvLink(play(account, "series", episodeId, ext))
+        val details = found?.second?.optJSONObject("info")
+        val started = now()
+        val lacking = IptvDetails.height(details) == null || IptvDetails.bytes(details, null) == null
+        if (lacking) readSizes(account, listOf(link), started)
+        val read = if (lacking) probed(account, listOf(link), if (IptvDetails.height(details) == null) listOf(link) else emptyList(), started) else emptyMap()
+        return JSONArray().put(stream(account, name, link, "vod", details, null, read[link.url]))
     }
 
     /** How many titles a library file holds (its last line). */
@@ -308,7 +454,8 @@ internal class Iptv(
         val id = IptvAccounts.idOf(url) ?: return null
         val account = accounts().firstOrNull { it.id == id } ?: throw IllegalStateException("This IPTV source was removed.")
         val parts = url.substringBefore('?').removePrefix(account.address).trim('/').split('/')
-        if (!account.enabled || !switchedOn()) return when (parts.firstOrNull()) {
+        val live = parts.firstOrNull() == "catalog" || parts.getOrNull(1) == CatalogAddons.LIVE || parts.getOrNull(2)?.let(::decode)?.let { it.startsWith("x:") || it.startsWith("m:") } == true
+        if (!account.enabled || !(if (live) switchedOn() else vodOn())) return when (parts.firstOrNull()) {
             "catalog" -> JSONObject().put("metas", JSONArray())
             "stream" -> JSONObject().put("streams", JSONArray())
             else -> manifest(account)
@@ -317,6 +464,8 @@ internal class Iptv(
             parts == listOf("manifest.json") -> manifest(account)
             parts.size >= 3 && parts[0] == "catalog" -> catalog(account, query(if (parts.size >= 4) parts[3].removeSuffix(".json") else ""))
             parts.size == 3 && parts[0] == "stream" -> JSONObject().put("streams", streams(account, parts[1], decode(parts[2].removeSuffix(".json"))))
+            parts.size == 3 && parts[0] == "meta" && account.xtream && decode(parts[2].removeSuffix(".json")).let { it.startsWith("iv:") || it.startsWith("is:") } ->
+                JSONObject().put("meta", libraryMeta(account, parts[1], decode(parts[2].removeSuffix(".json"))))
             parts.size == 3 && parts[0] == "meta" -> throw IllegalStateException("No details for this channel.")
             else -> throw IllegalStateException("Not found.")
         }
@@ -345,6 +494,8 @@ internal class Iptv(
 
     private fun streams(account: IptvAccount, type: String, id: String): JSONArray = when {
         type == CatalogAddons.LIVE || id.startsWith("x:") || id.startsWith("m:") -> liveStreams(account, id)
+        account.xtream && id.startsWith("iv:") -> libraryMovieStreams(account, id.removePrefix("iv:"))
+        account.xtream && id.startsWith("ie:") -> libraryEpisodeStream(account, id.removePrefix("ie:"))
         !account.xtream || !id.startsWith("tt") -> JSONArray()
         type == "movie" -> movieStreams(account, id)
         type == "series" -> episodeStreams(account, id)
@@ -363,13 +514,23 @@ internal class Iptv(
 
     private fun movieStreams(account: IptvAccount, imdb: String): JSONArray {
         val want = lookup("movie", imdb) ?: return JSONArray()
-        val found = find(titles(account, "movie"), want).take(MAX_LINKS)
+        return filmStreams(account, find(titles(account, "movie"), want).take(MAX_LINKS), want.runtimeSecs)
+    }
+
+    /** Links for these copies of a film, each with its quality and size (from the provider's details, else its file). */
+    private fun filmStreams(account: IptvAccount, found: List<IptvTitle>, runtimeSecs: Long?): JSONArray {
+        val links = found.associate { it.id to IptvLink(play(account, "movie", it.id, it.ext.ifBlank { "mp4" })) }
+        // The sizes are read beside the provider's details, not after them: the list waits a few seconds at most either way.
+        val started = now()
+        readSizes(account, links.values, started)
         val details = vodInfo(account, found.map { it.id })
+        val read = probed(account, links.values, found.filter { IptvDetails.height(details[it.id]) == null }.map { links.getValue(it.id) }, started)
         return JSONArray().apply {
             found.forEach { title ->
                 val ext = title.ext.ifBlank { "mp4" }
+                val link = links.getValue(title.id)
                 // The provider's own name, language label and all ("EN: Inception (2010) 4K"), so the copies can be told apart.
-                put(stream(account, "${title.name}.$ext", IptvLink(play(account, "movie", title.id, ext)), "vod", details[title.id], want.runtimeSecs))
+                put(stream(account, "${title.name}.$ext", link, "vod", details[title.id], runtimeSecs, read[link.url]))
             }
         }
     }
@@ -379,28 +540,36 @@ internal class Iptv(
         val season = parts.getOrNull(1)?.toIntOrNull() ?: return JSONArray()
         val episode = parts.getOrNull(2)?.toIntOrNull() ?: return JSONArray()
         val want = lookup("series", parts[0]) ?: return JSONArray()
-        return JSONArray().apply {
-            find(titles(account, "series"), want).take(3).forEach { show ->
-                val info = seriesInfo(account, show.id) ?: return@forEach
-                IptvEpisodes.find(info, season, episode)?.let { (episodeId, ext) ->
-                    val name = "${show.name} S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}.${ext.ifBlank { "mp4" }}"
-                    put(stream(account, name, IptvLink(play(account, "series", episodeId, ext.ifBlank { "mp4" })), "vod",
-                        IptvEpisodes.item(info, season, episode)?.optJSONObject("info"), want.runtimeSecs))
-                }
+        val episodes = find(titles(account, "series"), want).take(3).mapNotNull { show ->
+            val info = seriesInfo(account, show.id) ?: return@mapNotNull null
+            IptvEpisodes.find(info, season, episode)?.let { (episodeId, ext) ->
+                val name = "${show.name} S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}.${ext.ifBlank { "mp4" }}"
+                Triple(name, IptvLink(play(account, "series", episodeId, ext.ifBlank { "mp4" })), IptvEpisodes.item(info, season, episode)?.optJSONObject("info"))
             }
+        }
+        // Episodes' details often leave out the resolution and the size: their files are read for them.
+        val started = now()
+        val lacking = episodes.filter { IptvDetails.height(it.third) == null || IptvDetails.bytes(it.third, want.runtimeSecs) == null }
+        readSizes(account, lacking.map { it.second }, started)
+        val read = probed(account, lacking.map { it.second }, lacking.filter { IptvDetails.height(it.third) == null }.map { it.second }, started)
+        return JSONArray().apply {
+            episodes.forEach { (name, link, info) -> put(stream(account, name, link, "vod", info, want.runtimeSecs, read[link.url])) }
         }
     }
 
-    private fun stream(account: IptvAccount, title: String, link: IptvLink, group: String, details: JSONObject? = null, runtimeSecs: Long? = null) = JSONObject()
+    private fun stream(account: IptvAccount, title: String, link: IptvLink, group: String, details: JSONObject? = null, runtimeSecs: Long? = null,
+                       read: IptvProbe? = null) = JSONObject()
         .put("name", account.name).put("title", title).put("url", link.url)
-        .apply { IptvDetails.height(details)?.let { put("resolution", "${it}p") } }
+        .apply { (IptvDetails.height(details) ?: read?.height)?.let { put("resolution", "${it}p") } }
         .put("behaviorHints", JSONObject().put("notWebReady", true).put("bingeGroup", "nabrio-iptv-$group-${account.id}").put("filename", title)
-            .apply { IptvDetails.bytes(details, runtimeSecs)?.let { put("videoSize", it) } }
+            .apply { (read?.bytes ?: IptvDetails.bytes(details, runtimeSecs))?.let { put("videoSize", it) } }
             .apply { if (link.headers.isNotEmpty()) put("proxyHeaders", JSONObject().put("request", JSONObject(link.headers))) })
 
     private fun lookup(type: String, imdb: String): IptvLookup? {
         lookups["$type:$imdb"]?.let { return it.orElse(null) }
-        val found = runCatching { titleOf(type, imdb) }.getOrNull()
+        // Only an answer is kept: a lookup that failed (no connection, Cinemeta busy) is tried again next time instead
+        // of leaving the title without IPTV links until the app restarts.
+        val found = try { titleOf(type, imdb) } catch (_: Exception) { return null }
         lookups["$type:$imdb"] = java.util.Optional.ofNullable(found)
         return found
     }
@@ -447,16 +616,88 @@ internal class Iptv(
         val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(missing.size, 4))
         try {
             val asks = missing.associateWith { id ->
-                pool.submit<JSONObject?> { runCatching { readJson(xtream(account, "get_vod_info", "&vod_id=${enc(id)}")).optJSONObject("info") }.getOrNull() }
+                // An answer that comes after the wait is still kept, for the next time these links are listed.
+                pool.submit<JSONObject?> { runCatching { readJson(xtream(account, "get_vod_info", "&vod_id=${enc(id)}")).optJSONObject("info") }.getOrNull()
+                    ?.also { vodCache["${account.id}:$id"] = it } }
             }
             val until = System.currentTimeMillis() + VOD_INFO_WAIT_MS
             asks.forEach { (id, ask) ->
                 val info = runCatching { ask.get((until - System.currentTimeMillis()).coerceAtLeast(1), java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
                 if (info != null) { vodCache["${account.id}:$id"] = info; result[id] = info }
             }
-        } finally { pool.shutdownNow() }
+        } finally { pool.shutdown() }
         return result
     }
+
+    /** Starts reading [links]' sizes from their files (the answers are kept for later searches too). */
+    private fun readSizes(account: IptvAccount, links: Collection<IptvLink>, started: Long) {
+        val reader = prober ?: return
+        if (!account.xtream || !readFiles() || IptvReads.playing) return
+        links.distinctBy { it.url }.take(MAX_LINKS).forEach { link ->
+            if (sizes.containsKey(link.url) || !probing.add("size:${link.url}")) return@forEach
+            sizeReads.execute {
+                try { withConnection(account, started + PROBE_WAIT_MS) { reader.size(link) }?.let { sizes[link.url] = it } }
+                catch (_: Exception) {} finally { probing.remove("size:${link.url}") }
+            }
+        }
+    }
+
+    /**
+     * What is known of [links] by [PROBE_WAIT_MS] after [started], waiting for the sizes under way. The quality of
+     * [needHeight] is read after that, in the background: providers send a file's bytes slowly, so it rarely makes the
+     * first list, and is kept for the next one.
+     */
+    private fun probed(account: IptvAccount, links: Collection<IptvLink>, needHeight: Collection<IptvLink>, started: Long): Map<String, IptvProbe> {
+        val reader = prober ?: return emptyMap()
+        while (now() - started < PROBE_WAIT_MS && links.any { probing.contains("size:${it.url}") }) Thread.sleep(50)
+        if (account.xtream && readFiles() && !IptvReads.playing) needHeight.distinctBy { it.url }.take(MAX_LINKS).forEach { link ->
+            if (heights.containsKey(link.url) || !probing.add("height:${link.url}")) return@forEach
+            heightReads.execute {
+                try { withConnection(account, now() + HEIGHT_WAIT_MS) { reader.height(link) }?.let { heights[link.url] = it } }
+                catch (_: Exception) {} finally { probing.remove("height:${link.url}") }
+            }
+        }
+        return links.mapNotNull { link ->
+            val height = heights[link.url]; val bytes = sizes[link.url]
+            if (height == null && bytes == null) null else link.url to IptvProbe(height, bytes)
+        }.toMap()
+    }
+
+    /**
+     * Runs [read] holding one of the account's connections; null without one. Accounts allow few connections at once and
+     * a read holds one while it lasts, so before every read the provider is asked how many are in use (the viewer's other
+     * devices included), and a read only starts when one is spare beyond the one kept for the player: a 1-connection
+     * account is never read, nor one whose connections are all in use. At most two reads at once; one waits for another
+     * of Nabrio's own to end until [giveUpAt], and none starts or goes on while something plays.
+     */
+    private fun <T> withConnection(account: IptvAccount, giveUpAt: Long, read: () -> T?): T? {
+        val held = reading.getOrPut(account.id) { java.util.concurrent.atomic.AtomicInteger() }
+        while (true) {
+            if (IptvReads.playing || !readFiles()) return null
+            val ours = held.get()
+            val got = synchronized(locks.getOrPut(account.id) { Any() }) {
+                val spare = spareConnections(account)
+                // The provider may or may not count Nabrio's own reads as in use: counting them again stays on the safe side.
+                if (held.get() < 2 && spare - held.get() >= 1) { held.incrementAndGet(); 1 } else if (ours == 0) -1 else 0
+            }
+            if (got == 1) break
+            // Nothing of Nabrio's holds a connection, so the account's own are in use (or it has just one): no waiting.
+            if (got == -1 || now() >= giveUpAt) return null
+            Thread.sleep(1_000)
+        }
+        try { return if (IptvReads.playing) null else read() } finally { held.decrementAndGet() }
+    }
+
+    /**
+     * Asked fresh each time: the account's connection limit less those in use and one kept free for the player; 0 when
+     * the provider doesn't say or doesn't answer.
+     */
+    private fun spareConnections(account: IptvAccount): Int = runCatching {
+        val info = readJson(xtream(account, null)).optJSONObject("user_info")
+        val limit = info?.optString("max_connections")?.trim()?.toIntOrNull() ?: 0
+        val inUse = info?.optString("active_cons")?.trim()?.toIntOrNull() ?: 0
+        if (limit <= 0) 0 else (limit - inUse - 1).coerceAtLeast(0)
+    }.getOrDefault(0)
 
     private fun seriesInfo(account: IptvAccount, seriesId: String): JSONObject? {
         val key = "${account.id}:$seriesId"
@@ -554,7 +795,11 @@ internal class Iptv(
         private const val VOD_INFO_WAIT_MS = 4_000L
         private const val MAX_GROUPS = 400
         private const val MAX_BYTES = 120L * 1024 * 1024
-        private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 12) Nabrio IPTV"
+        internal const val USER_AGENT = "Mozilla/5.0 (Linux; Android 12) Nabrio IPTV"
+        /** How long a link list waits for the films' sizes to be read from their files (beside the provider's details). */
+        private const val PROBE_WAIT_MS = 5_000L
+        /** How long a background quality read waits for a spare connection. */
+        private const val HEIGHT_WAIT_MS = 60_000L
 
         private fun enc(value: String) = Net.encode(value)
         /** A list value as one line of a list file: no tabs or line breaks. */
@@ -768,6 +1013,18 @@ internal object IptvNames {
     }
     private val TAG_WORDS = setOf("4k", "uhd", "fhd", "hd", "sd", "hevc", "h265", "x265", "multi", "multi-sub", "vostfr", "audio")
 
+    /** A title's name as the library shows it: no language label, picture tags or year ("EN - Dune (2021) 4K" → "Dune"). */
+    fun display(name: String): String {
+        val raw = AddonContent.cleanName(name)
+        val unlabelled = if (mayHaveLabel(raw)) raw.replace(PREFIX, "").trim() else raw
+        var clean = AddonMatch.cleanTitle(unlabelled)
+        repeat(2) { clean = clean.replace(TAGS, "").replace(TRAILING_YEAR, "").trim() }
+        return clean.ifBlank { AddonMatch.cleanTitle(raw) }.ifBlank { raw }
+    }
+
+    /** What copies of one title share: [display] as a plain key. */
+    fun core(name: String): String = AddonMatch.key(display(name))
+
     fun keys(name: String): Set<String> {
         val plain = AddonMatch.cleanTitle(name)
         val stripped = if (mayHaveLabel(plain)) plain.replace(PREFIX, "").trim() else plain
@@ -788,6 +1045,22 @@ internal object IptvNames {
 
 /** Xtream series details: the episode id and file type for a season and episode, whichever shape the panel sends. */
 internal object IptvEpisodes {
+    /** Every episode in a get_series_info answer with its season number, in season and episode order. */
+    fun all(info: JSONObject): List<Pair<Int, JSONObject>> {
+        val episodes = info.opt("episodes")
+        val found = ArrayList<Pair<Int, JSONObject>>()
+        fun add(list: JSONArray, seasonKey: Int?) = (0 until list.length()).mapNotNull { list.optJSONObject(it) }.forEach { item ->
+            val season = item.optString("season").toIntOrNull() ?: seasonKey ?: return@forEach
+            found += season to item
+        }
+        when (episodes) {
+            is JSONObject -> episodes.keys().forEach { key -> episodes.optJSONArray(key)?.let { add(it, key.toIntOrNull()) } }
+            is JSONArray -> (0 until episodes.length()).forEach { index -> episodes.optJSONArray(index)?.let { add(it, null) } }
+        }
+        return found.distinctBy { it.second.optString("id") }
+            .sortedWith(compareBy({ it.first }, { it.second.optString("episode_num").toIntOrNull() ?: 0 }))
+    }
+
     fun find(info: JSONObject, season: Int, episode: Int): Pair<String, String>? {
         val hit = item(info, season, episode) ?: return null
         val id = hit.optString("id").takeIf { it.isNotBlank() } ?: return null
@@ -820,7 +1093,11 @@ internal object IptvEpisodes {
 internal object IptvDetails {
     fun height(info: JSONObject?): Int? {
         val video = info?.optJSONObject("video") ?: return null
-        val width = video.optInt("width"); val height = video.optInt("height")
+        return heightOf(video.optInt("width"), video.optInt("height"))
+    }
+
+    /** A picture's size as the usual quality step (2160, 1080, 720, 480), or null when too small to say. */
+    fun heightOf(width: Int, height: Int): Int? {
         return when {
             width >= 3200 || height >= 1800 -> 2160
             width >= 1800 || height >= 1000 -> 1080
@@ -856,5 +1133,38 @@ internal object IptvDetails {
             }
         }
         return (minutes * 60).takeIf { minutes in 1..600 }
+    }
+}
+
+/**
+ * The IPTV library's titles: a provider lists one film several times (languages, qualities, "EN - Dune (2021)",
+ * "FR - Dune (2021)", "Dune 4K"); those copies are one title. Copies go together by TMDB id, and by name (without
+ * labels and tags) and year; a copy with no year joins the one title of that name that has one.
+ */
+internal object IptvLibrary {
+    fun group(copies: List<IptvCopy>): List<IptvShelfItem> {
+        val parent = IntArray(copies.size) { it }
+        fun root(i: Int): Int { var at = i; while (parent[at] != at) { parent[at] = parent[parent[at]]; at = parent[at] }; return at }
+        fun join(a: Int, b: Int) { val x = root(a); val y = root(b); if (x != y) parent[maxOf(x, y)] = minOf(x, y) }
+        val cores = copies.map { copy -> IptvNames.core(copy.name).ifBlank { "#" + copy.id } }
+        val byName = HashMap<String, Int>(); val byTmdb = HashMap<String, Int>()
+        val years = HashMap<String, MutableSet<Int>>()
+        copies.forEachIndexed { index, copy ->
+            val key = "${cores[index]}|${copy.year ?: ""}"
+            byName[key]?.let { join(it, index) } ?: byName.put(key, index)
+            if (copy.tmdb.isNotBlank()) byTmdb[copy.tmdb]?.let { join(it, index) } ?: byTmdb.put(copy.tmdb, index)
+            copy.year?.let { years.getOrPut(cores[index]) { HashSet() } += it }
+        }
+        copies.forEachIndexed { index, copy ->
+            if (copy.year == null) years[cores[index]]?.singleOrNull()?.let { year -> byName["${cores[index]}|$year"]?.let { join(it, index) } }
+        }
+        return copies.indices.groupBy(::root).values.map { members ->
+            // English first, then copies with a poster; the provider's own order after that.
+            val ordered = members.map { copies[it] }.sortedWith(compareBy({ IptvNames.rank(it.name) }, { if (it.icon.isBlank()) 1 else 0 }))
+            val best = ordered.first()
+            IptvShelfItem(best.id, IptvNames.display(best.name), ordered.firstNotNullOfOrNull { it.year }, ordered.firstOrNull { it.tmdb.isNotBlank() }?.tmdb.orEmpty(),
+                ordered.firstOrNull { it.icon.isNotBlank() }?.icon.orEmpty(), ordered.mapTo(HashSet()) { it.category }.apply { remove("") },
+                ordered.maxOf { it.added }, ordered) to members.first()
+        }.sortedWith(compareByDescending<Pair<IptvShelfItem, Int>> { it.first.added }.thenBy { it.second }).map { it.first }
     }
 }
