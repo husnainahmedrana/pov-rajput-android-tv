@@ -24,9 +24,7 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
         return runCatching {
             val json = JSONObject(post(query(TITLE_QUERY, JSONObject().put("id", imdbId))))
             val summary = json.optJSONObject("data")?.optJSONObject("title")?.optJSONObject("ratingsSummary")
-            // Only a real answer declaring no rating settles a missing score. Network and GraphQL errors retry.
-            if (!json.has("errors") && summary?.has("aggregateRating") == true && summary.isNull("aggregateRating"))
-                onUnrated?.invoke()
+            if (unrated(json, summary)) onUnrated?.invoke()
             parseTitle(json)
         }.getOrNull()
     }
@@ -43,8 +41,7 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
         return buildMap {
             ids.forEachIndexed { index, id ->
                 val summary = data.optJSONObject("t$index")?.optJSONObject("ratingsSummary")
-                if (!json.has("errors") && summary?.has("aggregateRating") == true && summary.isNull("aggregateRating"))
-                    onUnrated(id)
+                if (unrated(json, summary)) onUnrated(id)
                 score(summary)?.let { put(id, it) }
             }
         }
@@ -75,6 +72,10 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
             val rating = summary.optDouble("aggregateRating", Double.NaN).takeIf { it in 0.1..10.0 } ?: return null
             return Score(rating, summary.optInt("voteCount").coerceAtLeast(0))
         }
+
+        /** Only a real answer declaring no rating settles a missing score. Network and GraphQL errors retry. */
+        private fun unrated(json: JSONObject, summary: JSONObject?) =
+            !json.has("errors") && summary?.has("aggregateRating") == true && summary.isNull("aggregateRating")
 
         internal fun parseTitle(json: JSONObject): Score? =
             score(json.optJSONObject("data")?.optJSONObject("title")?.optJSONObject("ratingsSummary"))
