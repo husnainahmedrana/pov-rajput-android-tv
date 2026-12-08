@@ -4589,7 +4589,7 @@ class MainActivity : Activity() {
         val matched = iptvFeatureItem(item)
         if (matched !== item) { showFeature(matched); return }
         scheduleHeroTrailer(item)
-        if (isDestroyed || item == featureShown) return
+        if (item == featureShown || isDestroyed) return
         featureShown = item
         featureHero()?.let { renderFeature(it, item) }
         val address = backdropFor(item)
@@ -4628,8 +4628,10 @@ class MainActivity : Activity() {
                 if (featureShown == null && !featureArtPending) {
                     (hero.getTag(R.id.pov_feature_item) as? MediaItemData)?.let { showHomeBillboard(hero, it) }
                 }
-            } else featureHandler.removeCallbacksAndMessages(null)
-            if (!tvPinnedFeature) (hero.getTag(R.id.pov_feature_item) as? MediaItemData)?.let { showFeature(it) }
+            } else {
+                featureHandler.removeCallbacksAndMessages(null)
+                (hero.getTag(R.id.pov_feature_item) as? MediaItemData)?.let(::showFeature)
+            }
             return true
         }
         var strip: View? = view
@@ -4904,9 +4906,7 @@ class MainActivity : Activity() {
         if (from == target) return
         homeScroll = ValueAnimator.ofInt(from, target).apply {
             duration = HOME_ROW_SCROLL_MS; interpolator = EASE_OUT
-            addUpdateListener {
-                scroller.scrollTo(0, it.animatedValue as Int)
-            }
+            addUpdateListener { scroller.scrollTo(0, it.animatedValue as Int) }
             start()
         }
     }
