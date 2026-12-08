@@ -217,6 +217,7 @@ class MainActivity : Activity() {
     private fun heroTrailerHighQuality() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("high_quality", true)
     private fun heroTrailerSoundEnabled() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("sound", true)
     private var featureShown: MediaItemData? = null
+    private val tvPinnedFeature get() = flix && DeviceLayout.tv && featurePage
     private val featureHandler = Handler(Looper.getMainLooper())
     private val rotationHandler = Handler(Looper.getMainLooper())
     private var heroRotation: Runnable? = null
@@ -2152,7 +2153,7 @@ class MainActivity : Activity() {
         var favouritesChip: TextView? = null
         fun favouritesLabel() = label("★  " + getString(R.string.live_favourites), index == LIVE_FAVOURITES)
         val categoryHost = column(); body.addView(categoryHost)
-        val gridHost = column(); body.addView(gridHost, margin(-1, -2, top = 6))
+        val gridHost = column().apply { clipChildren = false }; body.addView(gridHost, margin(-1, -2, top = 6))
         liveCardsBack = back@{
             if (!gridHost.isAttachedToWindow || !gridHost.hasFocus()) return@back false
             val rows = (0 until gridHost.childCount).map(gridHost::getChildAt).filter { it.tag == "media-grid-row" }
@@ -7004,7 +7005,7 @@ class MainActivity : Activity() {
                     tag = "season:${result.imdbId}:$season"; contentDescription = text
                 }
                 tab.setOnFocusChangeListener { view, focused -> paintSeasonTab(tab, selectedSeasons[result.imdbId] == season, focused)
-                    view.animate().scaleX(if (focused) 1.06f else 1f).scaleY(if (focused) 1.06f else 1f).setDuration(120).start() }
+                    scaleForFocus(view, focused, 1.06f, 120) }
                 tab.setOnClickListener { if (selectedSeasons[result.imdbId] != season) render(season) }
                 tab.setOnLongClickListener { seasonWatchMenu(result, season); true }
                 tabs += season to tab
@@ -9194,7 +9195,10 @@ class MainActivity : Activity() {
      */
     private fun flixWeTrakrPage(id: Int) {
         fun slot() = column().also { body.addView(it, margin(-1, -2)) }
-        val progressSlot = slot(); val nextSlot = slot(); val calendarSlot = slot(); val movieSlot = slot(); val showSlot = slot(); val personalSlot = slot()
+        val progressSlot = slot(); val nextSlot = slot(); val calendarSlot = slot(); val movieSlot = slot(); val showSlot = slot(); val personalSlot = slot().apply {
+            // Each personal list adds an extra column around its shelf. Keep its focused poster's outer edge visible.
+            clipChildren = false
+        }
         val likedAnchor = slot()
         fun heading(host: LinearLayout, title: String) = host.addView(text(title, theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
         read(id, { wetrakr.continueWatching() }) { progress ->
@@ -13473,6 +13477,12 @@ class MainActivity : Activity() {
         }
         row.contentDescription = "$name ${if (rating.source == "imdb" || rating.source == "letterboxd") one else percent}"
         return row
+    }
+
+    private fun scaleForFocus(view: View, focused: Boolean, zoom: Float, duration: Long) {
+        val scale = if (focused) zoom else 1f
+        if (tvPinnedFeature) { view.animate().cancel(); view.scaleX = scale; view.scaleY = scale }
+        else view.animate().scaleX(scale).scaleY(scale).setDuration(duration).start()
     }
 
     private val listGlides = java.util.WeakHashMap<ViewGroup, SlidingFocusPill>()
