@@ -1,5 +1,6 @@
 package dev.pov.tv
 
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.ImageView
@@ -46,6 +47,48 @@ internal class ArtworkTrimmer(private val root: View) {
         passBeforeDraw()
     }
 
+    fun forget(view: ImageView) {
+        views.remove(view)
+        view.setTag(R.id.pov_art_start, null)
+        view.setTag(R.id.pov_art_state, RELEASED)
+    }
+
+    /** A decode, including a definitive failure, has finished for the currently tracked address. */
+    fun finished(view: ImageView) {
+        if (view.getTag(R.id.pov_art_state) == LOADING) view.setTag(R.id.pov_art_state, LOADED)
+    }
+
+    // A caption logo starts invisible while its text fallback is shown. Its visible parent
+    // participates in the first frame and needs that image prepared too.
+    private fun hasSlot(view: ImageView) = view.isAttachedToWindow && view.width > 0 &&
+        view.visibility != View.GONE && (view.parent as? View)?.isShown == true
+
+    /** Called after the selected shelf has been placed and laid out. Its first frame includes
+     * every visible poster, including the slice of the last card and the next row if it fits. */
+    fun visibleReady(page: View): Boolean {
+        val bounds = Rect()
+        var ready = true
+        for (view in views.keys.toList()) {
+            if (view.getTag(R.id.pov_art_state) == LOADED || !hasSlot(view)) continue
+            var ancestor = view.parent as? View
+            while (ancestor != null && ancestor !== page && ancestor.alpha > 0f) {
+                ancestor = ancestor.parent as? View
+            }
+            if (ancestor !== page || !view.getGlobalVisibleRect(bounds)) continue
+            start(view)
+            if (view.getTag(R.id.pov_art_state) != LOADED) ready = false
+        }
+        return ready
+    }
+
+    private fun start(view: ImageView) {
+        val state = view.getTag(R.id.pov_art_state)
+        if (state == LOADING || state == LOADED) return
+        val load = view.getTag(R.id.pov_art_start) as? Runnable ?: return
+        view.setTag(R.id.pov_art_state, LOADING)
+        load.run()
+    }
+
     /** False once [view]'s picture was dropped: a load still finishing then doesn't put it back. */
     fun wanted(view: ImageView) = view.getTag(R.id.pov_art_state) != RELEASED
 
@@ -68,23 +111,21 @@ internal class ArtworkTrimmer(private val root: View) {
         val width = root.width; val height = root.height
         if (width <= 0 || height <= 0) return
         for (view in views.keys.toList()) {
-            val start = view.getTag(R.id.pov_art_start) as? Runnable ?: continue
             val state = view.getTag(R.id.pov_art_state)
-            val onScreen = view.isAttachedToWindow && view.isShown && view.width > 0
+            val onScreen = hasSlot(view)
             if (onScreen) view.getLocationInWindow(location)
             fun within(left: Float, top: Float, right: Float, bottom: Float) = onScreen &&
                 location[0] + view.width > width * left && location[0] < width * right &&
                 location[1] + view.height > height * top && location[1] < height * bottom
             if (stopped) {
-                if (state == LOADED && !within(0f, 0f, 1f, 1f)) release(view)
+                if ((state == LOADED || state == LOADING) && !within(0f, 0f, 1f, 1f)) release(view)
                 continue
             }
             // Sideways a held ◀/▶ moves a poster every ~140 ms, so posters decode well ahead (3 screens to the right)
             // and arrive ready instead of popping in as they slide on screen.
             if (state != LOADED && within(-1f, -0.5f, 4f, 1.5f)) {
-                view.setTag(R.id.pov_art_state, LOADED)
-                start.run()
-            } else if (state == LOADED && !within(-2f, -1.25f, 5f, 2.25f)) release(view)
+                start(view)
+            } else if ((state == LOADED || state == LOADING) && !within(-2f, -1.25f, 5f, 2.25f)) release(view)
         }
     }
 
@@ -98,5 +139,6 @@ internal class ArtworkTrimmer(private val root: View) {
         const val PENDING = 0
         const val LOADED = 1
         const val RELEASED = 2
+        const val LOADING = 3
     }
 }

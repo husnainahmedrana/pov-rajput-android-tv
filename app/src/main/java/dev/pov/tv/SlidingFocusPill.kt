@@ -36,6 +36,7 @@ internal class SlidingFocusPill(
     private val scale: Float = 1f,
     /** The part of a child to outline (a Top 10 card's poster beside its rank number); the whole child by default. */
     private val part: ((View) -> View?)? = null,
+    private val immediate: Boolean = false,
 ) {
     private val pill = PillDrawable(fill, radius, ring)
     private var motion: ValueAnimator? = null
@@ -74,8 +75,12 @@ internal class SlidingFocusPill(
             followed = child; child.addOnLayoutChangeListener(follow)
             moveTo(child)
         } else {
-            if (followed === child) { child.removeOnLayoutChangeListener(follow); followed = null }
-            row.post { if (!row.hasFocus()) animateTo(pill.rect, 0) }
+            if (followed === child) {
+                child.removeOnLayoutChangeListener(follow)
+                followed = null
+                if (immediate) animateTo(pill.rect, 0)
+            }
+            if (!immediate) row.post { if (!row.hasFocus()) animateTo(pill.rect, 0) }
         }
     }
 
@@ -96,6 +101,12 @@ internal class SlidingFocusPill(
 
     private fun animateTo(target: RectF, level: Int) {
         motion?.cancel()
+        if (immediate) {
+            pill.rect.set(target)
+            pill.shown = level
+            pill.invalidateSelf()
+            return
+        }
         val from = RectF(pill.rect); val fromLevel = pill.shown
         motion = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = MOVE_MS; interpolator = DecelerateInterpolator(1.6f)

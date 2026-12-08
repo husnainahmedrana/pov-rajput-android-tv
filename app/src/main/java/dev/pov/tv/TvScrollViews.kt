@@ -1,6 +1,7 @@
 package dev.pov.tv
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.view.View
 import android.widget.FrameLayout
@@ -44,6 +45,14 @@ internal class TvScrollView(context: Context, private val autoReveal: () -> Bool
 }
 
 internal class TvHorizontalScrollView(context: Context, private val autoReveal: () -> Boolean) : HorizontalScrollView(context) {
+    override fun dispatchDraw(canvas: Canvas) {
+        // The shelf includes space for its focused poster on both edges. Keep scrolled-away titles
+        // inside that viewport even when the enclosing page lets focused children draw in its margins.
+        val saved = canvas.save()
+        canvas.clipRect(scrollX, scrollY, scrollX + width, scrollY + height)
+        try { super.dispatchDraw(canvas) } finally { canvas.restoreToCount(saved) }
+    }
+
     override fun requestChildFocus(child: View?, focused: View?) {
         if (focused == null || autoReveal()) { super.requestChildFocus(child, focused); focused?.let(::revealWhole); return }
         val hint = focused.revealOnFocusHint
