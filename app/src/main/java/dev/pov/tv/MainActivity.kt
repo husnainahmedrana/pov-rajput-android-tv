@@ -134,7 +134,7 @@ class MainActivity : Activity() {
     }
     private data class RetainedPage(val children: List<View>, val padding: IntArray, val home: Boolean, val generation: Int,
         val heroVisibility: Int, val heroHeight: Int, val heroArt: android.graphics.drawable.Drawable?, val heroAddress: String?, val revision: String,
-        val sources: Boolean = false)
+        val sources: Boolean, val feature: Boolean, val heroKey: String?)
     private data class NavigationSnapshot(val screen: () -> Unit, val focus: TvFocusSnapshot, val destination: String, val retained: RetainedPage?)
     private var pageSequence = 0
     private val pendingLoads = mutableMapOf<Int, Int>()
@@ -217,6 +217,8 @@ class MainActivity : Activity() {
     private fun heroTrailerHighQuality() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("high_quality", true)
     private fun heroTrailerSoundEnabled() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("sound", true)
     private var featureShown: MediaItemData? = null
+    private var backdropDestination = destination
+    @Volatile private var backdropRequest = 0L
     private val featureHandler = Handler(Looper.getMainLooper())
     private val rotationHandler = Handler(Looper.getMainLooper())
     private var heroRotation: Runnable? = null
@@ -1247,12 +1249,16 @@ class MainActivity : Activity() {
     }
     private fun retainPage() = RetainedPage(
         (0 until body.childCount).map(body::getChildAt), intArrayOf(body.paddingLeft, body.paddingTop, body.paddingRight, body.paddingBottom),
-        isHome, generation, heroBackdrop.visibility, heroBackdrop.layoutParams.height, backdropArt.drawable, backdropArt.tag as? String, pageRevision(), sourcesPage)
+        isHome, generation, heroBackdrop.visibility, heroBackdrop.layoutParams.height, currentBackdrop(), backdropArt.tag as? String,
+        pageRevision(), sourcesPage, featurePage, backdropArt.getTag(R.id.pov_backdrop_key) as? String)
     private fun restorePage(cached: RetainedPage) {
         stopGuidePreview()
         homeTrailerFocus = null
         heroTrailer?.stop()
-        generation = cached.generation; resolvingGeneration = null; isHome = cached.home; featurePage = cached.home; flixScrollTarget = -1
+        featureHandler.removeCallbacksAndMessages(null)
+        resetBackdrop()
+        backdropDestination = destination
+        generation = cached.generation; resolvingGeneration = null; isHome = cached.home; featurePage = cached.feature; flixScrollTarget = -1
         focusController.reset(); body.removeAllViews()
         body.animate().cancel(); body.alpha = 1f; body.translationY = 0f
         body.setPadding(cached.padding[0], cached.padding[1], cached.padding[2], cached.padding[3])
@@ -1260,11 +1266,17 @@ class MainActivity : Activity() {
         heroBackdrop.animate().cancel(); heroBackdrop.alpha = 1f; heroBackdrop.scaleX = 1f; heroBackdrop.scaleY = 1f
         heroBackdrop.visibility = cached.heroVisibility; heroBackdrop.layoutParams.height = cached.heroHeight
         if (cached.sources && flix) { sourcesPage = true; sourcesLayers() } else leaveSourcesBackdrop()
-        placeBackdrop(home = cached.home)
+        placeBackdrop(home = cached.feature)
         backdropArt.tag = cached.heroAddress; backdropArt.setImageDrawable(cached.heroArt)
-        backdropArt.setTag(R.id.pov_backdrop_key, cached.heroAddress?.let { if (cached.home) "backdrop-corner:$it" else "backdrop:$it" })
-        if (cached.heroArt == null) cached.heroAddress?.let { image(backdropArt, it) }
-        heroBackdrop.requestLayout(); featureShown = null; backdropArt.alpha = 1f
+        backdropArt.setTag(R.id.pov_backdrop_key, cached.heroKey)
+        val requestedKey = cached.heroAddress?.let {
+            if (heroBackdrop.layoutParams.width > 0) "backdrop-corner:$it" else "backdrop:$it"
+        }
+        if (cached.heroArt == null || (flix && cached.heroKey != requestedKey)) {
+            cached.heroAddress?.let { image(backdropArt, it) }
+        }
+        heroBackdrop.requestLayout()
+        featureShown = featureHero()?.getTag(R.id.pov_feature_item) as? MediaItemData
         body.post { refreshHeroTrailer() }
         // A kept Home from before playback: its Continue Watching row catches up now that it is on screen again.
         if (cached.home && continueStale) body.post { refreshContinueAfterPlayback() }
@@ -1322,7 +1334,11 @@ class MainActivity : Activity() {
         homeTrailerFocus = null
         heroTrailer?.stop()
         generation = ++pageSequence; resolvingGeneration = null; isHome = false; featurePage = false; pageTrailersOff = false; wantsContentFocus = true; flixScrollTarget = -1
-        featureHandler.removeCallbacksAndMessages(null); featureShown = null; backdropArt.alpha = 1f
+        featureHandler.removeCallbacksAndMessages(null); featureShown = null
+        // Nested screens can keep their title's art, but a new destination starts with a clean layer.
+        if (flix && DeviceLayout.tv && backdropDestination != destination) resetBackdrop() else backdropRequest++
+        backdropDestination = destination
+        backdropArt.alpha = 1f
         bottomAligner?.let(body::removeOnLayoutChangeListener); bottomAligner = null
         for (index in 0 until body.childCount) body.getChildAt(index).animate().cancel()
         heroBackdrop.animate().cancel(); heroBackdrop.alpha = 1f; heroBackdrop.scaleX = 1f; heroBackdrop.scaleY = 1f
@@ -3972,7 +3988,9 @@ class MainActivity : Activity() {
                 val copy = frame.findViewWithTag<View>("feature-copy")
                 heroTrailer?.stop()
                 copy.animate().alpha(0f).setDuration(180).withEndAction {
-                    showFeature(next); copy.animate().alpha(1f).setDuration(260).start()
+                    if (featureHero() === frame) {
+                        showFeature(next); copy.animate().alpha(1f).setDuration(260).start()
+                    }
                 }.start()
         }
         step = object : Runnable {
@@ -4300,6 +4318,19 @@ class MainActivity : Activity() {
             }
         }.also { body.postDelayed(it, IPTV_FEATURE_DELAY_MS) }
         return item
+    }
+
+    private fun currentBackdrop(): android.graphics.drawable.Drawable? =
+        (backdropArt.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) }
+            ?: backdropArt.drawable
+
+    private fun resetBackdrop() {
+        backdropRequest++
+        backdropArt.animate().cancel()
+        backdropArt.alpha = 1f
+        backdropArt.tag = null
+        backdropArt.setTag(R.id.pov_backdrop_key, null)
+        backdropArt.setImageDrawable(null)
     }
 
     private fun showFeature(item: MediaItemData) {
@@ -6317,7 +6348,11 @@ class MainActivity : Activity() {
             .firstNotNullOfOrNull { bitmapCache.get(it) }
         backdropArt.animate().cancel(); backdropArt.setTag(R.id.pov_backdrop_key, null)
         // Without this title's own picture, the page opens dark rather than on the previous title's art.
-        if (card != null) { backdropArt.setImageBitmap(card); backdropArt.alpha = 0.55f }
+        if (card != null) {
+            backdropArt.tag = backdropFor(result)
+            backdropArt.setImageBitmap(card)
+            backdropArt.alpha = 0.55f
+        }
         else { backdropArt.setImageDrawable(null); backdropArt.tag = null; backdropArt.alpha = 0f }
     }
 
@@ -7922,7 +7957,11 @@ class MainActivity : Activity() {
             val poster = item.poster.ifBlank { if (identity.imdbId.matches(Regex("tt\\d+"))) "https://images.metahub.space/poster/medium/${identity.imdbId}/img" else "" }
             posterImage(sourcesArt, identity.imdbId, identity.type, thumbnail(poster, wide = false), feature = true)
         // TV: the plain backdrop over the details version (which is shaded nearly black on the left, under the list).
-        } else image(sourcesArt, backdropFor(item), feature = true)
+        } else {
+            val address = backdropFor(item)
+            if (backdropArt.tag != address) resetBackdrop()
+            image(sourcesArt, address, feature = true)
+        }
     }
     private fun sourcesLayers() {
         sourcesScrim.setBackgroundColor(withAlpha(bg, if (DeviceLayout.phone) 120 else 105))
@@ -13545,9 +13584,15 @@ class MainActivity : Activity() {
 
     /** [cleanLogo]: a channel logo, whose flat white or black square is made see-through ([LogoCleanup]). */
     private fun image(view: ImageView, address: String, keep: Boolean = false, feature: Boolean = false, cleanLogo: Boolean = false, loaded: ((Boolean) -> Unit)? = null) {
-        if (!address.startsWith("https://") && !address.startsWith("http://")) { loaded?.invoke(false); return }
-        val backdrop = flix && view === backdropArt
-        // The backdrop is never blanked: the current picture stays until the next one is ready.
+        val backdrop = flix && ::backdropArt.isInitialized && view === backdropArt
+        if (!address.startsWith("https://") && !address.startsWith("http://")) {
+            if (DeviceLayout.tv && backdrop) resetBackdrop()
+            loaded?.invoke(false)
+            return
+        }
+        // Only versions of the same title's picture may blend, including on a synchronous cache hit.
+        if (DeviceLayout.tv && backdrop && view.tag != address) resetBackdrop()
+        val request = if (backdrop) ++backdropRequest else 0L
         if (view.tag != address && !keep && !backdrop) view.setImageDrawable(null)
         view.tag = address
         // Home's corner backdrop only needs soft edges; full-screen (details) art needs heavier shading under its text.
@@ -13576,7 +13621,8 @@ class MainActivity : Activity() {
             val slotHeight = view.height.takeIf { it > 0 } ?: view.layoutParams?.height?.takeIf { it > 0 } ?: 0
             val exact = managed && slotWidth != null && slotWidth < dp(350)
             val cacheKey = if (exact) "$key|${slotWidth}x$slotHeight" else key
-            fun wanted() = !isDestroyed && view.tag == address && (!managed || artworkTrimmer.wanted(view))
+            fun currentRequest() = if (backdrop) request == backdropRequest else view.tag == address
+            fun wanted() = !isDestroyed && currentRequest() && (!managed || artworkTrimmer.wanted(view))
             bitmapCache.get(cacheKey)?.let { show(it); loaded?.invoke(true); return }
             // Home's corner art has lighter shading than a details page needs; dim it until the right version is ready.
             if (backdrop && !corner && (view.getTag(R.id.pov_backdrop_key) as? String)?.startsWith("backdrop-corner:") == true) view.alpha = 0.4f
@@ -13584,7 +13630,7 @@ class MainActivity : Activity() {
             val target = when { backdrop -> BACKDROP_WIDTH; exact -> slotWidth!!; feature || view.width >= dp(350) -> dp(360); else -> dp(200) }
             val load = Runnable {
                 try {
-                    if (view.tag != address) return@Runnable
+                    if (!currentRequest()) return@Runnable
                     bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached); loaded?.invoke(true) } }; return@Runnable }
                     // A logo keeps its whole shape (no cover crop), then loses its flat background.
                     val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0)
