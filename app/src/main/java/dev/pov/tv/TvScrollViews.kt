@@ -91,17 +91,23 @@ internal class TvHorizontalScrollView(context: Context, private val autoReveal: 
  */
 internal class LayoutBoundaryFrame(context: Context) : FrameLayout(context) {
     private var pending = false
+    private val applyPending = Runnable { flushPendingLayout() }
+
+    fun flushPendingLayout() {
+        if (!pending) return
+        pending = false
+        removeCallbacks(applyPending)
+        measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        layout(left, top, right, bottom)
+        invalidate()
+    }
+
     override fun requestLayout() {
         if (!isLaidOut || isInLayout || width == 0 || height == 0) { super.requestLayout(); return }
         forceLayout()
         if (pending) return
         pending = true
-        post {
-            pending = false
-            measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-            layout(left, top, right, bottom)
-            invalidate()
-        }
+        post(applyPending)
     }
 }
 

@@ -115,6 +115,9 @@ class MainActivity : Activity() {
         java.util.concurrent.PriorityBlockingQueue<Runnable>(), backgroundThreads)
     // Feature artwork never waits behind a page full of shelf thumbnails.
     private val featureImages = Executors.newFixedThreadPool(2, backgroundThreads)
+    // Speculative work never occupies the two threads serving the selected feature.
+    private val neighbourImages = Executors.newFixedThreadPool(2, backgroundThreads)
+    @Volatile private var neighbourKeys = emptySet<String>()
     private val metadataWorker = Executors.newSingleThreadExecutor()
     /** IMDb scores have their own thread: a slow IMDb answer never holds up the cast or other details work. */
     private val imdbWorker = Executors.newSingleThreadExecutor()
@@ -140,6 +143,7 @@ class MainActivity : Activity() {
             if (scroller.scrollY != homeViewportY) scroller.scrollTo(0, homeViewportY)
             homeViewportY = scroller.scrollY
             val hero = featureHero()
+            if (hero != null) (homeHeroOverlay as? LayoutBoundaryFrame)?.flushPendingLayout()
             hero?.translationY = homeViewportY.toFloat()
             homeShelfLayout?.shelfClipTop = if (hero == null) Int.MIN_VALUE else homeViewportY + featureCopyBottom()
             // Keep the last submitted frame through focus, decoding and layout. A remote can still
@@ -156,6 +160,7 @@ class MainActivity : Activity() {
                 }
                 hideFeatureContent(false)
                 featureFramePending = false
+                warmAfterDraw?.let(::postFeatureLookahead)
             }
         }
         true
@@ -247,11 +252,13 @@ class MainActivity : Activity() {
     private var featureShown: MediaItemData? = null
     private val tvPinnedFeature get() = flix && DeviceLayout.tv && featurePage
     private var homeFeatureCard: View? = null
+    private var warmAfterDraw: View? = null
+    private var browseDirection = View.FOCUS_DOWN
     private var featureFramePending = false
     private var featureArtPending = false
     private var homeFeatureReady = false
     private var homePlacedShelf: View? = null
-    private var homeFeatureRequest = 0L
+    @Volatile private var homeFeatureRequest = 0L
     private var homeViewportY = 0
     @Volatile private var backdropRequest = 0L
     private val featureHandler = Handler(Looper.getMainLooper())
@@ -659,7 +666,7 @@ class MainActivity : Activity() {
         StreamChoices.searcher = null
         PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null)
-        worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); neighbourImages.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
         super.onDestroy()
     }
     @Deprecated("Android TV Back handling") override fun onBackPressed() {
@@ -861,6 +868,7 @@ class MainActivity : Activity() {
                 else -> null
             }
             if (direction != null && miniFocus?.route(direction, currentFocus) == true) return true
+            if (direction != null && tvPinnedFeature && body.hasFocus()) browseDirection = direction
             if (flix && (direction == View.FOCUS_UP || direction == View.FOCUS_DOWN)) {
                 // The menu stops at its first and last entries instead of leaving for the content.
                 val menu = navigationViews.values.filter { it.isShown }.sortedBy { it.top }
@@ -920,8 +928,9 @@ class MainActivity : Activity() {
                 }
                 return true
             }
-            if (flix && direction == View.FOCUS_RIGHT && body.hasFocus() && focusController.next(direction) == null) return true
-            if (body.hasFocus() && direction != null && focusController.next(direction) == null) {
+            val target = if (direction != null && body.hasFocus()) focusController.next(direction) else null
+            if (flix && direction == View.FOCUS_RIGHT && body.hasFocus() && target == null) return true
+            if (body.hasFocus() && direction != null && target == null) {
                 val leaving = (theme.layout.navigation == NavigationPlacement.TOP_BAR && direction == View.FOCUS_UP) ||
                     (theme.layout.navigation == NavigationPlacement.LEFT_RAIL && direction == View.FOCUS_LEFT)
                 if (leaving && (if (flix) openMenu() else (navigationViews["nowplaying"] ?: navigationViews[destination])?.requestFocus() == true)) {
@@ -929,8 +938,8 @@ class MainActivity : Activity() {
                     return true
                 }
             }
-            if (body.hasFocus() && event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP))
-                return focusController.move(if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) View.FOCUS_DOWN else View.FOCUS_UP)
+            if (direction != null && body.hasFocus() && (direction == View.FOCUS_DOWN || direction == View.FOCUS_UP))
+                return focusController.move(direction, target)
             val entering = (theme.layout.navigation == NavigationPlacement.LEFT_RAIL && event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) ||
                 (theme.layout.navigation == NavigationPlacement.TOP_BAR && event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
             if (entering && navigationViews.values.any { it.hasFocus() } && focusController.first()) return true
@@ -1012,7 +1021,7 @@ class MainActivity : Activity() {
         shellRoot.addView(scroller, contentBounds)
         // Home copy shares the scroller's viewport origin, outside its scroll and shelf culling.
         if (flix && DeviceLayout.tv) {
-            homeHeroOverlay = FrameLayout(this)
+            homeHeroOverlay = LayoutBoundaryFrame(this)
             shellRoot.addView(homeHeroOverlay, FrameLayout.LayoutParams(contentBounds))
         }
         if (layout.navigation == NavigationPlacement.BOTTOM_BAR) {
@@ -4305,13 +4314,9 @@ class MainActivity : Activity() {
                     android.animation.ValueAnimator.ofFloat(0f, 1f).setDuration(16).start()
                 }
             }
-            items.take(WARM_BACKDROPS).forEach { item ->
-                val address = backdropFor(item)
-                val key = "backdrop-corner:$address"
-                if (address.startsWith("https://") && bitmapCache.get(key) == null) featureImages.execute {
-                    runCatching { fetchBitmap(address, BACKDROP_WIDTH)?.let { shadedBackdrop(it, true) }?.let { bitmapCache.put(key, it) } }
-                }
-            }
+            if (tvPinnedFeature) {
+                currentFocus?.takeIf { within(it, body) }?.let(::postFeatureLookahead)
+            } else items.take(WARM_BACKDROPS).forEach { item -> prefetch(backdropFor(item), backdrop = true) }
         }, 1_500)
     }
 
@@ -4335,6 +4340,8 @@ class MainActivity : Activity() {
     }
 
     private fun clearHomeFeatureSelection() {
+        afterScoreBatch = null
+        warmAfterDraw = null
         hideFeatureContent(false)
         featureHandler.removeCallbacksAndMessages(null)
         homeFeatureCard = null
@@ -4361,19 +4368,30 @@ class MainActivity : Activity() {
         heroTrailer?.stop()
         val request = homeFeatureRequest
         var selection = 0
+        var placing = true
         fun focused() = request == homeFeatureRequest && currentFocus === card && card.isAttachedToWindow
         fun show(selected: MediaItemData) {
             val version = ++selection
             showHomeFeature(frame, selected, card, { focused() && version == selection }) {
                 homeFeatureReady = true
-                focusController.revealCurrent()
+                // A cache hit completes inside this placement. Asynchronous completion must resume it.
+                if (!placing) focusController.revealCurrent()
             }
         }
-        // Post once so a synchronous cache hit cannot reenter placement in the focus callback.
         featureFramePending = true
         featureArtPending = true
-        featureHandler.post { if (focused()) show(iptvFeatureItem(item) { match -> if (focused()) show(match) }) }
-        return true
+        warmAfterDraw = card
+        fun prepare() {
+            show(iptvFeatureItem(item) { match -> if (focused()) show(match) })
+            if (!homeFeatureReady) {
+                prepareShelfPosters(card)
+                // Keep the pipeline supplied even when a rapid key supersedes this held frame.
+                postFeatureLookahead(card)
+            }
+        }
+        if (focused()) prepare() else featureHandler.post { if (focused()) prepare() }
+        placing = false
+        return !homeFeatureReady
     }
 
     /** Decode off the displayed views. Only the current selection can put a complete title on screen. */
@@ -4423,7 +4441,9 @@ class MainActivity : Activity() {
             ratingsReady = true
             publish()
         }
-        image(logo, logoFor(item), feature = true) {
+        val logoAddress = logoFor(item)
+        if (ArtworkClient.missingPublicLogo(logoAddress)) logoReady = true
+        else image(logo, logoAddress, feature = true) {
             if (current() && !logoReady) {
                 titleLogo = logo.drawable
                 logoReady = true
@@ -4603,6 +4623,7 @@ class MainActivity : Activity() {
             scrollHomeTo(0)
             if (tvPinnedFeature) {
                 featureFramePending = true
+                warmAfterDraw = view
                 homePlacedShelf = null
                 if (featureShown == null && !featureArtPending) {
                     (hero.getTag(R.id.pov_feature_item) as? MediaItemData)?.let { showHomeBillboard(hero, it) }
@@ -4715,7 +4736,74 @@ class MainActivity : Activity() {
         return true
     }
 
+    /** Begin decoding the destination posters before their shelf is allowed to move on screen. */
+    private fun prepareShelfPosters(card: View) {
+        val row = card.parent as? ViewGroup ?: return
+        val strip = row.parent as? HorizontalScrollView
+        if (strip == null) {
+            // Grid moves reveal the whole row, with a fixed column count.
+            if (row.tag == "media-grid-row") artworkTrimmer.prepare(row)
+            return
+        }
+        val index = row.indexOfChild(card)
+        var width = 0
+        for (offset in 0 until row.childCount) {
+            val tile = row.getChildAt((index + offset) % row.childCount)
+            if (tile.visibility == View.GONE) continue
+            artworkTrimmer.prepare(tile)
+            width += shelfSlot(tile)
+            if (width >= strip.width) break
+        }
+    }
+
+    /** Queue work outside focus placement; an obsolete destination cannot schedule a new window. */
+    private fun postFeatureLookahead(card: View) {
+        warmAfterDraw = null
+        val request = homeFeatureRequest
+        featureHandler.post {
+            if (request == homeFeatureRequest && currentFocus === card && tvPinnedFeature)
+                warmFeatureNeighbours(card)
+        }
+    }
+
+    private fun upcomingCards(card: View, direction: Int, depth: Int): List<View> {
+        val row = card.parent as? ViewGroup ?: return emptyList()
+        val index = row.indexOfChild(card)
+        val step = if (direction == View.FOCUS_LEFT) -1 else 1
+        val offsets = (1..depth).map { it * step } + (-step)
+        return offsets.mapNotNull { row.getChildAt(index + it) }.filter {
+            it.visibility == View.VISIBLE && it.getTag(R.id.pov_tile_item) != null
+        }
+    }
+
+    /** Predict the next few D-pad destinations, including the first turns off the opening shelf. */
+    private fun warmFeatureNeighbours(card: View) {
+        val direction = browseDirection
+        val onHero = homeFeatureCard == null
+        val sideways = !onHero && (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT)
+        val vertical = focusController.verticalNeighbours(card, direction, if (sideways) 1 else 4)
+            .filter { it.getTag(R.id.pov_tile_item) != null }
+        val acrossFrom = if (onHero) vertical.firstOrNull() ?: return else card
+        val horizontal = upcomingCards(acrossFrom, direction, if (sideways || onHero) 4 else 2)
+        val next = (if (sideways) horizontal + vertical else vertical.take(3) + horizontal + vertical.drop(3))
+            .mapNotNull { it.getTag(R.id.pov_tile_item) as? MediaItemData }.distinct()
+        if (!sideways) vertical.firstOrNull()?.let(::prepareShelfPosters)
+        // One batch, no account quota. Do not wait for a focus dwell: held keys arrive every 140–150 ms.
+        if (!publicPreview && ::store.isInitialized && store.get(dev.pov.tv.data.MdbListRatings.KEY).isBlank())
+            warmFeatureScores(next.take(8).map { it.imdbId }.distinct())
+        // Limit the predicted hero window using the existing bitmap budget shared with visible posters.
+        val heroBytes = BACKDROP_WIDTH * (BACKDROP_WIDTH * 9 / 16) * 4
+        val limit = (bitmapCache.maxSize() / (2 * heroBytes)).coerceIn(2, 6)
+        val prefix = if (heroBackdrop.layoutParams.width > 0) "backdrop-corner:" else "backdrop:"
+        val requests = next.take(limit).flatMap { listOf(backdropFor(it) to true, logoFor(it) to false) }
+        neighbourKeys = requests.mapTo(mutableSetOf()) { (address, backdrop) -> if (backdrop) prefix + address else address }
+        for ((address, backdrop) in requests) prefetch(address, backdrop, nearby = true)
+    }
+
     private fun resetHomePlacement() {
+        neighbourKeys = emptySet()
+        queuedScores = emptyList()
+        browseDirection = View.FOCUS_DOWN
         homeScroll?.cancel()
         homePlacedShelf = null
         homeViewportY = 0
@@ -6900,6 +6988,41 @@ class MainActivity : Activity() {
     }
 
     private val imdbTitleScores = LruCache<String, TimedDetails<ImdbRatings.Score>>(80)
+    // The UI owns the lists and callback. A direction change replaces the queued batch.
+    private var activeScores = emptySet<String>()
+    // A selected title never waits behind a queued speculative task.
+    @Volatile private var scoreBatchStarted = false
+    private var queuedScores = emptyList<String>()
+    private var afterScoreBatch: (() -> Unit)? = null
+    private fun warmFeatureScores(ids: List<String>) {
+        queuedScores = ids.filter { it.matches(imdbIdPattern) && it !in activeScores && !imdbRatingSettled(it) }
+        if (activeScores.isNotEmpty() || queuedScores.isEmpty()) return
+        val batch = queuedScores
+        queuedScores = emptyList()
+        activeScores = batch.toSet()
+        worker.execute {
+            scoreBatchStarted = true
+            val scores = runCatching { ImdbRatings().nearby(batch, ::rememberUnrated) }.getOrDefault(emptyMap())
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                scores.forEach { (id, score) -> imdbTitleScores.put(id, TimedDetails(score)) }
+                activeScores = emptySet()
+                scoreBatchStarted = false
+                val notify = afterScoreBatch
+                afterScoreBatch = null
+                notify?.invoke()
+                warmFeatureScores(queuedScores)
+            }
+        }
+    }
+    private val unratedUntil = LruCache<String, Long>(80)
+    private fun imdbRatingSettled(id: String) = imdbTitleScores.get(id).fresh() != null ||
+        (unratedUntil.get(id) ?: 0L) > android.os.SystemClock.elapsedRealtime()
+    private fun rememberUnrated(id: String) {
+        unratedUntil.put(id, android.os.SystemClock.elapsedRealtime() + 60_000)
+    }
+    private fun readFeatureScore(id: String) = ImdbRatings().title(id) { rememberUnrated(id) }
+
     private val imdbSeasonScores = LruCache<String, TimedDetails<ImdbRatings.SeasonScores>>(60)
     private fun <T> TimedDetails<T>?.fresh(): T? = this?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 6 * 60 * 60_000L }?.value
     private val imdbIdPattern = Regex("tt\\d{5,12}")
@@ -13661,7 +13784,7 @@ class MainActivity : Activity() {
     /**
      * The Home feature's rating badges. With an MDBList key: IMDb, TMDB, Trakt, Letterboxd, Rotten Tomatoes (critics
      * and audience) and Metacritic; without one, IMDb alone (the live IMDb score, the catalog's until it arrives).
-     * Nothing is asked until the feature has rested on the title for a moment, so scrolling past sends no requests.
+     * A pinned TV feature collects its score before drawing. Other headers refresh after focus settles.
      */
     private fun heroRatings(container: LinearLayout, item: MediaItemData) {
         container.setTag(R.id.pov_tile_item, item.imdbId)
@@ -13702,15 +13825,19 @@ class MainActivity : Activity() {
     private fun refreshFeatureRatings(item: MediaItemData, details: Boolean, current: () -> Boolean, ready: () -> Unit) {
         val key = if (publicPreview || !::store.isInitialized) "" else store.get(dev.pov.tv.data.MdbListRatings.KEY)
         val cached = if (key.isNotBlank()) mdbRatings.get(item.imdbId).fresh() != null
-            else details || imdbTitleScores.get(item.imdbId).fresh() != null
+            else details || imdbRatingSettled(item.imdbId)
         if (publicPreview || !item.imdbId.matches(imdbIdPattern) || cached) { ready(); return }
-        featureHandler.postDelayed({
-            if (!current()) return@postDelayed
+        val pinned = tvPinnedFeature && !details
+        val selection = homeFeatureRequest
+        val request = Runnable {
+            if (!current()) return@Runnable
             imdbWorker.execute {
+                // Remote repeats supersede a queued lookup before it consumes network or account quota.
+                if (pinned && selection != homeFeatureRequest) return@execute
                 val ratings = if (key.isBlank()) null else runCatching {
                     dev.pov.tv.data.MdbListRatings().title(key, item.type, item.imdbId)
                 }.getOrNull()
-                val score = if (key.isNotBlank()) null else runCatching { ImdbRatings().title(item.imdbId) }.getOrNull()
+                val score = if (key.isNotBlank()) null else runCatching { readFeatureScore(item.imdbId) }.getOrNull()
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     if (ratings != null) mdbRatings.put(item.imdbId, TimedDetails(ratings))
@@ -13718,7 +13845,14 @@ class MainActivity : Activity() {
                     if (current()) ready()
                 }
             }
-        }, 400)
+        }
+        if (pinned && key.isBlank() && scoreBatchStarted && item.imdbId in activeScores) {
+            afterScoreBatch = {
+                if (current()) {
+                    if (imdbRatingSettled(item.imdbId)) ready() else request.run()
+                }
+            }
+        } else if (pinned) request.run() else featureHandler.postDelayed(request, 400)
     }
 
     /** Removes the rating badges from [line], keeping anything else on it (the short feature's year · genres). */
@@ -14034,17 +14168,23 @@ class MainActivity : Activity() {
         else -> address
     }
 
-    /** Warms the cache so the next rotating feature appears without a wait. */
-    private fun prefetch(address: String, backdrop: Boolean = false) {
-        val corner = backdrop && flix && heroBackdrop.layoutParams.width > 0
-        val key = if (corner) "backdrop-corner:$address" else if (backdrop && flix) "backdrop:$address" else address
-        if (!address.startsWith("https://") || bitmapCache.get(key) != null) return
-        featureImages.execute {
+    /** Prepare a feature's exact presentation bitmap without delaying any selected title's decode. */
+    private fun prefetch(address: String, backdrop: Boolean = false, nearby: Boolean = false) {
+        if (!address.startsWith("https://") && !address.startsWith("http://")) return
+        if (!backdrop && ArtworkClient.missingPublicLogo(address)) return
+        val shaded = backdrop && flix
+        val corner = shaded && heroBackdrop.layoutParams.width > 0
+        val key = if (corner) "backdrop-corner:$address" else if (shaded) "backdrop:$address" else address
+        if (bitmapCache.get(key) != null || !backdropsInFlight.add(key)) return
+        val targetWidth = if (backdrop) BACKDROP_WIDTH else dp(360)
+        neighbourImages.execute {
             try {
-                val shaded = backdrop && flix
-                fetchBitmap(address, if (backdrop) BACKDROP_WIDTH else dp(360))?.let { bitmapCache.put(key, if (shaded) shadedBackdrop(it, corner) else it) }
-            }
-            catch (_: Exception) { }
+                if ((!nearby || key in neighbourKeys) && bitmapCache.get(key) == null) {
+                    fetchBitmap(address, targetWidth)?.let { bitmapCache.put(key, if (shaded) shadedBackdrop(it, corner) else it) }
+                }
+            } catch (_: Exception) {
+                // Selection retries a speculative miss through the regular fallback path.
+            } finally { backdropsInFlight.remove(key) }
         }
     }
 

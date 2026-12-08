@@ -81,6 +81,15 @@ internal class ArtworkTrimmer(private val root: View) {
         return ready
     }
 
+    /** A focus destination can request its posters while the last complete frame is still visible. */
+    fun prepare(tile: View) {
+        if (tile.visibility == View.GONE) return
+        when (tile) {
+            is ImageView -> if (tile.getTag(R.id.pov_art_start) != null) start(tile)
+            is android.view.ViewGroup -> for (index in 0 until tile.childCount) prepare(tile.getChildAt(index))
+        }
+    }
+
     private fun start(view: ImageView) {
         val state = view.getTag(R.id.pov_art_state)
         if (state == LOADING || state == LOADED) return

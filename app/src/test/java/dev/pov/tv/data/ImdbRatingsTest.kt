@@ -36,6 +36,25 @@ class ImdbRatingsTest {
         assertNull(ImdbRatings { """{"data":{"title":null}}""" }.season("tt0903747", 1))
     }
 
+    @Test fun `nearby lookups keep each rating with its requested title and distinguish unrated from unavailable`() {
+        val ids = listOf("tt1234567", "tt1234568", "tt1234569")
+        val unrated = mutableListOf<String>()
+        val api = ImdbRatings { request ->
+            val vars = request.getJSONObject("variables")
+            ids.forEachIndexed { i, id -> assertEquals(id, vars.getString("id$i")) }
+            """{"data":{"t2":null,"t1":{"ratingsSummary":{"aggregateRating":null,"voteCount":0}},
+                "t0":{"ratingsSummary":{"aggregateRating":8.3,"voteCount":1200}}}}"""
+        }
+        assertEquals(mapOf(ids[0] to ImdbRatings.Score(8.3, 1200)), api.nearby(ids) { unrated += it })
+        assertEquals(listOf(ids[1]), unrated)
+
+        val partial = ImdbRatings { """{"errors":[{"message":"temporarily unavailable"}],
+            "data":{"t0":{"ratingsSummary":{"aggregateRating":null}}}}""" }
+        unrated.clear()
+        assertEquals(emptyMap<String, ImdbRatings.Score>(), partial.nearby(ids) { unrated += it })
+        assertEquals(emptyList<String>(), unrated)
+    }
+
     @Test fun `scores show one decimal and votes are compact`() {
         assertEquals("8.0", ImdbRatings.Score(8.0, 1).label)
         assertEquals("950", ImdbRatings.compactVotes(950))

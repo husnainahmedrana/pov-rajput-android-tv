@@ -19,9 +19,35 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
     /** [airDates] are IMDb's original air dates, also for episodes not yet aired (they have no score yet). */
     data class SeasonScores(val title: Score?, val episodes: Map<Int, Score>, val airDates: Map<Int, LocalDate> = emptyMap())
 
-    fun title(imdbId: String): Score? {
+    fun title(imdbId: String, onUnrated: (() -> Unit)? = null): Score? {
         require(imdbId.matches(ID))
-        return runCatching { parseTitle(JSONObject(post(query(TITLE_QUERY, JSONObject().put("id", imdbId))))) }.getOrNull()
+        return runCatching {
+            val json = JSONObject(post(query(TITLE_QUERY, JSONObject().put("id", imdbId))))
+            val summary = json.optJSONObject("data")?.optJSONObject("title")?.optJSONObject("ratingsSummary")
+            // Only a real answer declaring no rating settles a missing score. Network and GraphQL errors retry.
+            if (!json.has("errors") && summary?.has("aggregateRating") == true && summary.isNull("aggregateRating"))
+                onUnrated?.invoke()
+            parseTitle(json)
+        }.getOrNull()
+    }
+
+    /** Read a bounded window of upcoming remote destinations with one public request. */
+    fun nearby(ids: List<String>, onUnrated: (String) -> Unit): Map<String, Score> {
+        require(ids.size in 1..8 && ids.all(ID::matches))
+        val variables = JSONObject()
+        ids.forEachIndexed { i, id -> variables.put("id$i", id) }
+        val params = ids.indices.joinToString(", ") { "\$id$it: ID!" }
+        val fields = ids.indices.joinToString(" ") { "t$it: title(id: \$id$it) { $SCORE }" }
+        val json = JSONObject(post(query("query($params) { $fields }", variables)))
+        val data = json.optJSONObject("data") ?: return emptyMap()
+        return buildMap {
+            ids.forEachIndexed { index, id ->
+                val summary = data.optJSONObject("t$index")?.optJSONObject("ratingsSummary")
+                if (!json.has("errors") && summary?.has("aggregateRating") == true && summary.isNull("aggregateRating"))
+                    onUnrated(id)
+                score(summary)?.let { put(id, it) }
+            }
+        }
     }
 
     fun season(imdbId: String, season: Int): SeasonScores? {

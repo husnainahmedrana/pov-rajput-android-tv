@@ -18,6 +18,7 @@ internal class TvFocusController(
     private val obstruction: () -> Rect? = { null },
 ) {
     private var lastKey: String? = null
+    private var selecting: View? = null
 
     init {
         scroll.isFocusable = false; scroll.isFocusableInTouchMode = false
@@ -30,11 +31,11 @@ internal class TvFocusController(
         return TvFocusSnapshot(focused?.let(::key) ?: lastKey, scroll.scrollY)
     }
 
-    fun move(direction: Int): Boolean {
+    fun move(direction: Int, target: View? = next(direction)): Boolean {
         val focused = body.findFocus() ?: return first()
-        if (focused !in leaves()) return first()
-        val target = next(direction)
-        if (target != null) select(target) else if (direction == View.FOCUS_UP) reveal(focused)
+        if (target != null) select(target)
+        else if (focused !in leaves()) return first()
+        else if (direction == View.FOCUS_UP) reveal(focused)
         // Keep the last visible leaf selected at an edge rather than scrolling empty space.
         return true
     }
@@ -47,12 +48,28 @@ internal class TvFocusController(
             if (index < 0) return null
             val target = rows.getOrNull(index + if (direction == View.FOCUS_DOWN) 1 else -1) ?: return null
             // Grid columns stay aligned; a shelf/header/action boundary always enters at its first item.
-            val column = if (rows[index].owner.tag == "media-grid-row" && target.owner.tag == "media-grid-row")
-                rows[index].targets.indexOf(focused).coerceAtMost(target.targets.lastIndex) else 0
-            return target.targets[column]
+            return verticalTarget(rows[index], target, focused)
         }
         return FocusFinder.getInstance().findNextFocus(body, focused, direction)?.takeIf { it in leaves() }
     }
+    /** Upcoming focus targets in travel order, including the immediate reversal. */
+    fun verticalNeighbours(focused: View, direction: Int, depth: Int): List<View> {
+        val rows = focusRows()
+        val index = rows.indexOfFirst { focused in it.targets }
+        if (index < 0) return emptyList()
+        val step = if (direction == View.FOCUS_UP) -1 else 1
+        val offsets = (1..depth).map { it * step } + (-step)
+        return offsets.mapNotNull { rows.getOrNull(index + it) }.map { target ->
+            verticalTarget(rows[index], target, focused)
+        }
+    }
+
+    private fun verticalTarget(from: FocusRow, target: FocusRow, focused: View): View {
+        val column = if (from.owner.tag == "media-grid-row" && target.owner.tag == "media-grid-row")
+            from.targets.indexOf(focused).coerceAtMost(target.targets.lastIndex) else 0
+        return target.targets[column]
+    }
+
     private data class FocusRow(val owner: View, val targets: List<View>)
     private fun focusRows(): List<FocusRow> {
         val targets = leaves()
@@ -109,12 +126,16 @@ internal class TvFocusController(
         return true
     }
     fun hasVisibleLeafFocus(): Boolean = body.findFocus()?.let { it in leaves() } == true
-    fun revealCurrent() { body.findFocus()?.let(::reveal) }
+    fun revealCurrent() { body.findFocus()?.takeUnless { it === selecting }?.let(::reveal) }
     fun reset() { lastKey = null }
     private fun find(value: String): View? = leaves().firstOrNull { key(it) == value }
     private fun key(view: View): String? = (view.tag as? String) ?: view.contentDescription?.toString()
     private fun select(view: View): Boolean {
-        val result = view.requestFocus()
+        // The focus listener can synchronously ask for placement during requestFocus().
+        // This call owns that placement once the new focus has finished changing.
+        val previous = selecting
+        selecting = view
+        val result = try { view.requestFocus() } finally { selecting = previous }
         if (result) { lastKey = key(view); reveal(view) }
         return result
     }
