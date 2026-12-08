@@ -29,6 +29,47 @@ import kotlin.math.roundToInt
 import java.util.Calendar
 import java.util.concurrent.Executors
 
+private fun ViewGroup.nextShelfCard(card: View, direction: Int): View? {
+    val index = indexOfChild(card)
+    val indices = if (direction == View.FOCUS_LEFT) index - 1 downTo 0 else index + 1 until childCount
+    return indices.asSequence().map(::getChildAt).firstOrNull {
+        it.isShown && it.isFocusable && it.isEnabled
+    }
+}
+
+private fun View.isShelfWrapTarget() = isShown && (isFocusable || hasFocusable())
+
+/** Title art to prepare when the right-hand walk can reach the wrap within four presses. */
+internal fun ViewGroup.posterShelfTailCards(card: View, direction: Int, depth: Int): List<View>? {
+    fun View.isTitle() = isEnabled && getTag(R.id.pov_tile_item) != null
+
+    val right = mutableListOf<View>()
+    var current = card
+    var reachedEnd = false
+    for (press in 1..4) {
+        val next = nextShelfCard(current, View.FOCUS_RIGHT)
+        if (next == null) {
+            val last = (childCount - 1 downTo 0).asSequence().map(::getChildAt).firstOrNull(View::isShelfWrapTarget)
+            if (current === last) {
+                reachedEnd = true
+                val first = (0 until childCount).asSequence().map(::getChildAt).firstOrNull(View::isShelfWrapTarget)
+                if (first != null && first !== card && first.isTitle()) right.add(first)
+            }
+            break
+        }
+        if (next.isTitle()) right.add(next)
+        current = next
+    }
+    if (!reachedEnd) return null
+
+    val left = generateSequence(nextShelfCard(card, View.FOCUS_LEFT)) { nextShelfCard(it, View.FOCUS_LEFT) }
+        .take(depth).filter { it.isTitle() }.toList()
+    val first = if (direction == View.FOCUS_LEFT) left else right
+    val reverse = if (direction == View.FOCUS_LEFT) right else left
+    // Keep the next title in either direction ahead of the deeper right-hand window.
+    return (first.take(1) + reverse.take(1) + right + left).distinct().take(depth + 1)
+}
+
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class MainActivity : Activity() {
     private lateinit var store: SecureStore
@@ -913,10 +954,8 @@ class MainActivity : Activity() {
                 val card = currentFocus
                 val row = shelfOf(card)
                 if (row != null && card?.parent === row) {
-                    val index = row.indexOfChild(card)
-                    val indices = if (direction == View.FOCUS_LEFT) index - 1 downTo 0 else index + 1 until row.childCount
-                    val next = indices.firstOrNull { row.getChildAt(it).let { child -> child.isShown && child.isFocusable && child.isEnabled } }
-                    if (next != null) { row.getChildAt(next).requestFocus(); return true }
+                    val next = row.nextShelfCard(card, direction)
+                    if (next != null) { next.requestFocus(); return true }
                     if (direction == View.FOCUS_LEFT) return openMenu()
                 }
             }
@@ -924,7 +963,7 @@ class MainActivity : Activity() {
             // title (never to another row, even when a card of the next row lies further right).
             if (direction == View.FOCUS_RIGHT && body.hasFocus() && atRowEnd(currentFocus)) {
                 if (flix && ThemeSpec.posterSize.isNotEmpty()) shelfOf(currentFocus)?.let { row ->
-                    (0 until row.childCount).map(row::getChildAt).firstOrNull { it.isShown && (it.isFocusable || it.hasFocusable()) }?.requestFocus()
+                    (0 until row.childCount).asSequence().map(row::getChildAt).firstOrNull(View::isShelfWrapTarget)?.requestFocus()
                 }
                 return true
             }
@@ -4733,7 +4772,10 @@ class MainActivity : Activity() {
             } else null
         if (item != null && awaitHomeFeature(hero, card, item)) return false
         // See all has no hero of its own, but its wrapped successors must also be ready to draw.
-        if (item == null) featureFramePending = true
+        if (item == null) {
+            featureFramePending = true
+            if (isHomePosterSeeAll(card)) warmAfterDraw = card
+        }
         homePlacedShelf = shelf
         return true
     }
@@ -4778,18 +4820,33 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun homePosterShelf(card: View): ViewGroup? =
+        if (isHome && ThemeSpec.posterSize.isNotEmpty()) shelfOf(card)?.takeIf { card.parent === it } else null
+
+    private fun isHomePosterSeeAll(card: View): Boolean =
+        (card.tag as? String)?.startsWith("shelf:") == true && homePosterShelf(card) != null
+
     /** Predict the next few D-pad destinations, including the first turns off the opening shelf. */
     private fun warmFeatureNeighbours(card: View) {
         val direction = browseDirection
-        val onHero = homeFeatureCard == null
+        val atSeeAll = isHomePosterSeeAll(card)
+        val onHero = homeFeatureCard == null && !atSeeAll
         val sideways = !onHero && (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT)
-        val vertical = focusController.verticalNeighbours(card, direction, if (sideways) 1 else 4)
+        val vertical = focusController.verticalNeighbours(card, direction, if (sideways || atSeeAll) 1 else 4)
             .filter { it.getTag(R.id.pov_tile_item) != null }
         val acrossFrom = if (onHero) vertical.firstOrNull() ?: return else card
-        val horizontal = upcomingCards(acrossFrom, direction, if (sideways || onHero) 4 else 2)
-        val next = (if (sideways) horizontal + vertical else vertical.take(3) + horizontal + vertical.drop(3))
-            .mapNotNull { it.getTag(R.id.pov_tile_item) as? MediaItemData }.distinct()
-        if (!sideways) vertical.firstOrNull()?.let(::prepareShelfPosters)
+        val depth = if (sideways || onHero) 4 else 2
+        val tail = homePosterShelf(acrossFrom)?.posterShelfTailCards(acrossFrom, direction, depth)
+        val horizontal = tail ?: upcomingCards(acrossFrom, direction, depth)
+        val candidates = when {
+            atSeeAll && tail != null ->
+                // Give each axis a slot even when the bitmap budget fits only two titles.
+                tail.take(1) + vertical.take(1) + tail.drop(1).take(1) + vertical.drop(1) + tail.drop(2)
+            sideways || tail != null -> horizontal + vertical
+            else -> vertical.take(3) + horizontal + vertical.drop(3)
+        }
+        val next = candidates.mapNotNull { it.getTag(R.id.pov_tile_item) as? MediaItemData }.distinct()
+        if (!sideways || atSeeAll) vertical.firstOrNull()?.let(::prepareShelfPosters)
         // One batch, no account quota. Do not wait for a focus dwell: held keys arrive every 140–150 ms.
         if (!publicPreview && ::store.isInitialized && store.get(dev.pov.tv.data.MdbListRatings.KEY).isBlank())
             warmFeatureScores(next.take(8).map { it.imdbId }.distinct())
@@ -14217,7 +14274,7 @@ class MainActivity : Activity() {
         }
         // The page itself is a vertical CullingLinearLayout: only a horizontal one is a shelf.
         val row = (parent as? CullingLinearLayout)?.takeIf { it.orientation == LinearLayout.HORIZONTAL } ?: return false
-        val last = (row.childCount - 1 downTo 0).firstOrNull { index -> row.getChildAt(index).let { it.isShown && (it.isFocusable || it.hasFocusable()) } }
+        val last = (row.childCount - 1 downTo 0).firstOrNull { row.getChildAt(it).isShelfWrapTarget() }
         return last != null && row.indexOfChild(child) == last
     }
 
