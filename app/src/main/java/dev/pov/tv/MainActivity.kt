@@ -8397,7 +8397,12 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
-                if (request == generation && !isFinishing && !isDestroyed) { resolvingGeneration = null; body.removeView(progress); showError(error); focusAfterRender(request) }
+                if (request == generation && !isFinishing && !isDestroyed) {
+                    resolvingGeneration = null; body.removeView(progress); showError(error)
+                    // The error line goes after the last link, often far below the one tapped: say it where it is seen too.
+                    toast(uiErrorMessage(error))
+                    focusAfterRender(request)
+                }
             } }
         }
     }
