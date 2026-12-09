@@ -3651,7 +3651,8 @@ class MainActivity : Activity() {
                 margin(-1, -2, bottom = if (flix) 6 else 8))
             val row = horizontalRow(host)
             next.take(CONTINUE_LIMIT).forEach { identity ->
-                row.addView(tile(MediaItemData(identity.imdbId, "series", identity.title), caption = "S${identity.season} E${identity.episode}") { navigate { showSources(identity) } },
+                row.addView(MediaItemData(identity.imdbId, "series", identity.title).let { show -> tile(show, caption = "S${identity.season} E${identity.episode}",
+                    info = { navigate { detailsFor(show, identity) } }) { navigate { showSources(identity) } } },
                     margin(cardWidth(), theme.layout.cardHeightDp, right = theme.layout.cardGapDp))
             }
         }
@@ -9339,7 +9340,8 @@ class MainActivity : Activity() {
             heading(nextSlot, getString(R.string.t_up_next))
             val row = horizontalRow(nextSlot)
             next.forEach { identity ->
-                row.addView(tile(MediaItemData(identity.imdbId, "series", identity.title), caption = "S${identity.season} E${identity.episode}") { navigate { showSources(identity) } },
+                row.addView(MediaItemData(identity.imdbId, "series", identity.title).let { show -> tile(show, caption = "S${identity.season} E${identity.episode}",
+                    info = { navigate { detailsFor(show, identity) } }) { navigate { showSources(identity) } } },
                     margin(cardWidth(), theme.layout.cardHeightDp, right = theme.layout.cardGapDp))
             }
         }
@@ -13330,7 +13332,8 @@ class MainActivity : Activity() {
             android.content.res.ColorStateList.valueOf(0x40FFFFFF), null, rounded(Color.WHITE, radius))
     }
 
-    private fun tile(item: MediaItemData, progress: Double? = null, caption: String = "", wide: Boolean = false, action: () -> Unit): View {
+    /** [info]: where the hold menu's More info goes when a press does something else (Up Next plays the episode). */
+    private fun tile(item: MediaItemData, progress: Double? = null, caption: String = "", wide: Boolean = false, info: (() -> Unit)? = null, action: () -> Unit): View {
         val shape = if (wide) CardFormat.LANDSCAPE else theme.layout.cards
         val frame = FrameLayout(this).apply {
             background = rounded(panel, theme.layout.cornerRadiusDp); isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
@@ -13409,7 +13412,7 @@ class MainActivity : Activity() {
             false
         }
         // Holding OK gives the same choices everywhere: play, pick a stream by hand, details, mark watched.
-        frame.setOnLongClickListener { titleMenu(item, action); true }
+        frame.setOnLongClickListener { titleMenu(item, info ?: action); true }
         return frame.pressable(theme.layout.cornerRadiusDp)
     }
 
