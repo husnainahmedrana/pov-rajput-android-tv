@@ -238,10 +238,17 @@ class SourceResolver internal constructor(
                     .map { StreamSubtitle(it.optString("url"), it.optString("lang"), provider) }
                     .filter { it.url.isNotBlank() && it.language.isNotBlank() }
             }.orEmpty()
+            // A torrent of several episodes (S01E01-07) sent without a file name: its size is the whole torrent's, so the
+            // size and bitrate shown (and the auto-play limit) use this episode's share of it.
+            val streamSize = SourceMetadata.sizeBytes(stream)
+            val span = if (identity.type == "series" && filename.isBlank() && streamSize != null)
+                SeasonPacks.episodeSpan(title, identity.season)?.takeIf { identity.episode in it } else null
             SourceItem(title = title, provider = provider, providerId = providerId, subtitles = attached,
+                packBytes = span?.let { streamSize },
                 torrentName = if (hash.isBlank()) "" else torrentNameOf(stream, title),
                 infoHash = hash, fileIndex = fileIndex, directUrl = direct,
-                sizeBytes = SourceMetadata.sizeBytes(stream), qualityHeight = SourceMetadata.qualityHeight(stream), headers = headers,
+                sizeBytes = if (span != null && streamSize != null) streamSize / span.count() else streamSize,
+                qualityHeight = SourceMetadata.qualityHeight(stream), headers = headers,
                 addon = linkAddon?.takeIf { direct.isNotBlank() },
                 scraper = linkAddon?.takeIf { direct.isBlank() && it in AddonBadges.SCRAPERS },
                 usenet = AddonBadges.standaloneUsenet(linkAddon) || linkAddon == AddonBadges.AIOSTREAMS && (data?.optString("type")?.let { it == "usenet" || it == "stremio-usenet" }

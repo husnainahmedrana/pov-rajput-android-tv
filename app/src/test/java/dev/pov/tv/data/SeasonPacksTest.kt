@@ -19,6 +19,15 @@ class SeasonPacksTest {
         assertFalse(SeasonPacks.isPackFor("Show.S01.1080p", 2))
     }
 
+    @Test fun `an episode range of three or more is a pack of those episodes`() {
+        assertEquals(1..7, SeasonPacks.episodeSpan("Jo.Bachay.Hain.Sang.Samait.Lo.(ATLOHC).(2026).S01E01-07.2160p.Multi.NF.WEB-DL.DDP.5.1.H265-DUS", 1))
+        assertEquals(1..10, SeasonPacks.episodeSpan("Show.S01E01-E10.1080p", 1))
+        assertEquals(3..8, SeasonPacks.episodeSpan("Show S02E03 - E08 720p", 2))
+        assertEquals(null, SeasonPacks.episodeSpan("Show.S01E04-05.1080p", 1))
+        assertEquals(null, SeasonPacks.episodeSpan("Show.S01E01-07.1080p", 2))
+        assertEquals(null, SeasonPacks.episodeSpan("Show.S01E05.1080p", 1))
+    }
+
     @Test fun `a file is the episode by SxxEyy, double episodes or NxNN`() {
         assertTrue(SeasonPacks.isEpisode("Show.S01E05.1080p.mkv", 1, 5))
         assertTrue(SeasonPacks.isEpisode("show.s1.e5.mkv", 1, 5))

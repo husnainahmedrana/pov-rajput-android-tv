@@ -209,8 +209,14 @@ internal object SourceBadges {
         } else {
             // A debrid torrent that holds a whole season (its own name says S01 / Season 1, not an episode): the add-on
             // already picks this episode's file in it, and the size it sends is usually that file's, so it stays as is.
-            if (isTorrentPack(source)) add(SourceBadge(L10n.tr(R.string.t_season_pack_badge, "SEASON PACK"), SourceBadgeTone.CACHED))
-            group(listOfNotNull(SourceMetadata.sizeLabel(source.sizeBytes), mbps?.let { "≈${Math.round(it)} Mbps" }), SourceBadgeTone.SIZE, mbps)
+            // A torrent of several episodes (S01E01-07) whose add-on sent the whole torrent's size: that size, then this
+            // episode's share and its bitrate, as for a Usenet pack.
+            val share = source.packBytes != null && source.sizeBytes != null && source.sizeBytes < source.packBytes
+            if (share || isTorrentPack(source)) add(SourceBadge(L10n.tr(R.string.t_season_pack_badge, "SEASON PACK"), SourceBadgeTone.CACHED))
+            if (share) group(listOfNotNull(SourceMetadata.sizeLabel(source.packBytes),
+                L10n.tr(R.string.t_size_per_episode, "~%1\$s per episode", SourceMetadata.sizeLabel(source.sizeBytes)),
+                mbps?.let { "≈${Math.round(it)} Mbps" }), SourceBadgeTone.SIZE, mbps)
+            else group(listOfNotNull(SourceMetadata.sizeLabel(source.sizeBytes), mbps?.let { "≈${Math.round(it)} Mbps" }), SourceBadgeTone.SIZE, mbps)
         }
         // NZB age (Usenet links from your indexers): how long ago it was posted, as "Today", "12d", "5mo" or "2y".
         source.ageDays?.let { add(SourceBadge(SourceMetadata.ageLabel(it), SourceBadgeTone.SIZE)) }

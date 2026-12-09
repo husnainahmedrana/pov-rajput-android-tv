@@ -31,6 +31,18 @@ object SeasonPacks {
 
     fun isPackFor(name: String, season: Int) = season in seasons(name)
 
+    /** An episode range: S01E01-07, S01E01-E07, S01E01 - E07. */
+    private val RANGE = Regex("(?i)(?<![a-z0-9])s(\\d{1,2})[ ._-]?e(\\d{1,3})[ ._]?-[ ._]?e?(\\d{1,3})(?![0-9])")
+
+    /**
+     * The episodes of [season] a multi-episode release holds (S01E01-07 is 1..7), when they are three or more: a
+     * double episode (S01E04-05) is one file, not a pack. Null when the name holds no such range for that season.
+     */
+    fun episodeSpan(name: String, season: Int): IntRange? = RANGE.findAll(name).firstNotNullOfOrNull { match ->
+        val first = match.groupValues[2].toInt(); val last = match.groupValues[3].toInt()
+        (first..last).takeIf { match.groupValues[1].toInt() == season && last - first >= 2 && last - first < 60 }
+    }
+
     private val SXE = Regex("(?i)(?<![a-z0-9])s(\\d{1,2})[ ._-]?e(\\d{1,3})((?:[ ._-]?-?[ ._-]?e\\d{1,3}|-\\d{1,3}(?![0-9]))*)")
     private val NXN = Regex("(?i)(?<![a-z0-9])(\\d{1,2})x(\\d{2,3})(?![0-9a-z])")
     private val MORE = Regex("(?i)(-)?[ ._-]?e?(\\d{1,3})")
