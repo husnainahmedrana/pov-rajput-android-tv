@@ -1,5 +1,7 @@
 package dev.pov.tv
 
+import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.ImageView
@@ -43,6 +45,30 @@ internal class ArtworkTrimmer(private val root: View) {
         view.setTag(R.id.pov_art_start, start)
         view.setTag(R.id.pov_art_state, PENDING)
         views[view] = Unit
+        passBeforeDraw()
+    }
+
+    /** Keep only the visible grid art across a details visit, even if the bitmap cache turns over. */
+    fun captureVisible(page: View): Map<ImageView, Drawable> {
+        val bounds = Rect()
+        val visible = mutableMapOf<ImageView, Drawable>()
+        for (view in views.keys) {
+            val art = view.drawable ?: continue
+            if (view.getTag(R.id.pov_art_state) != LOADED || !view.isShown || !view.getGlobalVisibleRect(bounds)) continue
+            if (generateSequence<View>(view) { it.parent as? View }.none { it === page }) continue
+            visible[view] = art
+            if (visible.size == MAX_RETURN_ARTWORK) break
+        }
+        return visible
+    }
+
+    fun restoreVisible(visible: Map<ImageView, Drawable>) {
+        for ((view, art) in visible) {
+            if (view.drawable == null && view.getTag(R.id.pov_art_state) == RELEASED) {
+                view.setTag(R.id.pov_art_state, LOADED)
+                view.setImageDrawable(art)
+            }
+        }
         passBeforeDraw()
     }
 
@@ -95,6 +121,7 @@ internal class ArtworkTrimmer(private val root: View) {
 
     private companion object {
         const val THROTTLE_MS = 120L
+        const val MAX_RETURN_ARTWORK = 24
         const val PENDING = 0
         const val LOADED = 1
         const val RELEASED = 2

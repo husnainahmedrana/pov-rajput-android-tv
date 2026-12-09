@@ -134,7 +134,7 @@ class MainActivity : Activity() {
     }
     private data class RetainedPage(val children: List<View>, val padding: IntArray, val home: Boolean, val generation: Int,
         val heroVisibility: Int, val heroHeight: Int, val heroArt: android.graphics.drawable.Drawable?, val heroAddress: String?, val revision: String,
-        val sources: Boolean = false)
+        val sources: Boolean, val visibleArtwork: Map<ImageView, android.graphics.drawable.Drawable>)
     private data class NavigationSnapshot(val screen: () -> Unit, val focus: TvFocusSnapshot, val destination: String, val retained: RetainedPage?)
     private var pageSequence = 0
     private val pendingLoads = mutableMapOf<Int, Int>()
@@ -1247,7 +1247,9 @@ class MainActivity : Activity() {
     }
     private fun retainPage() = RetainedPage(
         (0 until body.childCount).map(body::getChildAt), intArrayOf(body.paddingLeft, body.paddingTop, body.paddingRight, body.paddingBottom),
-        isHome, generation, heroBackdrop.visibility, heroBackdrop.layoutParams.height, backdropArt.drawable, backdropArt.tag as? String, pageRevision(), sourcesPage)
+        isHome, generation, heroBackdrop.visibility, heroBackdrop.layoutParams.height, backdropArt.drawable, backdropArt.tag as? String, pageRevision(), sourcesPage,
+        if (DeviceLayout.tv && !isHome && destination in BROWSE_KEYS && backStack.isEmpty()) artworkTrimmer.captureVisible(body)
+        else emptyMap())
     private fun restorePage(cached: RetainedPage) {
         stopGuidePreview()
         homeTrailerFocus = null
@@ -1264,6 +1266,7 @@ class MainActivity : Activity() {
         backdropArt.tag = cached.heroAddress; backdropArt.setImageDrawable(cached.heroArt)
         backdropArt.setTag(R.id.pov_backdrop_key, cached.heroAddress?.let { if (cached.home) "backdrop-corner:$it" else "backdrop:$it" })
         if (cached.heroArt == null) cached.heroAddress?.let { image(backdropArt, it) }
+        artworkTrimmer.restoreVisible(cached.visibleArtwork)
         heroBackdrop.requestLayout(); featureShown = null; backdropArt.alpha = 1f
         body.post { refreshHeroTrailer() }
         // A kept Home from before playback: its Continue Watching row catches up now that it is on screen again.
