@@ -6092,7 +6092,15 @@ class MainActivity : Activity() {
         if (AddonContent.isItem(item.imdbId)) { if (!openIptvTitle(item)) addonTitlePage(item); return }
         current = { detailsFor(item, episode) }
         fun render(id: Int, result: MediaItemData) {
-            body.removeAllViews(); hero(result, false, if (flix && result.type == "series") 3 else 0); mediaActions(result, episode)
+            body.removeAllViews()
+            val synopsisLines = if (flix && result.type == "series") 3 else 0
+            hero(result, false, synopsisLines)
+            if (DeviceLayout.tv && synopsisLines > 0) body.findViewWithTag<TextView>("feature-description")?.apply {
+                // Keep the same slot for every episode, with spacing only between lines.
+                layoutParams = layoutParams.apply { height = lineHeight * synopsisLines - lineSpacingExtra.roundToInt() }
+                if (text.isBlank()) visibility = View.INVISIBLE
+            }
+            mediaActions(result, episode)
             // Shows: on TV the cast sits under the episode row and season tabs; the phone's episodes are a long
             // vertical list, so there the cast comes first.
             // The cast loads first; the keywords and About request (it also carries the credits) waits for it, so the
@@ -7072,7 +7080,8 @@ class MainActivity : Activity() {
             setShadowLayer(dp(4).toFloat(), 0f, 0f, 0xB0000000.toInt())
         }.also { copy.addView(it, copy.indexOfChild(line) + 1, margin(-1, -2, top = 3)) }
         date.text = EpisodePresentation.airLine(airDate(identity, episode))
-        date.visibility = if (date.text.isNullOrBlank()) View.GONE else View.VISIBLE
+        val fixedSynopsis = (copy.findViewWithTag<TextView>("feature-description")?.layoutParams?.height ?: 0) > 0
+        date.visibility = if (date.text.isNotBlank()) View.VISIBLE else if (fixedSynopsis) View.INVISIBLE else View.GONE
     }
 
     /** The episode the show page's Play and Streams buttons act on: the focused one in the episode row. */
@@ -7089,7 +7098,7 @@ class MainActivity : Activity() {
     private fun keepCardInRow(card: View) {
         val scroll = card.parent?.parent as? HorizontalScrollView ?: return
         scroll.post {
-            if (!card.isAttachedToWindow) return@post
+            if (!card.isAttachedToWindow || !card.hasFocus()) return@post
             val gap = dp(24) + (card.width * 0.05f).toInt()
             val right = card.right + gap - scroll.width
             val left = card.left - gap
@@ -7133,7 +7142,12 @@ class MainActivity : Activity() {
             }
         })
         episodeDownTarget = row.getChildAt(index.coerceAtLeast(0))
-        items.getOrNull(index.coerceAtLeast(0))?.let { (identity, episode, _) -> body.post { episodeFocused(identity, episode, show, animate = false) } }
+        items.getOrNull(index.coerceAtLeast(0))?.let { (identity, episode, _) ->
+            body.post {
+                if (row.isAttachedToWindow && episodeDownTarget?.parent === row && !row.hasFocus())
+                    episodeFocused(identity, episode, show, animate = false)
+            }
+        }
         return scroll
     }
 
@@ -7188,8 +7202,11 @@ class MainActivity : Activity() {
         paintEpisodeDate(identity, episode)
         // In another metadata language, a show TMDB translated keeps its own description here: the episode synopses
         // (Cinemeta / TVDB) are English only.
-        description?.text = if (show.imdbId in translatedTitles && show.description.isNotBlank()) show.description
-            else episode.overview.ifBlank { show.description }
+        description?.apply {
+            text = if (show.imdbId in translatedTitles && show.description.isNotBlank()) show.description
+                else episode.overview.ifBlank { show.description }
+            if (layoutParams.height > 0) visibility = if (text.isNotBlank()) View.VISIBLE else View.INVISIBLE
+        }
         if (animate) listOfNotNull<View>(line, description).forEach { view ->
             view.animate().cancel(); view.alpha = 0.35f; view.animate().alpha(1f).setDuration(140).start()
         }
