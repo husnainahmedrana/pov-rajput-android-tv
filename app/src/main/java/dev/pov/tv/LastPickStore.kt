@@ -33,8 +33,7 @@ internal class LastPickStore(context: Context) {
         val parts = mediaName.lines().flatMap { it.split(" · ") }.map(String::trim)
             .filter { it.isNotBlank() && LinkRules.releaseGroup(it) != null && SourceMetadata.qualityHeight(it) != null }
         val name = parts.firstOrNull { RELEASE.containsMatchIn(it) } ?: parts.maxByOrNull { it.length }
-            ?: run { log("playing S${identity.season}E${identity.episode}: no release name in \"${mediaName.replace('
-', '|').take(300)}\""); return }
+            ?: run { log("playing S${identity.season}E${identity.episode}: no release name in: ${mediaName.lines().joinToString(" | ").take(300)}"); return }
         val group = LinkRules.releaseGroup(name) ?: return
         val height = SourceMetadata.qualityHeight(name)
         if (saved != null && saved.season == identity.season && saved.episode == identity.episode &&
