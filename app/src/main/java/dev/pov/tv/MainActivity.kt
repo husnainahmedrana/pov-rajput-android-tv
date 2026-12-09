@@ -879,8 +879,19 @@ class MainActivity : Activity() {
                     return true
                 }
             }
-            if (body.hasFocus() && event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP))
-                return focusController.move(if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) View.FOCUS_DOWN else View.FOCUS_UP)
+            if (direction != null && body.hasFocus() && (direction == View.FOCUS_DOWN || direction == View.FOCUS_UP)) {
+                if (!DeviceLayout.tv || isHome) return focusController.move(direction)
+                return focusController.move(direction) { focused, target ->
+                    // Keep the controller's row choice and restore the chip within that row.
+                    val targetTag = target.tag as? String
+                    if ((direction == View.FOCUS_DOWN && targetTag?.startsWith("season:") == true) ||
+                        (direction == View.FOCUS_UP && targetTag?.startsWith("addon-season:") == true)) {
+                        val episodes = generateSequence(focused) { it.parent as? View }
+                            .filterIsInstance<ShowSeasonEpisodes>().firstOrNull()
+                        episodes?.lastFocusedSeason?.takeIf { it.parent === target.parent }
+                    } else null
+                }
+            }
             val entering = (theme.layout.navigation == NavigationPlacement.LEFT_RAIL && event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) ||
                 (theme.layout.navigation == NavigationPlacement.TOP_BAR && event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
             if (entering && navigationViews.values.any { it.hasFocus() } && focusController.first()) return true
@@ -3385,7 +3396,8 @@ class MainActivity : Activity() {
         val seasons = episodes.map { it.season }.distinct()
         val key = "addon:${item.imdbId}"
         var season = selectedSeasons[key]?.takeIf { it in seasons } ?: next.season
-        val host = column()
+        val tvEpisodes = if (DeviceLayout.tv && seasons.size > 1) ShowSeasonEpisodes() else null
+        val host = tvEpisodes ?: column()
         fun render() {
             host.removeAllViews()
             val list = episodes.filter { it.season == season }
@@ -3414,7 +3426,10 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER; setPadding(dp(16), 0, dp(16), 0); isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
                     tag = "addon-season:$number"
                 }
-                tab.setOnFocusChangeListener { _, focused -> paintSeasonTab(tab, number == season, focused) }
+                tab.setOnFocusChangeListener { view, focused ->
+                    if (focused) tvEpisodes?.lastFocusedSeason = view
+                    paintSeasonTab(tab, number == season, focused)
+                }
                 tab.setOnClickListener {
                     if (number == season) return@setOnClickListener
                     season = number; selectedSeasons[key] = number
@@ -6994,11 +7009,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private inner class ShowSeasonEpisodes : LinearLayout(this@MainActivity) {
+        init { orientation = VERTICAL }
+        var lastFocusedSeason: View? = null
+    }
+
     private fun seasonPicker(result: MediaItemData) {
         val seasons = EpisodePresentation.seasons(result.episodes)
         if (seasons.isEmpty()) { body.addView(text(getString(R.string.t_episode_information_is_currently_unavailable), 14, muted), margin(-1, -2, top = 18)); return }
         val selector = button("") { }
-        val host = column()
+        val tvEpisodes = if (flix && DeviceLayout.tv) ShowSeasonEpisodes() else null
+        val host = tvEpisodes ?: column()
         val tabs = mutableListOf<Pair<Int, TextView>>()
         var shown: Int? = null
         fun render(season: Int) {
@@ -7051,8 +7072,11 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER; setPadding(dp(18), 0, dp(18), 0); isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
                     tag = "season:${result.imdbId}:$season"; contentDescription = text
                 }
-                tab.setOnFocusChangeListener { view, focused -> paintSeasonTab(tab, selectedSeasons[result.imdbId] == season, focused)
-                    scaleForFocus(view, focused, 1.06f, 120) }
+                tab.setOnFocusChangeListener { view, focused ->
+                    if (focused) tvEpisodes?.lastFocusedSeason = view
+                    paintSeasonTab(tab, selectedSeasons[result.imdbId] == season, focused)
+                    scaleForFocus(view, focused, 1.06f, 120)
+                }
                 tab.setOnClickListener { if (selectedSeasons[result.imdbId] != season) render(season) }
                 tab.setOnLongClickListener { seasonWatchMenu(result, season); true }
                 tabs += season to tab

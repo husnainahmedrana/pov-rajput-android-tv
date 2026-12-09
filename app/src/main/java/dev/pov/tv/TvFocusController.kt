@@ -30,11 +30,15 @@ internal class TvFocusController(
         return TvFocusSnapshot(focused?.let(::key) ?: lastKey, scroll.scrollY)
     }
 
-    fun move(direction: Int): Boolean {
+    fun move(direction: Int, preferredTarget: ((View, View) -> View?)? = null): Boolean {
         val focused = body.findFocus() ?: return first()
-        if (focused !in leaves()) return first()
+        val focusable = leaves()
+        if (focused !in focusable) return first()
         val target = next(direction)
-        if (target != null) select(target) else if (direction == View.FOCUS_UP) reveal(focused)
+        if (target != null) {
+            val preferred = preferredTarget?.invoke(focused, target)
+            select(preferred?.takeIf { it in focusable } ?: target)
+        } else if (direction == View.FOCUS_UP) reveal(focused)
         // Keep the last visible leaf selected at an edge rather than scrolling empty space.
         return true
     }
