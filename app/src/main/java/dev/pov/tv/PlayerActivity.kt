@@ -1164,9 +1164,10 @@ class PlayerActivity : Activity() {
         val exo = player ?: return
         // Extra online subtitles kept back at the start join now (the sheet refreshes when the tracks arrive).
         InAppPlaybackSession.addPendingSubtitles()
-        val title = getString(R.string.t_audio_subtitles)
+        // Audio and Subtitles are separate buttons, so each opens only its own list.
+        val title = if (type == C.TRACK_TYPE_TEXT) getString(R.string.t_subtitles) else getString(R.string.t_audio)
         val loading = exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_BUFFERING
-        val columns = TRACK_TYPES.map { trackType ->
+        val columns = TRACK_TYPES.filter { it == type }.ifEmpty { listOf(C.TRACK_TYPE_AUDIO) }.map { trackType ->
             val choices = PlayerTrackOptions.choices(exo.currentTracks, exo.trackSelectionParameters, trackType)
             val rows = choices.map { choice -> PlayerSheetChoice(choice.label, choice.checked, selectable = choice.selectable) {
                 if (player === exo && !stopped) {
@@ -1183,7 +1184,7 @@ class PlayerActivity : Activity() {
             PlayerSheetColumn(if (trackType == C.TRACK_TYPE_AUDIO) getString(R.string.t_audio) else getString(R.string.t_subtitles),
                 PlayerTrackOptions.description(choices, trackType, loading), menuRows)
         }
-        showSheet(title, "", columns, TRACK_TYPES.indexOf(type).coerceAtLeast(0))
+        showSheet(title, "", columns, 0)
         activeTrackType = type
         activeTrackChoices = trackChoices(exo)
         activeTracksLoading = loading
@@ -1353,7 +1354,7 @@ class PlayerActivity : Activity() {
     private fun showOptionsMenu() {
         showSheet(getString(R.string.t_playback_options), getString(R.string.t_choose_an_action_playback_continues_while),
             listOf(
-                PlayerSheetChoice(getString(R.string.t_audio_subtitles)) { showTracks(C.TRACK_TYPE_AUDIO) },
+                PlayerSheetChoice(getString(R.string.t_audio)) { showTracks(C.TRACK_TYPE_AUDIO) }, PlayerSheetChoice(getString(R.string.t_subtitles)) { showTracks(C.TRACK_TYPE_TEXT) },
                 PlayerSheetChoice(getString(R.string.t_subtitle_style)) { showSubtitleStyle() },
                 PlayerSheetChoice(getString(R.string.t_volume_boost)) { showBoost() },
                 PlayerSheetChoice(getString(R.string.t_playback_speed)) { showSpeed() },

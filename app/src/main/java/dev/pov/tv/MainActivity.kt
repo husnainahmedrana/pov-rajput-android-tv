@@ -7622,7 +7622,9 @@ class MainActivity : Activity() {
         if (!ready) return
         if (autoplayPick(search) != null) { if (autoplayCountdown == null) startAutoplayCountdown(search) else updateCountdownLine(search) }
         else if (search.finished && checkOnPlay && autoplayCountdown == null && search.tryOnPlay.isNotEmpty()) {
-            search.autoplayDone = true; resolveFirstCached(search.tryOnPlay, search.identity, null)
+            // The link played last time (or the same release on a show's next episode) is checked first.
+            val remembered = search.remembered
+            search.autoplayDone = true; resolveFirstCached(listOfNotNull(remembered) + search.tryOnPlay.filter { it !== remembered }, search.identity, null)
         } else if (search.finished && autoplayCountdown == null) {
             // Nothing found fits: say so once and leave the choice to the viewer.
             search.autoplayDone = true
@@ -8356,7 +8358,7 @@ class MainActivity : Activity() {
                                 if (picked != null && DebridServices.connected(store).any { it in DebridServices.TRANSFERS || it == "deepbrid" }) offerTransfer(picked, identity)
                                 focusAfterRender(request)
                             }
-                            else -> { nextLinkNote(picked, prepared); if (prepared.files.size == 1) playLinkFile(prepared, prepared.files.single()) else navigate { linkFiles(prepared) } }
+                            else -> { (prepared.source ?: picked)?.let { rememberPick(identity, it) }; nextLinkNote(picked, prepared); if (prepared.files.size == 1) playLinkFile(prepared, prepared.files.single()) else navigate { linkFiles(prepared) } }
                         }
                     }
                 }
