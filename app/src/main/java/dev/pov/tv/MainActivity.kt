@@ -5940,7 +5940,7 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val LAST_PICKS = "pov_last_pick"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -7452,6 +7452,13 @@ class MainActivity : Activity() {
         search.pinned = SeasonPackMemory(this).forEpisode(identity)
         val status = text(getString(R.string.t_searching_for_links), 13, muted); body.addView(status, margin(-1, -2, top = 12, bottom = 12))
         if (search.pinned != null) { search.items = search.withPinned(emptyList()); scheduleRender(search) }
+        // Auto-play waits a few seconds for the remembered release instead of taking whatever answers first.
+        if (lastPick(identity)?.group != null) {
+            search.expectsPick = true
+            countdownHandler.postDelayed({
+                search.pickWaitOver = true; if (search.rendered && generation == search.generation && !isDestroyed) renderSearch(search)
+            }, PICK_WAIT_MS)
+        }
         if (search.autoplay == SourceSearchPreferences.WAIT) countdownHandler.postDelayed({
             search.waitOver = true; if (search.rendered && generation == search.generation && !isDestroyed) renderSearch(search)
         }, preferences.waitSeconds * 1000L)
@@ -7514,6 +7521,8 @@ class MainActivity : Activity() {
         var pinned: SourceItem? = null
         /** The link last played for this title, or the same release for a show's next episode ([LastPick]): first, and auto-played. */
         var remembered: SourceItem? = null
+        /** A release is remembered for this title: auto-play waits a little ([PICK_WAIT_MS]) for it to turn up. */
+        var expectsPick = false; var pickWaitOver = false
         fun withPinned(found: List<SourceItem>): List<SourceItem> = pinned?.let { pack ->
             val key = dev.pov.tv.data.UsenetLinks.nzbKey(pack.directUrl)
             listOf(pack) + found.filterNot { dev.pov.tv.data.UsenetLinks.isNzb(it.directUrl) && dev.pov.tv.data.UsenetLinks.nzbKey(it.directUrl) == key }
@@ -7620,6 +7629,7 @@ class MainActivity : Activity() {
             else -> search.finished
         }
         if (!ready) return
+        if (search.expectsPick && search.remembered == null && !search.finished && !search.pickWaitOver) return
         if (autoplayPick(search) != null) { if (autoplayCountdown == null) startAutoplayCountdown(search) else updateCountdownLine(search) }
         else if (search.finished && checkOnPlay && autoplayCountdown == null && search.tryOnPlay.isNotEmpty()) {
             // The link played last time (or the same release on a show's next episode) is checked first.
@@ -7635,6 +7645,12 @@ class MainActivity : Activity() {
     private fun lastPickLink(source: SourceItem) = LastPickStore.link(source)
     private fun lastPick(identity: PlaybackIdentity) = LastPickStore(this).get(identity.imdbId)
     private fun rememberPick(identity: PlaybackIdentity, source: SourceItem) = LastPickStore(this).remember(identity, source)
+    /** An automatic choice (auto-play, check on play) keeps the remembered release unless it is that release. */
+    private fun rememberAuto(identity: PlaybackIdentity, source: SourceItem) {
+        val saved = lastPick(identity)
+        if (saved?.group == null || lastPickLink(source).group.equals(saved.group, ignoreCase = true)) rememberPick(identity, source)
+        else LastPickStore.log("auto-play took ${lastPickLink(source).group}; kept ${saved.group} as Last played")
+    }
 
     /** The best good link; for a show, the same release group as the last episode when it is as sharp as the best. */
     private fun autoplayPick(search: LinkSearch): SourceItem? {
@@ -7656,7 +7672,7 @@ class MainActivity : Activity() {
                 if (left > 0) { updateCountdownLine(search); countdownHandler.postDelayed(this, minOf(left, 1_000L)); return }
                 autoplayCountdown = null; search.autoplayDone = true; search.banner?.visibility = View.GONE
                 val pick = autoplayPick(search) ?: return
-                toast(getString(R.string.t_playing_the_top_result_x, pick.title.take(60))); resolve(pick, search.identity)
+                toast(getString(R.string.t_playing_the_top_result_x, pick.title.take(60))); resolve(pick, search.identity, byHand = false)
             }
         }
         autoplayCountdown = tick
@@ -8345,7 +8361,7 @@ class MainActivity : Activity() {
                                 if (picked != null && DebridServices.connected(store).any { it in DebridServices.TRANSFERS || it == "deepbrid" }) offerTransfer(picked, identity)
                                 focusAfterRender(request)
                             }
-                            else -> { (prepared.source ?: picked)?.let { rememberPick(identity, it) }; nextLinkNote(picked, prepared); if (prepared.files.size == 1) playLinkFile(prepared, prepared.files.single()) else navigate { linkFiles(prepared) } }
+                            else -> { (prepared.source ?: picked)?.let { if (picked != null) rememberPick(identity, it) else rememberAuto(identity, it) }; nextLinkNote(picked, prepared); if (prepared.files.size == 1) playLinkFile(prepared, prepared.files.single()) else navigate { linkFiles(prepared) } }
                         }
                     }
                 }
@@ -8401,14 +8417,14 @@ class MainActivity : Activity() {
     }
 
     /** [service] plays the link on that debrid service instead of the preferred one (chosen by holding OK on a link). */
-    private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null) {
+    private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null, byHand: Boolean = true) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_source)); return }
         // Add-on links (live channels, add-on titles) play as they are, with their own progress key and no trackers.
         addonLinkTargets[identityKey(identity)]?.let { target -> playAddonLink(source, target); return }
         cancelAutoplayCountdown()
         // A show's next episode auto-plays from the same release group when it can, so quality stays the same.
         if (identity.type == "series") LinkRules.releaseGroup(source.title)?.let { getSharedPreferences("pov_last_group", 0).edit().putString(identity.imdbId, it).apply() }
-        rememberPick(identity, source)
+        if (byHand) rememberPick(identity, source) else rememberAuto(identity, source)
         // A Usenet season pack: offered first on this season's other episodes (and taken by auto-next).
         if (source.seasonPack) SeasonPackMemory(this).remember(identity, source)
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
