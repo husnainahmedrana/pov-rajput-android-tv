@@ -24,11 +24,19 @@ internal class LastPickStore(context: Context) {
     fun played(identity: PlaybackIdentity, mediaName: String) {
         // The player's name is the file name, the link's title lines and its details joined with " · ": the release
         // name is the first part naming both a quality and a group (not the longest, which is often the details).
-        val parts = mediaName.lines().flatMap { it.split(" · ") }.map(String::trim).filter(String::isNotBlank)
-        val name = parts.firstOrNull { LinkRules.releaseGroup(it) != null && SourceMetadata.qualityHeight(it) != null } ?: return
+        val saved = get(identity.imdbId)
+        // Picked on the link list (or in the player's Streams panel) moments ago: that pick knows the link exactly.
+        if (saved != null && saved.season == identity.season && saved.episode == identity.episode &&
+            System.currentTimeMillis() - saved.at in 0..PICKED_MS) { log("playing S${identity.season}E${identity.episode}: kept the link picked by hand (${saved.group})"); return }
+        // Add-on formatter lines ("1080p WEB-DL x265") come before the release name and would read as group "DL": the
+        // release is the part naming its episode (S02E10) or year, else the longest naming a quality and a group.
+        val parts = mediaName.lines().flatMap { it.split(" · ") }.map(String::trim)
+            .filter { it.isNotBlank() && LinkRules.releaseGroup(it) != null && SourceMetadata.qualityHeight(it) != null }
+        val name = parts.firstOrNull { RELEASE.containsMatchIn(it) } ?: parts.maxByOrNull { it.length }
+            ?: run { log("playing S${identity.season}E${identity.episode}: no release name in \"${mediaName.replace('
+', '|').take(300)}\""); return }
         val group = LinkRules.releaseGroup(name) ?: return
         val height = SourceMetadata.qualityHeight(name)
-        val saved = get(identity.imdbId)
         if (saved != null && saved.season == identity.season && saved.episode == identity.episode &&
             saved.group.equals(group, ignoreCase = true) && (height == null || saved.height == height)) return
         val origin = saved?.takeIf { it.group.equals(group, ignoreCase = true) }?.origin.orEmpty()
@@ -37,6 +45,7 @@ internal class LastPickStore(context: Context) {
 
     private fun save(identity: PlaybackIdentity, link: LastPick.Link) {
         if (identity.imdbId.isBlank()) return
+        log("saved for ${identity.imdbId} S${identity.season}E${identity.episode}: group ${link.group} ${link.height}p from ${link.origin.ifBlank { "?" }} · ${link.name.take(160)}")
         val editor = prefs.edit().putString(identity.imdbId, LastPick.encode(LastPick.Pick(
             identity.season, identity.episode, link.name, link.group, link.origin, link.height, System.currentTimeMillis())))
         val all = prefs.all
@@ -47,6 +56,10 @@ internal class LastPickStore(context: Context) {
     companion object {
         private const val FILE = "pov_last_pick"
         private const val MAX = 400
+        fun log(text: String) { android.util.Log.i("LastPick", text) }
+        /** A pick this recent, for the same episode, was made by hand and is kept over what the player reports. */
+        private const val PICKED_MS = 10 * 60_000L
+        private val RELEASE = Regex("(?i)\\bS\\d{1,2}\\s?E\\d{1,3}\\b|\\b(19|20)\\d{2}\\b")
 
         /** What [LastPick] compares for a link: its release name, group, source and quality. */
         fun link(source: SourceItem): LastPick.Link {

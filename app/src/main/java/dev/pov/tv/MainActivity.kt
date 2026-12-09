@@ -7889,6 +7889,9 @@ class MainActivity : Activity() {
             dev.pov.tv.data.LastPick.find(pick, identity.season, identity.episode, identity.type == "series", sortedOrder.filterNot(::tooTall)) { lastPickLink(it) }
         }
         search?.remembered = lastMatch?.first
+        lastPick(identity)?.let { pick -> LastPickStore.log("links for S${identity.season}E${identity.episode}: saved ${pick.group} ${pick.height}p (S${pick.season}E${pick.episode}) → " +
+            (lastMatch?.let { "${it.second} ${lastPickLink(it.first).name.take(120)}" } ?: "no match; groups here: " +
+                sortedOrder.mapNotNull { lastPickLink(it).let { link -> link.group?.let { group -> "$group ${link.height}" } } }.distinct().take(20).joinToString())) }
         val fullOrder = lastMatch?.let { (link, _) -> listOf(link) + sortedOrder.filter { it !== link } } ?: sortedOrder
         // Best per quality: the first few of each quality in this order; More links shows the rest.
         val ordered = if (allLinks || search?.showAll == true) fullOrder else SourceSortPreferences.bestPerQuality(fullOrder, sorting.bestPerQuality)
