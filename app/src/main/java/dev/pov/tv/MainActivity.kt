@@ -1272,6 +1272,7 @@ class MainActivity : Activity() {
         featureHandler.removeCallbacksAndMessages(null)
         resetBackdrop()
         backdropDestination = destination
+        statusBubble?.end()
         generation = cached.generation; resolvingGeneration = null; isHome = cached.home; featurePage = cached.feature; flixScrollTarget = -1
         focusController.reset(); body.removeAllViews()
         body.animate().cancel(); body.alpha = 1f; body.translationY = 0f
@@ -1348,6 +1349,7 @@ class MainActivity : Activity() {
         if (!renderingSearch) cancelAutoplayCountdown()
         homeTrailerFocus = null
         heroTrailer?.stop()
+        statusBubble?.end()
         generation = ++pageSequence; resolvingGeneration = null; isHome = false; featurePage = false; pageTrailersOff = false; wantsContentFocus = true; flixScrollTarget = -1
         featureHandler.removeCallbacksAndMessages(null); featureShown = null
         // Nested screens can keep their title's art, but a new destination starts with a clean layer.
@@ -8189,7 +8191,7 @@ class MainActivity : Activity() {
      * TorBox Usenet: the NZB goes to the viewer's TorBox and the video plays from there once TorBox has it (at once when
      * cached). TorBox's progress shows in place of "Preparing your video"; Back (or another link) stops the wait.
      */
-    private fun playTorBoxUsenet(source: SourceItem, identity: PlaybackIdentity, request: Int, progress: TextView) {
+    private fun playTorBoxUsenet(source: SourceItem, identity: PlaybackIdentity, request: Int, progress: StatusBubble) {
         val name = SourceBadges.name(source).ifBlank { source.title.lineSequence().first() }.take(150)
         worker.execute {
             try {
@@ -8202,7 +8204,7 @@ class MainActivity : Activity() {
                     else TorBoxUsenetPlayback.prepare(source.directUrl, name, store, torbox, cacheDir, report)
                 runOnUiThread {
                     if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; body.removeView(progress)
+                        resolvingGeneration = null; progress.end()
                         playingAddon = (if (viaDeepbrid) PlaybackDebrid.DEEPBRID_USENET else PlaybackDebrid.TORBOX_USENET) + "|" +
                             listOfNotNull(dev.pov.tv.data.AddonBadges.indexer(source.indexer)).joinToString(",")
                         playingOrigin = MediaFlowProxy.Origin.of(source).encode()
@@ -8213,8 +8215,8 @@ class MainActivity : Activity() {
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; body.removeView(progress)
-                    if (error !is InterruptedException) { showError(error); focusAfterRender(request) }
+                    resolvingGeneration = null; progress.end()
+                    if (error !is InterruptedException) linkFailed(error)
                 }
             } }
         }
@@ -8259,7 +8261,7 @@ class MainActivity : Activity() {
         cancelAutoplayCountdown()
         playingSourceText = ""; playingMedia = null
         val request = generation; resolvingGeneration = request
-        val progress = text(getString(R.string.t_checking_links), 14, accent); body.addView(progress, margin(-1, -2, top = 14))
+        val progress = statusBubble(getString(R.string.t_checking_links))
         worker.execute {
             try {
                 fun attempt() = resolver.prepareFirstCached(candidates, identity) { number, total, service ->
@@ -8285,7 +8287,7 @@ class MainActivity : Activity() {
                 val prepared = found
                 runOnUiThread {
                     if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; body.removeView(progress)
+                        resolvingGeneration = null; progress.end()
                         when {
                             prepared == null -> {
                                 val tried = minOf(candidates.count { it.infoHash.isNotBlank() }, LinkDebrids.checkLimit(resolver.checkOnPlayServices()))
@@ -8298,7 +8300,7 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
-                if (request == generation && !isFinishing && !isDestroyed) { resolvingGeneration = null; body.removeView(progress); showError(error); focusAfterRender(request) }
+                if (request == generation && !isFinishing && !isDestroyed) { resolvingGeneration = null; progress.end(); linkFailed(error) }
             } }
         }
     }
@@ -8344,7 +8346,7 @@ class MainActivity : Activity() {
                 val url = resolver.streamUrl(prepared, file)
                 runOnUiThread { if (request == generation && !isFinishing && !isDestroyed)
                     play(url, identity.title, identity, "media:${identity.imdbId}:${identity.season}:${identity.episode}", prepared.service) }
-            } catch (error: Exception) { runOnUiThread { if (request == generation && !isFinishing && !isDestroyed) showError(error) } }
+            } catch (error: Exception) { runOnUiThread { if (request == generation && !isFinishing && !isDestroyed) linkFailed(error) } }
         }
     }
 
@@ -8360,7 +8362,7 @@ class MainActivity : Activity() {
         if (source.seasonPack) SeasonPackMemory(this).remember(identity, source)
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
         val request = generation; resolvingGeneration = request
-        val progress = text(getString(R.string.t_preparing_your_video), 14, accent); body.addView(progress, margin(-1, -2, top = 14))
+        val progress = statusBubble(getString(R.string.t_preparing_your_video))
         if (service == null && dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl) && (TorBoxUsenetPlayback.active || TorBoxUsenetPlayback.deepbrid)) {
             playTorBoxUsenet(source, identity, request, progress); return
         }
@@ -8369,7 +8371,7 @@ class MainActivity : Activity() {
                 val prepared = resolver.prepare(source, identity, service)
                 runOnUiThread {
                     if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; body.removeView(progress)
+                        resolvingGeneration = null; progress.end()
                         // A scraper's torrent played by POV's own debrid: the scraper's logo goes before the service's in the player.
                         playingAddon = if (prepared is PreparedSource.Direct) PlaybackDebrid.tag(source) else source.scraper
                         playingIptv = source.providerId.startsWith("iptv-")
@@ -8398,10 +8400,7 @@ class MainActivity : Activity() {
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; body.removeView(progress); showError(error)
-                    // The error line goes after the last link, often far below the one tapped: say it where it is seen too.
-                    toast(uiErrorMessage(error))
-                    focusAfterRender(request)
+                    resolvingGeneration = null; progress.end(); linkFailed(error)
                 }
             } }
         }
@@ -9181,18 +9180,18 @@ class MainActivity : Activity() {
     private fun streamFile(folder: CloudFolder, file: CloudFile, title: String, identity: PlaybackIdentity?, key: String, resolveUrl: (() -> String)? = null) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_file)); return }
         val request = generation; resolvingGeneration = request
-        val progress = text(getString(R.string.t_preparing_your_video), 14, accent); body.addView(progress, margin(-1, -2, top = 14))
+        val progress = statusBubble(getString(R.string.t_preparing_your_video))
         worker.execute {
             try {
                 val url = resolveUrl?.invoke() ?: torbox.streamUrl(folder.kind, folder.id, file.id)
                 runOnUiThread {
                     if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; body.removeView(progress); play(url, title, identity, key, "torbox")
+                        resolvingGeneration = null; progress.end(); play(url, title, identity, key, "torbox")
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; body.removeView(progress); showError(error); focusAfterRender(request)
+                    resolvingGeneration = null; progress.end(); linkFailed(error)
                 }
             } }
         }
@@ -9234,7 +9233,7 @@ class MainActivity : Activity() {
             if (Casting.play(this, CastRequest(url, headers, title, playingMedia?.first.orEmpty(), resumeAt, debridService, playingOrigin, key, identity, poster, playingSubtitles),
                 status = { line, percent -> if (line.isEmpty()) { overlay.dismiss(); toast(getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty())) } else overlay.show(line, percent) },
                 cancelled = { externalCancelled || request != generation },
-                failed = { error -> overlay.dismiss(); if (request == generation) showError(error) })) {
+                failed = { error -> overlay.dismiss(); if (request == generation) linkFailed(error) })) {
                 playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
                 if (fromStart) startOverFor = null
                 BuiltInSeekPreviews.clear()
@@ -9252,7 +9251,7 @@ class MainActivity : Activity() {
                 // A full-screen "opening" card from the moment the link is picked until the other app opens; Back cancels.
                 status = { line, percent -> if (line.isEmpty()) overlay.dismiss() else overlay.show(line, percent) },
                 cancelled = { externalCancelled || request != generation },
-                failed = { error -> overlay.dismiss(); if (request == generation) showError(error) })) {
+                failed = { error -> overlay.dismiss(); if (request == generation) linkFailed(error) })) {
             playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
             if (fromStart) startOverFor = null
             // Seek previews belong to the built-in player only: none are made for another app, and old ones are let go.
@@ -13973,9 +13972,32 @@ class MainActivity : Activity() {
     private fun margin(width: Int, height: Int, top: Int = 0, bottom: Int = 0, right: Int = 0) = LinearLayout.LayoutParams(if (width < 0) width else dp(width), if (height < 0) height else dp(height)).apply { setMargins(0, dp(top), dp(right), dp(bottom)) }
     private fun dp(value: Int) = (value * resources.displayMetrics.widthPixels / DeviceLayout.canvasWidth.toFloat()).roundToInt()
     private var notice: TextView? = null
-    private val hideNotice = Runnable { notice?.animate()?.alpha(0f)?.translationY(dp(12).toFloat())?.setDuration(220)?.withEndAction { notice?.visibility = View.GONE }?.start() }
-    /** A short in-app notice styled like the app's dialogs, instead of the system toast. */
-    private fun toast(message: String) {
+    private val hideNotice = Runnable {
+        // A link still being prepared keeps its status showing once a short notice over it is done.
+        statusBubble?.let { toast(it.text.toString(), sticky = true); return@Runnable }
+        notice?.animate()?.alpha(0f)?.translationY(dp(12).toFloat())?.setDuration(220)?.withEndAction { notice?.visibility = View.GONE }?.start()
+    }
+
+    /**
+     * A link being prepared ("Preparing your video", "Checking link 2 of 7…") shows its progress in the notice bubble,
+     * which stays until [end]: a line added to the page sat below the whole list of links, out of sight.
+     */
+    private inner class StatusBubble(first: String) {
+        var text: CharSequence = first
+            set(value) { field = value; if (statusBubble === this) toast(value.toString(), sticky = true) }
+        fun end() {
+            if (statusBubble !== this) return
+            statusBubble = null
+            notice?.let { it.removeCallbacks(hideNotice); hideNotice.run() }
+        }
+    }
+    private var statusBubble: StatusBubble? = null
+    private fun statusBubble(message: String) = StatusBubble(message).also { statusBubble = it; toast(message, sticky = true) }
+    /** A link that could not be prepared or played: why, in the notice bubble where it is seen. */
+    private fun linkFailed(error: Exception) = toast(uiErrorMessage(error))
+
+    /** A short in-app notice styled like the app's dialogs, instead of the system toast. [sticky] stays until replaced. */
+    private fun toast(message: String, sticky: Boolean = false) {
         if (!::shellRoot.isInitialized || isDestroyed) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); return }
         val view = notice?.takeIf { it.parent === shellRoot } ?: text("", 14, Color.WHITE, true).apply {
             gravity = Gravity.CENTER; setPadding(dp(18), dp(11), dp(18), dp(11)); maxLines = 3; elevation = dp(6).toFloat()
@@ -13988,7 +14010,7 @@ class MainActivity : Activity() {
         view.text = message; view.bringToFront(); view.visibility = View.VISIBLE
         view.alpha = 0f; view.translationY = dp(12).toFloat()
         view.animate().alpha(1f).translationY(0f).setDuration(200).start()
-        view.removeCallbacks(hideNotice); view.postDelayed(hideNotice, 3_500)
+        view.removeCallbacks(hideNotice); if (!sticky) view.postDelayed(hideNotice, 3_500)
     }
     /**
      * A long synopsis in its own capped, scrollable area: a plain dialog message would grow past the screen
