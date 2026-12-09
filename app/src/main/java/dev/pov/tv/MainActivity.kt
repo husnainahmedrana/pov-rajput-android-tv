@@ -13186,7 +13186,10 @@ class MainActivity : Activity() {
         frame.setOnFocusChangeListener { view, focused ->
             view.background = if (focused) lifted else idle
             paintFade(if (focused) 0xFF3A3A40.toInt() else panel)
-            view.foreground = if (focused) FocusRingDrawable(Color.WHITE, radius, true, dp(1).toFloat()) else null
+            // The same white outline that glides along poster rows; its own ring (a soft inner glow) only off a row.
+            val glide = posterGlide(view, radius = 6, scale = theme.layout.focusScale)
+            if (glide != null) glide.focusChanged(view, focused)
+            else view.foreground = if (focused) FocusRingDrawable(Color.WHITE, radius, true, dp(1).toFloat()) else null
             view.animate().scaleX(if (focused) theme.layout.focusScale else 1f).scaleY(if (focused) theme.layout.focusScale else 1f).setDuration(130).start()
             if (focused) scheduleFeature(item)
         }
