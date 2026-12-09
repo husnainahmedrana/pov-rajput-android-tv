@@ -75,7 +75,7 @@ object LinkRules {
         height == null || height <= 0 -> "unknown"
         height >= 2160 -> "4k"; height >= 1080 -> "1080"; height >= 720 -> "720"; else -> "sd"
     }
-    /** Release groups to hide; the switch is off by default, each list is on once it is switched on. */
+    /** Release groups to hide: the switch is off by default, and so is every group in a list until the viewer switches it on. */
     val HIDE_GROUP_SETS: List<GroupSet> = listOf(
         GroupSet("lq", "Low-quality encoders", listOf("YIFY", "YTS", "aXXo", "EVO", "mSD", "nSD", "mHD", "nHD", "d3g", "MeGusta",
             "GalaxyRG", "GalaxyTV", "TGALL", "Pahe", "ShAaNiG", "MkvCage", "HDHub4u", "TamilRockers", "Ganool")),
@@ -149,8 +149,10 @@ object LinkRules {
         val hideGroupSets: Set<String> = HIDE_GROUP_SETS.filter { it.onByDefault }.map { it.id }.toSet(),
         /** Movies: hide links naming another year (an older film with the same name). On by default. */
         val hideOtherYears: Boolean = true,
-        /** Groups switched off in a list (lower-case), kept in the list but ignored. */
+        /** Groups switched off in a trusted list (lower-case), kept in the list but ignored. */
         val disabledGroups: Map<String, Set<String>> = emptyMap(),
+        /** Groups switched on in a hide list (lower-case): none until the viewer picks them. */
+        val enabledHideGroups: Map<String, Set<String>> = emptyMap(),
         /** Qualities switched off in Link filters (keys of [QUALITIES]). */
         val hiddenQualities: Set<String> = emptySet(),
         /** Switches the viewer changed (preset ids), so a later default change leaves their choice alone. */
@@ -170,7 +172,9 @@ object LinkRules {
             (if (hidePattern.isNotBlank()) 1 else 0) + (if (hideOtherYears) 1 else 0)
         fun hidesQuality(height: Int?) = hiddenQualities.isNotEmpty() && qualityKey(height) in hiddenQualities
         fun groups(set: GroupSet) = customGroups[set.id] ?: set.groups
-        fun groupOn(set: GroupSet, group: String) = group.lowercase(Locale.ROOT) !in disabledGroups[set.id].orEmpty()
+        fun groupOn(set: GroupSet, group: String) =
+            if (HIDE_GROUP_SETS.any { it.id == set.id }) group.lowercase(Locale.ROOT) in enabledHideGroups[set.id].orEmpty()
+            else group.lowercase(Locale.ROOT) !in disabledGroups[set.id].orEmpty()
         fun activeGroups(set: GroupSet) = groups(set).filter { groupOn(set, it) }
         /** Your words only (the first rules in Preferred), for "Your words beat cached links". */
         fun matchesOwnWord(name: String) = preferMatchers.any { it.containsMatchIn(name) }
@@ -229,6 +233,7 @@ object LinkRules {
             .put("hideWords", JSONArray(hideWords)).put("hidePattern", hidePattern)
             .put("hideGroupSets", JSONArray(hideGroupSets.toList())).put("hideOtherYears", hideOtherYears)
             .put("disabledGroups", JSONObject().apply { disabledGroups.forEach { (id, names) -> put(id, JSONArray(names.toList())) } })
+            .put("enabledHideGroups", JSONObject().apply { enabledHideGroups.forEach { (id, names) -> put(id, JSONArray(names.toList())) } })
             .put("hiddenQualities", JSONArray(hiddenQualities.toList()))
             .put("touched", JSONArray(touched.toList())).put("presetOrder", JSONArray(presetOrder)).put("v", VERSION).toString()
 
@@ -268,7 +273,16 @@ object LinkRules {
                         disabledGroups = json.optJSONObject("disabledGroups")?.let { off ->
                             off.keys().asSequence().associateWith { id -> off.optJSONArray(id)?.let { array -> (0 until array.length()).map { array.optString(it).trim().lowercase(Locale.ROOT) }.filter(String::isNotBlank).toSet() }.orEmpty() }
                         }.orEmpty(),
-                    )
+                    ).let { rules ->
+                        // Hide lists start with every group off. Saved before that: a viewer already hiding groups
+                        // keeps the ones that were on then; everyone else starts with none.
+                        val enabled = json.optJSONObject("enabledHideGroups")?.let { on ->
+                            on.keys().asSequence().associateWith { id -> on.optJSONArray(id)?.let { array -> (0 until array.length()).map { array.optString(it).trim().lowercase(Locale.ROOT) }.filter(String::isNotBlank).toSet() }.orEmpty() }
+                        } ?: if (HIDE_GROUPS !in rules.hidePresets) emptyMap() else HIDE_GROUP_SETS.associate { set ->
+                            set.id to rules.groups(set).map { it.lowercase(Locale.ROOT) }.filter { it !in rules.disabledGroups[set.id].orEmpty() }.toSet()
+                        }
+                        rules.copy(enabledHideGroups = enabled, disabledGroups = rules.disabledGroups - HIDE_GROUP_SETS.map { it.id }.toSet())
+                    }
                 }.getOrDefault(Rules())
             }
         }

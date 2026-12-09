@@ -59,12 +59,21 @@ class LinkRulesTest {
     @Test fun `hidden release groups only count when switched on and only as the release tag`() {
         val off = LinkRules.Rules()
         assertFalse(off.hides("Movie.2024.1080p.WEBRip.x264-YIFY.mp4"))
-        val on = LinkRules.Rules(hidePresets = setOf(LinkRules.HIDE_GROUPS))
+        // The switch alone hides nothing: every group in the list starts off until the viewer picks it.
+        assertFalse(LinkRules.Rules(hidePresets = setOf(LinkRules.HIDE_GROUPS)).hides("Movie.2024.1080p.WEBRip.x264-YIFY.mp4"))
+        val on = LinkRules.Rules(hidePresets = setOf(LinkRules.HIDE_GROUPS), enabledHideGroups = mapOf("lq" to setOf("yify")))
         assertTrue(on.hides("Movie.2024.1080p.WEBRip.x264-YIFY.mp4"))
+        assertFalse(on.hides("Movie.2024.1080p.WEBRip.x264-GalaxyRG.mkv"))
         assertFalse(on.hides("Evo.Morales.2024.1080p.WEB-DL-FLUX.mkv"))
         assertFalse(on.copy(hideGroupSets = emptySet()).hides("Movie.2024.1080p.WEBRip.x264-YIFY.mp4"))
         assertEquals(on, LinkRules.Rules.fromJson(on.toJson()))
         assertTrue(LinkRules.Rules(hidePresets = setOf("remux")).hides("Movie.2024.2160p.BluRay.REMUX-FraMeSToR.mkv"))
+        // Saved before the change by a viewer already hiding groups: the ones on then stay on.
+        val old = """{"hidePresets":["hidegroups"],"disabledGroups":{"lq":["yts"]},"v":2}"""
+        val migrated = LinkRules.Rules.fromJson(old)
+        assertTrue(migrated.hides("Movie.2024.1080p.WEBRip.x264-YIFY.mp4"))
+        assertFalse(migrated.hides("Movie.2024.1080p.WEBRip.x264-YTS.mp4"))
+        assertFalse(LinkRules.Rules.fromJson("""{"hidePresets":["sample"],"v":2}""").hides("Movie.2024.1080p.WEBRip.x264-YIFY.mp4"))
     }
 
     @Test fun `movie links naming another year are another film with the same name`() {

@@ -5940,7 +5940,7 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val LAST_PICKS = "pov_last_pick"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -7512,6 +7512,8 @@ class MainActivity : Activity() {
         var banner: TextView? = null
         /** The remembered season pack for this episode ([SeasonPackMemory]), kept first in [items]. */
         var pinned: SourceItem? = null
+        /** The link last played for this title, or the same release for a show's next episode ([LastPick]): first, and auto-played. */
+        var remembered: SourceItem? = null
         fun withPinned(found: List<SourceItem>): List<SourceItem> = pinned?.let { pack ->
             val key = dev.pov.tv.data.UsenetLinks.nzbKey(pack.directUrl)
             listOf(pack) + found.filterNot { dev.pov.tv.data.UsenetLinks.isNzb(it.directUrl) && dev.pov.tv.data.UsenetLinks.nzbKey(it.directUrl) == key }
@@ -7628,8 +7630,29 @@ class MainActivity : Activity() {
         }
     }
 
+    /** What [LastPick] compares: the link's release name, group, source and quality. */
+    private fun lastPickLink(source: SourceItem): dev.pov.tv.data.LastPick.Link {
+        val name = SourceBadges.name(source).ifBlank { source.title.lineSequence().firstOrNull().orEmpty() }
+        return dev.pov.tv.data.LastPick.Link(name, LinkRules.releaseGroup(name) ?: LinkRules.releaseGroup(source.title), SourceBadges.origin(source), source.qualityHeight)
+    }
+    private fun lastPick(identity: PlaybackIdentity): dev.pov.tv.data.LastPick.Pick? =
+        identity.imdbId.takeIf { it.isNotBlank() }?.let { getSharedPreferences(LAST_PICKS, 0).getString(it, null) }?.let(dev.pov.tv.data.LastPick::decode)
+    /** The link the viewer chose to play, kept per title (the newest 400 titles). */
+    private fun rememberPick(identity: PlaybackIdentity, source: SourceItem) {
+        if (identity.imdbId.isBlank()) return
+        val link = lastPickLink(source)
+        val prefs = getSharedPreferences(LAST_PICKS, 0)
+        val editor = prefs.edit().putString(identity.imdbId, dev.pov.tv.data.LastPick.encode(dev.pov.tv.data.LastPick.Pick(
+            identity.season, identity.episode, link.name, link.group, link.origin, link.height, System.currentTimeMillis())))
+        val all = prefs.all
+        if (all.size > 400) all.entries.sortedBy { (it.value as? String)?.let(dev.pov.tv.data.LastPick::decode)?.at ?: 0L }.take(all.size - 400).forEach { editor.remove(it.key) }
+        editor.apply()
+    }
+
     /** The best good link; for a show, the same release group as the last episode when it is as sharp as the best. */
     private fun autoplayPick(search: LinkSearch): SourceItem? {
+        // The link played last time (or the same release on a show's next episode), when it can play at once.
+        search.remembered?.let { link -> search.good.firstOrNull { it === link }?.let { return it } }
         val top = search.good.firstOrNull() ?: return null
         if (search.identity.type != "series") return top
         val group = getSharedPreferences("pov_last_group", 0).getString(search.identity.imdbId, null) ?: return top
@@ -7861,21 +7884,28 @@ class MainActivity : Activity() {
         val languages = sorting.languages
         // Auto-play on with a limit: links over it go below the ones it may play, under their own heading.
         val overLimit = overAutoplayLimit(identity)
-        val fullOrder = playable.distinctBy(TvChoiceKeys::source).let { unique -> languages?.sorted(unique, sorting.order) ?: sorting.order.sorted(unique) }.let(::cachedFirst)
+        val sortedOrder = playable.distinctBy(TvChoiceKeys::source).let { unique -> languages?.sorted(unique, sorting.order) ?: sorting.order.sorted(unique) }.let(::cachedFirst)
             .let { all -> overLimit?.let { over -> all.filterNot(over) + all.filter(over) } ?: all }
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
         // Logcat (PovSourceOrder): the first links and the languages read from each, and any link in the audio language
         // that went down because this device can't play it or it is over the auto-play limit.
         languages?.let { order -> runCatching {
-            fullOrder.take(15).forEachIndexed { index, source -> val found = order.detect(source)
+            sortedOrder.take(15).forEachIndexed { index, source -> val found = order.detect(source)
                 android.util.Log.i("PovSourceOrder", "${index + 1}. ${source.title.take(70)} · audio ${found.audio} subs ${found.subtitles}" +
                     (problem(source)?.let { " · moved down: $it" } ?: "")) }
-            val down = fullOrder.filter { order.audioMatch(it) && (tooTall(it) || overLimit?.invoke(it) == true) }
+            val down = sortedOrder.filter { order.audioMatch(it) && (tooTall(it) || overLimit?.invoke(it) == true) }
             if (down.isNotEmpty()) android.util.Log.i("PovSourceOrder", "${down.size} links in the audio language moved down: " +
                 down.take(5).joinToString(" | ") { "${it.title.take(50)} (${problem(it) ?: "over the auto-play limit"})" })
         } }
+        // The link last played (or, on a show's next episode, the same release) goes first with its badge.
+        val lastMatch = lastPick(identity)?.let { pick ->
+            dev.pov.tv.data.LastPick.find(pick, identity.season, identity.episode, identity.type == "series", sortedOrder.filterNot(::tooTall)) { lastPickLink(it) }
+        }
+        search?.remembered = lastMatch?.first
+        val fullOrder = lastMatch?.let { (link, _) -> listOf(link) + sortedOrder.filter { it !== link } } ?: sortedOrder
         // Best per quality: the first few of each quality in this order; More links shows the rest.
         val ordered = if (allLinks || search?.showAll == true) fullOrder else SourceSortPreferences.bestPerQuality(fullOrder, sorting.bestPerQuality)
+            .let { kept -> lastMatch?.first?.takeIf { it !in kept }?.let { listOf(it) + kept } ?: kept }
         val moreLinks = fullOrder.size - ordered.size
         search?.topKey = ordered.firstOrNull()?.let(TvChoiceKeys::source)
         // The player's Streams panel offers the same links in the same order.
@@ -7989,7 +8019,11 @@ class MainActivity : Activity() {
             val limitNote = problem(source)?.let { " · $it" }.orEmpty()
             // Only the badges, the release name and the source's own name: the scrapers' extra lines are left out.
             choices.addChoice(TvChoiceRow(this, TvChoiceKeys.source(source), SourceBadges.name(source), SourceBadges.origin(source),
-                limitNote.removePrefix(" · "), theme.palette, SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true),
+                limitNote.removePrefix(" · "), theme.palette, SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true).let { badges ->
+                    if (source !== lastMatch?.first) badges
+                    else listOf(SourceBadge(if (lastMatch.second == dev.pov.tv.data.LastPick.Match.LAST_PLAYED) getString(R.string.t_last_played_badge)
+                        else getString(R.string.t_same_release_badge), SourceBadgeTone.LANGUAGE)) + badges
+                },
                 logos = rowLogos(source).first, fadedLogos = rowLogos(source).second, glass = flix) {
                 if (!source.cached && source.directUrl.isEmpty()) {
                     if (checkOnPlay.isNotEmpty()) resolveFirstCached(ordered.dropWhile { it !== source }.filterNot(::tooTall), identity, source)
@@ -8385,6 +8419,7 @@ class MainActivity : Activity() {
         cancelAutoplayCountdown()
         // A show's next episode auto-plays from the same release group when it can, so quality stays the same.
         if (identity.type == "series") LinkRules.releaseGroup(source.title)?.let { getSharedPreferences("pov_last_group", 0).edit().putString(identity.imdbId, it).apply() }
+        rememberPick(identity, source)
         // A Usenet season pack: offered first on this season's other episodes (and taken by auto-next).
         if (source.seasonPack) SeasonPackMemory(this).remember(identity, source)
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
@@ -11969,8 +12004,8 @@ class MainActivity : Activity() {
             val tiles = groups.map { group ->
                 switchTile(Tile("group:$group", group, "", rules.groupOn(set, group)) { on ->
                     change { current ->
-                        val off = current.disabledGroups[id].orEmpty().let { names -> if (on) names - group.lowercase() else names + group.lowercase() }
-                        current.copy(disabledGroups = current.disabledGroups + (id to off))
+                        val picked = current.enabledHideGroups[id].orEmpty().let { names -> if (on) names + group.lowercase() else names - group.lowercase() }
+                        current.copy(enabledHideGroups = current.enabledHideGroups + (id to picked))
                     }
                 }).apply {
                     setOnLongClickListener {
@@ -12005,10 +12040,14 @@ class MainActivity : Activity() {
             card.addView(row, margin(-1, -2))
         }
         settingsRow(card, getString(R.string.t_add_a_group), "", getString(R.string.t_one_release_group_name_as_it)) {
-            inputSetting(getString(R.string.t_add_a_group_to_x, set.label), getString(R.string.t_e_g_flux), "") { value -> saveList(groups + value) }
+            inputSetting(getString(R.string.t_add_a_group_to_x, set.label), getString(R.string.t_e_g_flux), "") { value ->
+                // A group added to a hide list is meant to be hidden: it starts on.
+                if (!trusted && value.isNotBlank()) change { it.copy(enabledHideGroups = it.enabledHideGroups + (id to (it.enabledHideGroups[id].orEmpty() + value.trim().lowercase()))) }
+                saveList(groups + value)
+            }
         }
-        if (id in rules.customGroups || rules.disabledGroups[id].orEmpty().isNotEmpty()) settingsRow(card, getString(R.string.t_reset_to_the_built_in_list), "", "", danger = true) {
-            change { it.copy(customGroups = it.customGroups - id, disabledGroups = it.disabledGroups - id) }; refreshSettings()
+        if (id in rules.customGroups || rules.disabledGroups[id].orEmpty().isNotEmpty() || rules.enabledHideGroups[id].orEmpty().isNotEmpty()) settingsRow(card, getString(R.string.t_reset_to_the_built_in_list), "", "", danger = true) {
+            change { it.copy(customGroups = it.customGroups - id, disabledGroups = it.disabledGroups - id, enabledHideGroups = it.enabledHideGroups - id) }; refreshSettings()
         }
     }
 

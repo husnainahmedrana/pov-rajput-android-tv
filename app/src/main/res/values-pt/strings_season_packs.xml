@@ -5,4 +5,6 @@
     <string name="t_season_pack_episode_not_found">Este pacote de temporada não nomeia o episódio %1$s, então não pode ser reproduzido. Escolha outro link.</string>
     <string name="t_season_pack_entry_not_found">O arquivo deste pacote de temporada não começa com o episódio, então não pode ser reproduzido. Escolha outro link.</string>
     <string name="t_continue_pack_badge">CONTINUAR PACOTE</string>
+    <string name="t_last_played_badge">ÚLTIMO REPRODUZIDO</string>
+    <string name="t_same_release_badge">MESMO LANÇAMENTO</string>
 </resources>
