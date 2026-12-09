@@ -1398,17 +1398,33 @@ class MainActivity : Activity() {
                 runCatching { android.util.Log.i("PovUpNext", "no tracker connected: no Up Next row") }
                 if (recent.isNotEmpty()) resumeRow(recent)
             }
-            if (flix && !compact) {
-                rankedRow(getString(R.string.t_top_10_movies), movies)
-                rankedRow(getString(R.string.t_top_10_shows), series)
+            // Top 10 rows move and switch off in Settings → Home rows like the others.
+            val hiddenRows = homeRows.hidden
+            fun topTen(rowId: String) {
+                if (!flix || rowId in hiddenRows) return
+                if (rowId == ROW_TOP10_MOVIES) rankedRow(getString(R.string.t_top_10_movies), movies)
+                else rankedRow(getString(R.string.t_top_10_shows), series)
             }
-            var topTenPending = flix && compact
-            shelves.filter { it.title != TOP10_MOVIES && it.title != TOP10_SHOWS }.forEach { shelf ->
+            val others = shelves.filter { it.title != TOP10_MOVIES && it.title != TOP10_SHOWS }
+            val lineup = homeRows.arrange(TOP10_ROWS.toList() + others.map { it.id }, TOP10_ROWS) { it }
+            val topOrder = lineup.filter { it in TOP10_ROWS }
+            // Top 10 at the head (the default): with Continue Watching showing, the tall charts follow the first regular row.
+            val topFirst = lineup.take(TOP10_ROWS.size).toSet() == TOP10_ROWS
+            // Moved Top 10 rows: each goes just before the row that follows it in the viewer's order.
+            val topBefore = mutableMapOf<String, MutableList<String>>()
+            var waiting = mutableListOf<String>()
+            if (!topFirst) for (rowId in lineup) {
+                if (rowId in TOP10_ROWS) waiting += rowId
+                else if (waiting.isNotEmpty()) { topBefore.getOrPut(rowId) { mutableListOf() } += waiting; waiting = mutableListOf() }
+            }
+            if (topFirst && !compact) topOrder.forEach(::topTen)
+            var topTenPending = topFirst && compact
+            others.forEach { shelf ->
+                topBefore.remove(shelf.id)?.forEach(::topTen)
                 if (shelf.id.startsWith(LIKED_ROW)) { likedShelf(id, shelf.id); return@forEach }
                 if (shelf.items.isNotEmpty()) {
                     mediaRow(shelfTitle(shelf.title), shelf.items, seeAll = if (rowPageable(shelf.id)) ({ navigate { rowGrid(shelf) } }) else null)
-                    // With Continue Watching on the first screen, the tall Top 10 shelves follow the first regular row.
-                    if (topTenPending) { topTenPending = false; rankedRow(getString(R.string.t_top_10_movies), movies); rankedRow(getString(R.string.t_top_10_shows), series) }
+                    if (topTenPending) { topTenPending = false; topOrder.forEach(::topTen) }
                 } else {
                     body.addView(button("${shelfTitle(shelf.title)}  ›") { navigate { shelfGrid(shelfTitle(shelf.title), shelf.items) } }
                         .apply { tag = "shelf:${shelf.title}" }, margin(-1, 40, top = 10, bottom = 7))
@@ -1416,6 +1432,8 @@ class MainActivity : Activity() {
                     if (shelf.unavailable) body.addView(button(getString(R.string.t_retry_x, shelfTitle(shelf.title))) { home() }, margin(240, 38, bottom = 10))
                 }
             }
+            if (topTenPending) topOrder.forEach(::topTen)
+            (topBefore.values.flatten() + waiting).forEach(::topTen)
             if (!publicPreview && wetrakr.connected() && store.get("wetrakr.home_liked_opt_in") == "true") homeLikedLists(id)
             // Credits live in Settings → About; Home ends at its last shelf. The feature's Play starts focused.
             body.post { dismissSplash() }
@@ -1539,7 +1557,9 @@ class MainActivity : Activity() {
             mdbLists().map { HomeRow(MdbListLists.rowId(it), "${it.name} (MDBList)") }
         // Liked lists on Home (Trakt and the other trackers) can be moved and switched off like any other row.
         val liked = if (likedOnHome()) likedRowsCache().map { HomeRow(it.id, "${it.title} (${it.trackerName})") } else emptyList()
-        return builtIn + addons + liked
+        val charts = if (flix) listOf(HomeRow(ROW_TOP10_MOVIES, getString(R.string.t_top_10_movies)), HomeRow(ROW_TOP10_SHOWS, getString(R.string.t_top_10_shows)))
+            else emptyList()
+        return charts + builtIn + addons + liked
     }
 
     private fun rowPageable(id: String) = id.isNotBlank() && id != ROW_CINEMAS
@@ -1616,7 +1636,7 @@ class MainActivity : Activity() {
         current = { homeRowsPage() }
         destination = "settings"; refreshNavigation()
         page(getString(R.string.t_home_rows), getString(R.string.t_continue_watching_and_top_10_stay))
-        val rows = homeRows.arrange(editableHomeRows()) { it.id }
+        val rows = homeRows.arrange(editableHomeRows(), TOP10_ROWS) { it.id }
         val ids = rows.map { it.id }
         val hidden = homeRows.hidden
         val list = settingsGroup(getString(R.string.t_rows_after_top_10), "home")
@@ -3544,7 +3564,10 @@ class MainActivity : Activity() {
 
     /** Top 10 shelves first; titles already in a Top 10 leave the other rows, and a row emptied that way is dropped. */
     private fun homeLineup(movies: List<MediaItemData>, shows: List<MediaItemData>, rows: List<CatalogApi.HomeShelf?>): List<CatalogApi.HomeShelf> {
-        val ranked = mapOf("movie" to movies.take(10).map { it.imdbId }.toSet(), "series" to shows.take(10).map { it.imdbId }.toSet())
+        // A switched-off Top 10 leaves its titles in the other rows.
+        val off = homeRows.hidden
+        val ranked = mapOf("movie" to (if (ROW_TOP10_MOVIES in off) emptySet() else movies.take(10).map { it.imdbId }.toSet()),
+            "series" to (if (ROW_TOP10_SHOWS in off) emptySet() else shows.take(10).map { it.imdbId }.toSet()))
         // Rows after Top 10 follow the viewer's order from Settings → Home rows, without the ones they switched off.
         val liked = if (flix && likedOnHome()) likedRowsCache().map { CatalogApi.HomeShelf(it.title, "liked", emptyList(), id = it.id) } else emptyList()
         val others = homeRows.visible(rows.filterNotNull() + liked) { it.id }.mapNotNull { row ->
@@ -3556,7 +3579,7 @@ class MainActivity : Activity() {
             if (row.id.startsWith(MdbListLists.ROW)) return@mapNotNull row
             row.copy(items = row.items.filter { it.imdbId !in ranked[row.type].orEmpty() }).takeIf { it.items.isNotEmpty() }
         }
-        return listOf(CatalogApi.HomeShelf(TOP10_MOVIES, "movie", movies), CatalogApi.HomeShelf(TOP10_SHOWS, "series", shows)) + others
+        return listOf(CatalogApi.HomeShelf(TOP10_MOVIES, "movie", movies, id = ROW_TOP10_MOVIES), CatalogApi.HomeShelf(TOP10_SHOWS, "series", shows, id = ROW_TOP10_SHOWS)) + others
     }
     private fun tmdbRegion() = store.get(TMDB_REGION).ifBlank { java.util.Locale.getDefault().country.ifBlank { "US" } }
     private fun countryName(code: String) = java.util.Locale("", code).getDisplayCountry(java.util.Locale.ENGLISH).ifBlank { code }
@@ -4403,6 +4426,7 @@ class MainActivity : Activity() {
         warmShelf(row)
         var card = view
         while (card.parent !== row) card = card.parent as? View ?: return false
+        warmRowScores(row, card)
         // Rows read left to right from the focused title.
         // Expanded focus: cards before the focused one end up as posters, so its final place is known from its index
         // even while the previous card is still narrowing.
@@ -4413,19 +4437,9 @@ class MainActivity : Activity() {
         val step = stepCard?.let { source -> (source.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
             ((source.getTag(R.id.pov_expand_base) as? Int) ?: dp(theme.layout.cardWidthDp)) + it.leftMargin + it.rightMargin } }
         if (step != null) {
-            var index = row.indexOfChild(card)
-            var previous = row.getTag(R.id.pov_row_index) as? Int
-            // Endless shelf: near the end, the titles long scrolled off the left move (unseen) to after See all, so
-            // the row carries on 1, 2, 3… instead of ending or jumping back to its start.
-            val ahead = row.childCount - 1 - index
-            val moved = if (ahead < SHELF_LOOP_AHEAD) minOf(SHELF_LOOP_AHEAD - ahead, index - 1).coerceAtLeast(0) else 0
-            if (moved > 0) {
-                val shift = (0 until moved).sumOf { shelfSlot(row.getChildAt(it)) }
-                repeat(moved) { val first = row.getChildAt(0); row.removeViewAt(0); row.addView(first) }
-                index -= moved; previous = previous?.minus(moved)
-                rowGlides.remove(strip)?.cancel()
-                strip.scrollTo((strip.scrollX - shift).coerceAtLeast(0), 0)
-            }
+            // A shelf ends at See all; Right there goes back to its first title.
+            val index = row.indexOfChild(card)
+            val previous = row.getTag(R.id.pov_row_index) as? Int
             row.setTag(R.id.pov_row_index, index); row.setTag(R.id.pov_row_wrap, null)
             // Each card's place comes from the resting widths before it (Top 10's last card is wider), so it is right
             // even while the card before it still narrows.
@@ -4452,18 +4466,8 @@ class MainActivity : Activity() {
                 prefetch(thumbnail(backdropFor(neighbour), wide = true)); logoFor(neighbour).takeIf { it.isNotBlank() }?.let { prefetch(it) }
             }
         } else if (flix && isHome && DeviceLayout.tv && ThemeSpec.posterSize.isNotEmpty()) {
-            // Small, Medium and Large posters loop endlessly too: the same unseen move of the titles long scrolled
-            // off the left to after See all, then the usual glide to the focused poster.
-            var index = row.indexOfChild(card)
-            val ahead = row.childCount - 1 - index
-            val moved = if (ahead < SHELF_LOOP_AHEAD) minOf(SHELF_LOOP_AHEAD - ahead, index - 1).coerceAtLeast(0) else 0
-            if (moved > 0) {
-                val shift = (0 until moved).sumOf { shelfSlot(row.getChildAt(it)) }
-                repeat(moved) { val first = row.getChildAt(0); row.removeViewAt(0); row.addView(first) }
-                index -= moved
-                rowGlides.remove(strip)?.cancel()
-                strip.scrollTo((strip.scrollX - shift).coerceAtLeast(0), 0)
-            }
+            // Small, Medium and Large posters: the usual glide to the focused poster (the shelf ends at See all).
+            val index = row.indexOfChild(card)
             glideRow(strip, (0 until index).sumOf { shelfSlot(row.getChildAt(it)) })
         } else glideRow(strip, (card.left - row.paddingLeft).coerceAtLeast(0))
         val parent = strip.parent as ViewGroup
@@ -5930,7 +5934,7 @@ class MainActivity : Activity() {
         /** Chips and buttons everywhere: fully round ends (a pill) at chip height, softly rounded when taller. */
         const val CHIP_RADIUS = 20
         const val LIVE_CARD_RADIUS = 12
-        const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val SHELF_LOOP_AHEAD = 6; const val KITSU_ITEM = "kitsu:"; const val LIVE_PAGE = 60; const val LIVE_CHIPS_MAX = 12; const val LIVE_FAVOURITES = -2; const val LIVE_CARD_DP = 102; const val LIVE_FAVOURITES_MAX = 100; const val IPTV_LIBRARY_PAGE = 60; const val IPTV_FEATURE_DELAY_MS = 450L; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
+        const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val KITSU_ITEM = "kitsu:"; const val LIVE_PAGE = 60; const val LIVE_CHIPS_MAX = 12; const val LIVE_FAVOURITES = -2; const val LIVE_CARD_DP = 102; const val LIVE_FAVOURITES_MAX = 100; const val IPTV_LIBRARY_PAGE = 60; const val IPTV_FEATURE_DELAY_MS = 450L; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
         const val CAST_CARD_WIDTH = 132; const val CAST_PHOTO = 112
         /** Room kept for the cast row while it loads, so the details don't move when it arrives. */
         const val CAST_ROW_HEIGHT = 250
@@ -5974,6 +5978,7 @@ class MainActivity : Activity() {
         const val SORT_NEWEST = "newest"
         const val LATEST_MOVIES = "Latest Releases · Movies"; const val LATEST_SHOWS = "Latest Releases · Shows"
         /** Home row ids (Settings → Home rows order and "See all" paging); never rename, saved orders refer to them. */
+        const val ROW_TOP10_MOVIES = "top10:movie"; const val ROW_TOP10_SHOWS = "top10:series"; val TOP10_ROWS = setOf(ROW_TOP10_MOVIES, ROW_TOP10_SHOWS)
         const val ROW_LATEST_MOVIES = "latest:movie"; const val ROW_LATEST_SHOWS = "latest:series"; const val ROW_CINEMAS = "tmdb:now_playing"
         const val ROW_POPULAR_MOVIES = "popular:movie"; const val ROW_POPULAR_SHOWS = "popular:series"
         const val ROW_FEATURED_MOVIES = "featured:movie"; const val ROW_FEATURED_SHOWS = "featured:series"
@@ -6661,6 +6666,38 @@ class MainActivity : Activity() {
     }
 
     private val imdbTitleScores = LruCache<String, TimedDetails<ImdbRatings.Score>>(80)
+    // IMDb scores of the titles next to the focused one arrive in one small batched request, so a title's score is
+    // usually there the moment it is focused. (With an MDBList key the scores come from MDBList instead.)
+    private var activeScores = emptySet<String>()
+    private var queuedScores = emptyList<String>()
+    private val scoreWaiters = mutableMapOf<String, () -> Unit>()
+    private val unratedUntil = LruCache<String, Long>(80)
+    private fun imdbRatingSettled(id: String) = imdbTitleScores.get(id).fresh() != null ||
+        (unratedUntil.get(id) ?: 0L) > android.os.SystemClock.elapsedRealtime()
+    private fun rememberUnrated(id: String) { unratedUntil.put(id, android.os.SystemClock.elapsedRealtime() + 60_000) }
+    private fun warmRowScores(row: ViewGroup, card: View) {
+        if (publicPreview || !::store.isInitialized || store.get(dev.pov.tv.data.MdbListRatings.KEY).isNotBlank()) return
+        val index = row.indexOfChild(card)
+        val around = listOf(index) + (index + 1..index + 6) + (index - 1 downTo index - 2)
+        warmFeatureScores(around.mapNotNull { (row.getChildAt(it)?.getTag(R.id.pov_tile_item) as? MediaItemData)?.imdbId }.distinct().take(8))
+    }
+    private fun warmFeatureScores(ids: List<String>) {
+        queuedScores = ids.filter { it.matches(imdbIdPattern) && it !in activeScores && !imdbRatingSettled(it) }
+        if (activeScores.isNotEmpty() || queuedScores.isEmpty()) return
+        val batch = queuedScores
+        queuedScores = emptyList()
+        activeScores = batch.toSet()
+        imdbWorker.execute {
+            val scores = runCatching { ImdbRatings().nearby(batch) { id -> runOnUiThread { rememberUnrated(id) } } }.getOrDefault(emptyMap())
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                scores.forEach { (id, score) -> imdbTitleScores.put(id, TimedDetails(score)) }
+                activeScores = emptySet()
+                batch.mapNotNull(scoreWaiters::remove).forEach { it() }
+                warmFeatureScores(queuedScores)
+            }
+        }
+    }
     private val imdbSeasonScores = LruCache<String, TimedDetails<ImdbRatings.SeasonScores>>(60)
     private fun <T> TimedDetails<T>?.fresh(): T? = this?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 6 * 60 * 60_000L }?.value
     private val imdbIdPattern = Regex("tt\\d{5,12}")
@@ -13242,6 +13279,8 @@ class MainActivity : Activity() {
         body.addView(host); mediaGrid(items, host = host); focusAfterRender(id)
     }
     private fun mediaGrid(items: List<MediaItemData>, showType: Boolean = false, host: LinearLayout = body) {
+        // The focused poster grows past its row: let it draw over the gaps instead of being cut off at the edges.
+        host.clipChildren = false
         if (items.isEmpty()) { host.addView(text(getString(R.string.t_no_titles_found_try_a_different), 14, muted)); return }
         val width = DeviceLayout.canvasWidth - theme.layout.railWidthDp - theme.layout.contentInsetDp * 2
         val posters = theme.layout.cards == CardFormat.POSTER
@@ -13250,7 +13289,7 @@ class MainActivity : Activity() {
         val gridWidth = if (flix) (width - 6 - (count - 1) * theme.layout.cardGapDp) / count else cardWidth()
         val gridHeight = if (flix) (if (posters) gridWidth * 3 / 2 else gridWidth * 9 / 16) else theme.layout.cardHeightDp
         items.chunked(count).forEach { chunk ->
-            val row = LinearLayout(this).apply { tag = "media-grid-row" }; host.addView(row, margin(-1, -2, top = 14))
+            val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }; host.addView(row, margin(-1, -2, top = 14))
             chunk.forEach { item ->
                 val view = if (showType) tile(item, caption = listOf(if (item.type == "movie") getString(R.string.t_movie) else getString(R.string.t_tv_show), item.year).filter { it.isNotBlank() }.joinToString(" · ")) { navigate { details(item) } } else card(item)
                 row.addView(view, margin(gridWidth, gridHeight, right = theme.layout.cardGapDp))
@@ -13495,10 +13534,15 @@ class MainActivity : Activity() {
         }
         render(imdbOnly())
         if (details) return
-        if (known && imdbTitleScores.get(item.imdbId).fresh() == null) container.postDelayed({
+        if (known && !imdbRatingSettled(item.imdbId)) container.postDelayed({
             if (!still()) return@postDelayed
+            // Already in a batch on its way: show its answer instead of asking again.
+            if (item.imdbId in activeScores) {
+                scoreWaiters[item.imdbId] = { if (still()) render(imdbOnly()) }
+                return@postDelayed
+            }
             imdbWorker.execute {
-                val score = ImdbRatings().title(item.imdbId)
+                val score = ImdbRatings().title(item.imdbId) { runOnUiThread { rememberUnrated(item.imdbId) } }
                 runOnUiThread {
                     if (score == null || isDestroyed) return@runOnUiThread
                     imdbTitleScores.put(item.imdbId, TimedDetails(score))

@@ -17,17 +17,21 @@ internal class HomeRows(private val get: (String) -> String?, private val put: (
     /** Changes whenever the order or visibility does, so saved Home rows refresh. */
     val revision: String get() = (get(ORDER).orEmpty()) + "|" + (get(HIDDEN).orEmpty())
 
-    /** All [available] rows in the viewer's order: placed rows first in their saved order, then the rest in default order. */
-    fun <T> arrange(available: List<T>, id: (T) -> String): List<T> {
+    /**
+     * All [available] rows in the viewer's order: placed rows first in their saved order, then the rest in default order.
+     * Unplaced rows named in [leading] (Top 10, which became movable later) go before the placed ones instead, so an
+     * order saved before they could move keeps them at the top.
+     */
+    fun <T> arrange(available: List<T>, leading: Set<String> = emptySet(), id: (T) -> String): List<T> {
         val saved = order
         if (saved.isEmpty()) return available
         val rank = saved.withIndex().associate { it.value to it.index }
         val placed = available.filter { id(it) in rank }.sortedBy { rank.getValue(id(it)) }
         val rest = available.filter { id(it) !in rank }
-        return placed + rest
+        return rest.filter { id(it) in leading } + placed + rest.filterNot { id(it) in leading }
     }
 
-    fun <T> visible(available: List<T>, id: (T) -> String): List<T> = hidden.let { off -> arrange(available, id).filter { id(it) !in off } }
+    fun <T> visible(available: List<T>, id: (T) -> String): List<T> = hidden.let { off -> arrange(available, id = id).filter { id(it) !in off } }
 
     /** Moves [rowId] one place up or down among [current] (the arranged list as shown) and saves the whole order. */
     fun move(current: List<String>, rowId: String, up: Boolean) {

@@ -308,7 +308,7 @@
     <string name="t_continue">Doorgaan</string>
     <string name="t_continue_watching">Verder kijken</string>
     <string name="t_continue_watching_2">Verder kijken</string>
-    <string name="t_continue_watching_and_top_10_stay">Verder kijken en Top 10 blijven bovenaan. Rangschik de rijen die erna komen.</string>
+    <string name="t_continue_watching_and_top_10_stay">Verder kijken blijft bovenaan. Rangschik de rijen eronder, ook de Top 10.</string>
     <string name="t_continue_watching_as_wide_cards_with">Verder kijken als brede kaarten met de aflevering, resterende tijd en voortgang naast de afbeelding.</string>
     <string name="t_continue_watching_x">Verder kijken · %1$s</string>
     <string name="t_could_not_complete_the_update_request">De update kon niet worden voltooid. Controleer je verbinding en probeer het opnieuw.</string>
@@ -1026,7 +1026,7 @@
     <string name="t_romance">Romantiek</string>
     <string name="t_round">Rond</string>
     <string name="t_rounder_and_friendly">Ronder en vriendelijk</string>
-    <string name="t_rows_after_top_10">Rijen na de Top 10</string>
+    <string name="t_rows_after_top_10">Rijen</string>
     <string name="t_runtime">Speelduur</string>
     <string name="t_sample">Voorbeeld</string>
     <string name="t_sample_2160p_bluray_remux_dv_hdr10">Sample.2160p.BluRay.REMUX.DV.HDR10+.HEVC.TrueHD.7.1.Atmos.English.Hindi.mkv</string>

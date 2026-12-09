@@ -308,7 +308,7 @@
     <string name="t_continue">Continue</string>
     <string name="t_continue_watching">Continue Watching</string>
     <string name="t_continue_watching_2">Continue watching</string>
-    <string name="t_continue_watching_and_top_10_stay">Continue Watching and Top 10 stay at the top. Arrange the rows that follow them.</string>
+    <string name="t_continue_watching_and_top_10_stay">Continue Watching stays at the top. Arrange the rows under it, Top 10 included.</string>
     <string name="t_continue_watching_as_wide_cards_with">Continue Watching as wide cards with the episode, time left and progress beside the artwork.</string>
     <string name="t_continue_watching_x">Continue Watching · %1$s</string>
     <string name="t_could_not_complete_the_update_request">Could not complete the update request. Check your connection and try again.</string>
@@ -1026,7 +1026,7 @@
     <string name="t_romance">Romance</string>
     <string name="t_round">Round</string>
     <string name="t_rounder_and_friendly">Rounder and friendly</string>
-    <string name="t_rows_after_top_10">Rows after Top 10</string>
+    <string name="t_rows_after_top_10">Rows</string>
     <string name="t_runtime">Runtime</string>
     <string name="t_sample">Sample</string>
     <string name="t_sample_2160p_bluray_remux_dv_hdr10">Sample.2160p.BluRay.REMUX.DV.HDR10+.HEVC.TrueHD.7.1.Atmos.English.Hindi.mkv</string>
