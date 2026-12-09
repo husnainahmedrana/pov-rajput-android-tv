@@ -621,7 +621,7 @@ class MainActivity : Activity() {
         StreamChoices.searcher = null
         PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null)
-        worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
         super.onDestroy()
     }
     @Deprecated("Android TV Back handling") override fun onBackPressed() {
@@ -6692,7 +6692,20 @@ class MainActivity : Activity() {
         (unratedUntil.get(id) ?: 0L) > android.os.SystemClock.elapsedRealtime()
     private fun rememberUnrated(id: String) { unratedUntil.put(id, android.os.SystemClock.elapsedRealtime() + 60_000) }
     private fun warmRowScores(row: ViewGroup, card: View) {
-        if (publicPreview || !::store.isInitialized || store.get(dev.pov.tv.data.MdbListRatings.KEY).isNotBlank()) return
+        if (publicPreview || !::store.isInitialized) return
+        val mdbKey = store.get(dev.pov.tv.data.MdbListRatings.KEY)
+        if (mdbKey.isNotBlank()) {
+            // MDBList: once focus rests a moment, the next two titles and the previous one are asked for ahead.
+            mdbWarm?.let(row::removeCallbacks)
+            mdbWarm = Runnable {
+                if (!card.hasFocus() && !card.isFocused) return@Runnable
+                val index = row.indexOfChild(card)
+                listOf(index + 1, index + 2, index - 1).mapNotNull { row.getChildAt(it)?.getTag(R.id.pov_tile_item) as? MediaItemData }
+                    .filter { it.imdbId.matches(imdbIdPattern) && mdbCached(it.imdbId) == null }
+                    .forEach { requestMdb(mdbKey, it.type, it.imdbId) }
+            }.also { row.postDelayed(it, 250) }
+            return
+        }
         val index = row.indexOfChild(card)
         val around = listOf(index) + (index + 1..index + 6) + (index - 1 downTo index - 2)
         warmFeatureScores(around.mapNotNull { (row.getChildAt(it)?.getTag(R.id.pov_tile_item) as? MediaItemData)?.imdbId }.distinct().take(8))
@@ -13501,6 +13514,30 @@ class MainActivity : Activity() {
 
     /** MDBList answers per title (kept 6 h like the IMDb scores): the free key allows about 1,000 requests a day. */
     private val mdbRatings = LruCache<String, TimedDetails<List<dev.pov.tv.data.MdbListRatings.Rating>>>(150)
+    /** MDBList answers kept on the device for three days (see [dev.pov.tv.data.MdbRatingsCache]). */
+    private val mdbDisk by lazy { dev.pov.tv.data.MdbRatingsCache(java.io.File(filesDir, "mdblist_ratings.json")) }
+    /** MDBList requests: their own threads, so a lookup never waits behind other work. */
+    private val mdbWorker = Executors.newFixedThreadPool(2, backgroundThreads)
+    private val mdbInFlight = mutableSetOf<String>()
+    private val mdbWaiters = mutableMapOf<String, MutableList<() -> Unit>>()
+    private fun mdbCached(imdbId: String): List<dev.pov.tv.data.MdbListRatings.Rating>? =
+        mdbRatings.get(imdbId).fresh() ?: mdbDisk.get(imdbId)?.also { mdbRatings.put(imdbId, TimedDetails(it)) }
+    /** Asks MDBList for [imdbId] once (a request already on its way is shared); [then] runs on the UI thread after. */
+    private fun requestMdb(key: String, type: String, imdbId: String, then: (() -> Unit)? = null) {
+        then?.let { mdbWaiters.getOrPut(imdbId) { mutableListOf() } += it }
+        if (!mdbInFlight.add(imdbId)) return
+        mdbWorker.execute {
+            val found = runCatching { dev.pov.tv.data.MdbListRatings().title(key, type, imdbId) }.getOrNull()
+            if (found != null) { mdbDisk.put(imdbId, found); mdbDisk.flush() }
+            runOnUiThread {
+                mdbInFlight.remove(imdbId)
+                if (isDestroyed) return@runOnUiThread
+                if (found != null) mdbRatings.put(imdbId, TimedDetails(found))
+                mdbWaiters.remove(imdbId)?.forEach { it() }
+            }
+        }
+    }
+    private var mdbWarm: Runnable? = null
 
     /**
      * The Home feature's rating badges. With an MDBList key: IMDb, TMDB, Trakt, Letterboxd, Rotten Tomatoes (critics
@@ -13533,19 +13570,13 @@ class MainActivity : Activity() {
         val known = item.imdbId.matches(imdbIdPattern) && !publicPreview
         val key = if (publicPreview || !::store.isInitialized) "" else store.get(dev.pov.tv.data.MdbListRatings.KEY)
         if (known && key.isNotBlank()) {
-            mdbRatings.get(item.imdbId).fresh()?.let { render(it.ifEmpty { imdbOnly() }); return }
+            mdbCached(item.imdbId)?.let { render(it.ifEmpty { imdbOnly() }); return }
             render(imdbOnly())
+            // A short rest only, so titles flown past with a held button cost no requests.
             container.postDelayed({
                 if (!still()) return@postDelayed
-                imdbWorker.execute {
-                    val found = runCatching { dev.pov.tv.data.MdbListRatings().title(key, item.type, item.imdbId) }.getOrNull()
-                    runOnUiThread {
-                        if (found == null || isDestroyed) return@runOnUiThread
-                        mdbRatings.put(item.imdbId, TimedDetails(found))
-                        if (still()) render(found.ifEmpty { imdbOnly() })
-                    }
-                }
-            }, 400)
+                requestMdb(key, item.type, item.imdbId) { if (still()) render(mdbRatings.get(item.imdbId).fresh().orEmpty().ifEmpty { imdbOnly() }) }
+            }, 120)
             return
         }
         render(imdbOnly())
