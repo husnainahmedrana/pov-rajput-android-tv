@@ -105,7 +105,7 @@ class PlayerActivity : Activity() {
     private var endedAt = 0L
     private val rowIds = listOf(R.id.pov_stop, androidx.media3.ui.R.id.exo_rew, androidx.media3.ui.R.id.exo_play_pause,
         androidx.media3.ui.R.id.exo_ffwd, R.id.pov_next_episode, R.id.pov_jump_30, R.id.pov_jump_60, R.id.pov_jump_90, R.id.pov_jump_120,
-        R.id.pov_audio, R.id.pov_speed, R.id.pov_screen_fit, R.id.pov_browse,
+        R.id.pov_audio, R.id.pov_subtitles, R.id.pov_speed, R.id.pov_screen_fit, R.id.pov_browse,
         R.id.pov_info, R.id.pov_episodes)
     private var streamsDialog: Dialog? = null
     private val streamsChanged: () -> Unit = { if (!stopped && streamsDialog != null && streamsDialog === activeDialog && activeDialog?.isShowing == true) showStreams() }
@@ -442,6 +442,7 @@ class PlayerActivity : Activity() {
         // Jump buttons: straight to 30 minutes, 1 hour, 1h 30m or 2 hours (shown when the video is that long).
         JUMPS.forEach { id -> view.findViewById<View>(id).setOnClickListener { button -> (button.tag as? Long)?.let { at -> player?.seekTo(at); controls.userInteraction() } } }
         view.findViewById<View>(R.id.pov_audio).setOnClickListener { showTracks(C.TRACK_TYPE_AUDIO) }
+        view.findViewById<View>(R.id.pov_subtitles).setOnClickListener { showTracks(C.TRACK_TYPE_TEXT) }
         speedButton = view.findViewById(R.id.pov_speed)
         // One press steps through the common speeds; holding OK opens the full list (with the slower ones).
         speedButton.setOnClickListener { cycleSpeed() }
@@ -892,7 +893,30 @@ class PlayerActivity : Activity() {
         }
     }
 
+    /** The language marks last drawn on the Audio and Subtitles buttons, so the icons are only rebuilt on a change. */
+    private var trackMarks: Pair<String, String>? = null
+
+    /** The Audio and Subtitles buttons show the chosen track's flag beside their icons (none for subtitles off). */
+    private fun updateTrackFlags() {
+        val tracks = player?.currentTracks ?: return
+        fun chosen(type: Int): String? = tracks.groups.firstOrNull { it.type == type && it.isSelected }?.let { group ->
+            (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it).language }
+        }
+        val marks = TrackFlagIcon.markFor(chosen(C.TRACK_TYPE_AUDIO)) to TrackFlagIcon.markFor(chosen(C.TRACK_TYPE_TEXT))
+        if (marks == trackMarks) return
+        trackMarks = marks
+        fun apply(id: Int, icon: Int, mark: String) {
+            val button = view.findViewById<android.widget.TextView>(id) ?: return
+            val base = androidx.core.content.ContextCompat.getDrawable(this, icon) ?: return
+            val drawable = TrackFlagIcon(base, mark).apply { setBounds(0, 0, intrinsicWidth, intrinsicHeight) }
+            button.setCompoundDrawablesRelative(drawable, null, null, null)
+        }
+        apply(R.id.pov_audio, R.drawable.pov_ic_audio, marks.first)
+        apply(R.id.pov_subtitles, R.drawable.pov_ic_subtitles, marks.second)
+    }
+
     private fun updateControls() {
+        updateTrackFlags()
         // A jump button shows only when the video runs past that point (and on TV: the phone's row has no room).
         val length = player?.duration?.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
         // Up to four points spread over this video's own length, so a short episode gets useful buttons too.

@@ -102,7 +102,10 @@
                     android:shadowColor="#99000000" android:shadowRadius="6" />
             </LinearLayout>
             <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-            <dev.pov.tv.PlayerActionButton android:id="@+id/pov_audio" style="@style/POVPlayerAction" android:text="@string/t_audio_subtitles"
+            <!-- Audio and Subtitles: one button each, the chosen track's flag beside its icon. -->
+            <dev.pov.tv.PlayerActionButton android:id="@+id/pov_audio" style="@style/POVPlayerAction" android:text="@string/t_audio"
+                android:drawableStart="@drawable/pov_ic_audio" android:nextFocusUp="@id/exo_progress" />
+            <dev.pov.tv.PlayerActionButton android:id="@+id/pov_subtitles" style="@style/POVPlayerAction" android:text="@string/t_subtitles"
                 android:drawableStart="@drawable/pov_ic_subtitles" android:nextFocusUp="@id/exo_progress" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_speed" style="@style/POVPlayerAction" android:text="@string/t_speed_1x"
                 android:drawableStart="@drawable/pov_ic_speed" android:nextFocusUp="@id/exo_progress" />
