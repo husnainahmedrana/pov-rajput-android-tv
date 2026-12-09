@@ -44,7 +44,20 @@ internal class TrackFlagIcon(private val icon: Drawable, private val mark: Strin
     }
 
     override fun setAlpha(alpha: Int) { icon.alpha = alpha; text.alpha = alpha; outline.alpha = alpha }
-    override fun setColorFilter(colorFilter: ColorFilter?) { icon.colorFilter = colorFilter }
+    override fun setColorFilter(colorFilter: ColorFilter?) { icon.colorFilter = colorFilter; text.colorFilter = colorFilter; outline.colorFilter = colorFilter }
+
+    // The focus pill turns a button's icon black (its tint): the tag follows, so it stays visible on the white pill.
+    private var tint: android.content.res.ColorStateList? = null
+    override fun setTintList(tint: android.content.res.ColorStateList?) { this.tint = tint; icon.setTintList(tint); applyTint() }
+    override fun isStateful() = tint?.isStateful == true || icon.isStateful
+    override fun onStateChange(state: IntArray): Boolean { icon.state = state; return applyTint() }
+    private fun applyTint(): Boolean {
+        val colour = tint?.getColorForState(state, tint!!.defaultColor) ?: 0xFFFFFFFF.toInt()
+        if (text.color == colour) return false
+        val alpha = text.alpha
+        text.color = colour; outline.color = colour; text.alpha = alpha; outline.alpha = alpha
+        invalidateSelf(); return true
+    }
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 
     companion object {
