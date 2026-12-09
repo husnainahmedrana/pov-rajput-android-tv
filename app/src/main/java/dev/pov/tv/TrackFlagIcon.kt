@@ -18,11 +18,11 @@ internal class TrackFlagIcon(private val icon: Drawable, private val mark: Strin
     private val iconHeight = icon.intrinsicHeight.coerceAtLeast(1)
     private val gap = iconWidth / 4f
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFE3E8EF.toInt(); textAlign = Paint.Align.CENTER
+        color = 0xFFFFFFFF.toInt(); textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); textSize = iconHeight * 0.5f
     }
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xB3E3E8EF.toInt(); style = Paint.Style.STROKE; strokeWidth = (iconHeight / 14f).coerceAtLeast(1.5f)
+        color = 0xFFFFFFFF.toInt(); style = Paint.Style.STROKE; strokeWidth = (iconHeight / 14f).coerceAtLeast(1.5f)
     }
     private val tagHeight = iconHeight * 0.78f
     private val tagWidth = if (mark.isEmpty()) 0f else text.measureText(mark) + iconHeight * 0.5f
@@ -43,7 +43,7 @@ internal class TrackFlagIcon(private val icon: Drawable, private val mark: Strin
         canvas.drawText(mark, tag.centerX(), tag.centerY() - (metrics.ascent + metrics.descent) / 2f, text)
     }
 
-    override fun setAlpha(alpha: Int) { icon.alpha = alpha; text.alpha = alpha; outline.alpha = alpha * 0xB3 / 255 }
+    override fun setAlpha(alpha: Int) { icon.alpha = alpha; text.alpha = alpha; outline.alpha = alpha }
     override fun setColorFilter(colorFilter: ColorFilter?) { icon.colorFilter = colorFilter }
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 
