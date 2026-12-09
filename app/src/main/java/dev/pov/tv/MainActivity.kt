@@ -7649,7 +7649,6 @@ class MainActivity : Activity() {
     private fun rememberAuto(identity: PlaybackIdentity, source: SourceItem) {
         val saved = lastPick(identity)
         if (saved == null || (saved.group != null && lastPickLink(source).group.equals(saved.group, ignoreCase = true))) rememberPick(identity, source)
-        else LastPickStore.log("auto-play took ${lastPickLink(source).group}; kept ${saved.group} as Last played")
     }
 
     /** The best good link; for a show, the same release group as the last episode when it is as sharp as the best. */
@@ -7905,9 +7904,6 @@ class MainActivity : Activity() {
             dev.pov.tv.data.LastPick.find(pick, identity.season, identity.episode, identity.type == "series", sortedOrder.filterNot(::tooTall)) { lastPickLink(it) }
         }
         search?.remembered = lastMatch?.first
-        lastPick(identity)?.let { pick -> LastPickStore.log("links for S${identity.season}E${identity.episode}: saved ${pick.group} ${pick.height}p (S${pick.season}E${pick.episode}) → " +
-            (lastMatch?.let { "${it.second} ${lastPickLink(it.first).name.take(120)}" } ?: "no match; groups here: " +
-                sortedOrder.mapNotNull { lastPickLink(it).let { link -> link.group?.let { group -> "$group ${link.height}" } } }.distinct().take(20).joinToString())) }
         val fullOrder = lastMatch?.let { (link, _) -> listOf(link) + sortedOrder.filter { it !== link } } ?: sortedOrder
         // Best per quality: the first few of each quality in this order; More links shows the rest.
         val ordered = if (allLinks || search?.showAll == true) fullOrder else SourceSortPreferences.bestPerQuality(fullOrder, sorting.bestPerQuality)
