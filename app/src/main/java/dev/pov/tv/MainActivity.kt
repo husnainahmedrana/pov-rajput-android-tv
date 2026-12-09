@@ -70,6 +70,11 @@ internal fun ViewGroup.posterShelfTailCards(card: View, direction: Int, depth: I
     return (first.take(1) + reverse.take(1) + right + left).distinct().take(depth + 1)
 }
 
+/** Give immediate moves and reversals priority over the second shelf and deeper sideways travel. */
+internal fun seeAllLookahead(horizontal: List<View>, vertical: List<View>, secondForward: View?): List<View> =
+    horizontal.take(1) + vertical.take(1) + horizontal.drop(1).take(1) +
+        vertical.drop(1) + listOfNotNull(secondForward) + horizontal.drop(2)
+
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class MainActivity : Activity() {
     private lateinit var store: SecureStore
@@ -163,7 +168,11 @@ class MainActivity : Activity() {
     /** IMDb scores have their own thread: a slow IMDb answer never holds up the cast or other details work. */
     private val imdbWorker = Executors.newSingleThreadExecutor()
     private val cloudArtwork = mutableMapOf<String, MediaItemData?>()
-    private val artworkTrimmer by lazy { ArtworkTrimmer(window.decorView) }
+    private val artworkTrimmer by lazy {
+        ArtworkTrimmer(window.decorView, deferSweepStarts = {
+            isHome && tvPinnedFeature && homeVerticalTarget != null && homeVerticalTarget === currentFocus
+        }) { if (isHome && tvPinnedFeature && ::body.isInitialized) body else null }
+    }
     private val bitmapCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt().coerceIn(18 * 1024 * 1024, 64 * 1024 * 1024)) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -172,6 +181,7 @@ class MainActivity : Activity() {
     @Volatile private var generation = 0
     private lateinit var focusController: TvFocusController
     private val contentFocusChanged = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, focus ->
+        if (homeVerticalTarget != null && focus !== homeVerticalTarget) resumeHomeArtworkSweep()
         if (tvPinnedFeature && homeFeatureCard != null && homeFeatureCard !== focus) clearHomeFeatureSelection()
         if (::focusController.isInitialized) focusController.revealCurrent()
         if (flix && android.os.SystemClock.uptimeMillis() < menuHoldUntil && destination == "home" && navigationViews.values.none { it.hasFocus() }) body.post { openMenu() }
@@ -201,6 +211,12 @@ class MainActivity : Activity() {
                 }
                 hideFeatureContent(false)
                 featureFramePending = false
+                homeVerticalTarget?.let { target ->
+                    // A sweep listener may still run later in this pre-draw dispatch.
+                    window.decorView.post {
+                        if (homeVerticalTarget === target && !featureFramePending) resumeHomeArtworkSweep()
+                    }
+                }
                 warmAfterDraw?.let(::postFeatureLookahead)
             }
         }
@@ -295,6 +311,7 @@ class MainActivity : Activity() {
     private var homeFeatureCard: View? = null
     private var warmAfterDraw: View? = null
     private var browseDirection = View.FOCUS_DOWN
+    private var homeVerticalTarget: View? = null
     private var featureFramePending = false
     private var featureArtPending = false
     private var homeFeatureReady = false
@@ -910,6 +927,9 @@ class MainActivity : Activity() {
             }
             if (direction != null && miniFocus?.route(direction, currentFocus) == true) return true
             if (direction != null && tvPinnedFeature && body.hasFocus()) browseDirection = direction
+            if (homeVerticalTarget != null && (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT)) {
+                resumeHomeArtworkSweep()
+            }
             if (flix && (direction == View.FOCUS_UP || direction == View.FOCUS_DOWN)) {
                 // The menu stops at its first and last entries instead of leaving for the content.
                 val menu = navigationViews.values.filter { it.isShown }.sortedBy { it.top }
@@ -977,8 +997,14 @@ class MainActivity : Activity() {
                     return true
                 }
             }
-            if (direction != null && body.hasFocus() && (direction == View.FOCUS_DOWN || direction == View.FOCUS_UP))
-                return focusController.move(direction, target)
+            if (direction != null && body.hasFocus() && (direction == View.FOCUS_DOWN || direction == View.FOCUS_UP)) {
+                if (isHome && tvPinnedFeature && target != null) homeVerticalTarget = target
+                val handled = focusController.move(direction, target)
+                if (homeVerticalTarget != null && (homeVerticalTarget !== currentFocus || !featureFramePending)) {
+                    resumeHomeArtworkSweep()
+                }
+                return handled
+            }
             val entering = (theme.layout.navigation == NavigationPlacement.LEFT_RAIL && event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) ||
                 (theme.layout.navigation == NavigationPlacement.TOP_BAR && event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
             if (entering && navigationViews.values.any { it.hasFocus() } && focusController.first()) return true
@@ -4832,16 +4858,21 @@ class MainActivity : Activity() {
         val atSeeAll = isHomePosterSeeAll(card)
         val onHero = homeFeatureCard == null && !atSeeAll
         val sideways = !onHero && (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT)
-        val vertical = focusController.verticalNeighbours(card, direction, if (sideways || atSeeAll) 1 else 4)
+        val neighbours = focusController.verticalNeighbours(card, direction, if (atSeeAll) 2 else if (sideways) 1 else 4)
+        val forward = if (atSeeAll) neighbours.forward.take(1) else neighbours.forward
+        val vertical = (forward + listOfNotNull(neighbours.reverse))
             .filter { it.getTag(R.id.pov_tile_item) != null }
         val acrossFrom = if (onHero) vertical.firstOrNull() ?: return else card
         val depth = if (sideways || onHero) 4 else 2
         val tail = homePosterShelf(acrossFrom)?.posterShelfTailCards(acrossFrom, direction, depth)
         val horizontal = tail ?: upcomingCards(acrossFrom, direction, depth)
+        val secondShelf = if (atSeeAll && tail != null &&
+            forward.firstOrNull()?.let { homePosterShelf(it) != null && it.getTag(R.id.pov_tile_item) is MediaItemData } == true
+        ) neighbours.forward.getOrNull(1)?.takeIf {
+            homePosterShelf(it) != null && it.getTag(R.id.pov_tile_item) is MediaItemData
+        } else null
         val candidates = when {
-            atSeeAll && tail != null ->
-                // Give each axis a slot even when the bitmap budget fits only two titles.
-                tail.take(1) + vertical.take(1) + tail.drop(1).take(1) + vertical.drop(1) + tail.drop(2)
+            atSeeAll && tail != null -> seeAllLookahead(tail, vertical, secondShelf)
             sideways || tail != null -> horizontal + vertical
             else -> vertical.take(3) + horizontal + vertical.drop(3)
         }
@@ -4854,12 +4885,24 @@ class MainActivity : Activity() {
         val heroBytes = BACKDROP_WIDTH * (BACKDROP_WIDTH * 9 / 16) * 4
         val limit = (bitmapCache.maxSize() / (2 * heroBytes)).coerceIn(2, 6)
         val prefix = if (heroBackdrop.layoutParams.width > 0) "backdrop-corner:" else "backdrop:"
-        val requests = next.take(limit).flatMap { listOf(backdropFor(it) to true, logoFor(it) to false) }
+        val previews = next.take(limit)
+        val requests = previews.flatMap { listOf(backdropFor(it) to true, logoFor(it) to false) }
         neighbourKeys = requests.mapTo(mutableSetOf()) { (address, backdrop) -> if (backdrop) prefix + address else address }
         for ((address, backdrop) in requests) prefetch(address, backdrop, nearby = true)
+        secondShelf?.let {
+            val item = it.getTag(R.id.pov_tile_item) as? MediaItemData
+            if (item != null && item in previews) prepareShelfPosters(it)
+        }
+    }
+
+    private fun resumeHomeArtworkSweep() {
+        if (homeVerticalTarget == null) return
+        homeVerticalTarget = null
+        artworkTrimmer.schedule()
     }
 
     private fun resetHomePlacement() {
+        resumeHomeArtworkSweep()
         neighbourKeys = emptySet()
         queuedScores = emptyList()
         browseDirection = View.FOCUS_DOWN
@@ -6743,7 +6786,7 @@ class MainActivity : Activity() {
         val key = "backdrop:$address"
         if (bitmapCache.get(key) != null || !backdropsInFlight.add(key)) return
         featureImages.execute {
-            try { fetchBitmap(address, BACKDROP_WIDTH)?.let { shadedBackdrop(it, false) }?.let { bitmapCache.put(key, it) } }
+            try { fetchBitmap(address, BACKDROP_WIDTH)?.let { cachePreparedBitmap(key, shadedBackdrop(it, false)) } }
             catch (_: Exception) { /* The page loads it again when opened. */ } finally { backdropsInFlight.remove(key) }
         }
     }
@@ -14121,8 +14164,10 @@ class MainActivity : Activity() {
                     val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0)
                         ?.takeUnless { cleanLogo && LogoCleanup.blank(it) }
                         ?.let { if (backdrop) shadedBackdrop(it, corner) else if (cleanLogo) LogoCleanup.clean(it) else it }
-                    if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap); loaded?.invoke(true) } } }
-                    else failed()
+                    if (bitmap != null) {
+                        cachePreparedBitmap(cacheKey, bitmap)
+                        runOnUiThread { if (wanted()) { show(bitmap); loaded?.invoke(true) } }
+                    } else failed()
                 } catch (_: Exception) {
                     /* The title remains usable when artwork is unavailable. */
                     failed()
@@ -14157,9 +14202,13 @@ class MainActivity : Activity() {
         if (bitmap != null && bitmap.config == Bitmap.Config.ARGB_8888 && !bitmap.hasAlpha()) {
             bitmap.copy(Bitmap.Config.RGB_565, false)?.let { bitmap.recycle(); bitmap = it }
         }
-        // Starts the texture upload on a render worker so the first draw does not stall a scroll frame.
-        bitmap?.prepareToDraw()
         return bitmap
+    }
+
+    /** Queue preparation on the worker once the bitmap is ready to display. */
+    private fun cachePreparedBitmap(key: String, bitmap: Bitmap) {
+        bitmap.prepareToDraw()
+        bitmapCache.put(key, bitmap)
     }
 
     /** Bakes the flix backdrop's left and bottom shading into the artwork: one full-screen layer instead of three. */
@@ -14237,7 +14286,7 @@ class MainActivity : Activity() {
         neighbourImages.execute {
             try {
                 if ((!nearby || key in neighbourKeys) && bitmapCache.get(key) == null) {
-                    fetchBitmap(address, targetWidth)?.let { bitmapCache.put(key, if (shaded) shadedBackdrop(it, corner) else it) }
+                    fetchBitmap(address, targetWidth)?.let { cachePreparedBitmap(key, if (shaded) shadedBackdrop(it, corner) else it) }
                 }
             } catch (_: Exception) {
                 // Selection retries a speculative miss through the regular fallback path.

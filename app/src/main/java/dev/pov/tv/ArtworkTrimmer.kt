@@ -17,7 +17,11 @@ import java.util.WeakHashMap
  *
  * While another activity (the player) covers the app, only what was on screen is kept.
  */
-internal class ArtworkTrimmer(private val root: View) {
+internal class ArtworkTrimmer(
+    private val root: View,
+    private val deferSweepStarts: () -> Boolean = { false },
+    private val speculativeShelfPage: () -> View? = { null },
+) {
     /** Tracked cards; weak so a card that is gone for good is forgotten without being removed. */
     private val views = WeakHashMap<ImageView, Unit>()
     /** The player (or another app) is in front: keep only the visible pictures. */
@@ -63,6 +67,16 @@ internal class ArtworkTrimmer(private val root: View) {
     private fun hasSlot(view: ImageView) = view.isAttachedToWindow && view.width > 0 &&
         view.visibility != View.GONE && (view.parent as? View)?.isShown == true
 
+    // Only check ancestors inside the page. The page can be covered by the rail
+    // while visibleReady prepares its first complete frame.
+    private fun inVisibleShelf(view: ImageView, page: View): Boolean {
+        var ancestor = view.parent as? View
+        while (ancestor != null && ancestor !== page && ancestor.alpha > 0f) {
+            ancestor = ancestor.parent as? View
+        }
+        return ancestor === page
+    }
+
     /** Called after the selected shelf has been placed and laid out. Its first frame includes
      * every visible poster, including the slice of the last card and the next row if it fits. */
     fun visibleReady(page: View): Boolean {
@@ -70,11 +84,7 @@ internal class ArtworkTrimmer(private val root: View) {
         var ready = true
         for (view in views.keys.toList()) {
             if (view.getTag(R.id.pov_art_state) == LOADED || !hasSlot(view)) continue
-            var ancestor = view.parent as? View
-            while (ancestor != null && ancestor !== page && ancestor.alpha > 0f) {
-                ancestor = ancestor.parent as? View
-            }
-            if (ancestor !== page || !view.getGlobalVisibleRect(bounds)) continue
+            if (!inVisibleShelf(view, page) || !view.getGlobalVisibleRect(bounds)) continue
             start(view)
             if (view.getTag(R.id.pov_art_state) != LOADED) ready = false
         }
@@ -119,6 +129,8 @@ internal class ArtworkTrimmer(private val root: View) {
     fun pass() {
         val width = root.width; val height = root.height
         if (width <= 0 || height <= 0) return
+        val page = speculativeShelfPage()
+        val deferStarts = deferSweepStarts()
         for (view in views.keys.toList()) {
             val state = view.getTag(R.id.pov_art_state)
             val onScreen = hasSlot(view)
@@ -132,9 +144,11 @@ internal class ArtworkTrimmer(private val root: View) {
             }
             // Sideways a held ◀/▶ moves a poster every ~140 ms, so posters decode well ahead (3 screens to the right)
             // and arrive ready instead of popping in as they slide on screen.
-            if (state != LOADED && within(-1f, -0.5f, 4f, 1.5f)) {
+            if (state == LOADED || state == LOADING) {
+                if (!within(-2f, -1.25f, 5f, 2.25f)) release(view)
+            } else if (!deferStarts && within(-1f, -0.5f, 4f, 1.5f) && (page == null || inVisibleShelf(view, page))) {
                 start(view)
-            } else if ((state == LOADED || state == LOADING) && !within(-2f, -1.25f, 5f, 2.25f)) release(view)
+            }
         }
     }
 

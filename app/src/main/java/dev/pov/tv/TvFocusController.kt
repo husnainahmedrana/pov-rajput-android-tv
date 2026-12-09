@@ -52,16 +52,16 @@ internal class TvFocusController(
         }
         return FocusFinder.getInstance().findNextFocus(body, focused, direction)?.takeIf { it in leaves() }
     }
-    /** Upcoming focus targets in travel order, including the immediate reversal. */
-    fun verticalNeighbours(focused: View, direction: Int, depth: Int): List<View> {
+    data class VerticalNeighbours(val forward: List<View>, val reverse: View?)
+
+    /** Upcoming focus targets, keeping the immediate reversal separate at a row boundary. */
+    fun verticalNeighbours(focused: View, direction: Int, depth: Int): VerticalNeighbours {
         val rows = focusRows()
         val index = rows.indexOfFirst { focused in it.targets }
-        if (index < 0) return emptyList()
+        if (index < 0) return VerticalNeighbours(emptyList(), null)
         val step = if (direction == View.FOCUS_UP) -1 else 1
-        val offsets = (1..depth).map { it * step } + (-step)
-        return offsets.mapNotNull { rows.getOrNull(index + it) }.map { target ->
-            verticalTarget(rows[index], target, focused)
-        }
+        fun at(offset: Int) = rows.getOrNull(index + offset)?.let { verticalTarget(rows[index], it, focused) }
+        return VerticalNeighbours((1..depth).mapNotNull { at(it * step) }, at(-step))
     }
 
     private fun verticalTarget(from: FocusRow, target: FocusRow, focused: View): View {
