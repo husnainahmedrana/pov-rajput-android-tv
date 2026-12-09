@@ -13572,11 +13572,8 @@ class MainActivity : Activity() {
         if (known && key.isNotBlank()) {
             mdbCached(item.imdbId)?.let { render(it.ifEmpty { imdbOnly() }); return }
             render(imdbOnly())
-            // A short rest only, so titles flown past with a held button cost no requests.
-            container.postDelayed({
-                if (!still()) return@postDelayed
-                requestMdb(key, item.type, item.imdbId) { if (still()) render(mdbRatings.get(item.imdbId).fresh().orEmpty().ifEmpty { imdbOnly() }) }
-            }, 120)
+            // Asked at once: the free key's ~1,000 requests a day are plenty, and the device keeps the answers.
+            requestMdb(key, item.type, item.imdbId) { if (still()) render(mdbRatings.get(item.imdbId).fresh().orEmpty().ifEmpty { imdbOnly() }) }
             return
         }
         render(imdbOnly())
