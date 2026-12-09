@@ -30,4 +30,10 @@ class LastPickStoreTest {
         store.played(episode(11), "How I Met Your Mother S02E11 (1080p x265 Joy).m4v")
         assertEquals(11, store.get("tt0460649")?.episode)
     }
+
+    @Test fun `a release named with a spaced dash keeps its group`() {
+        val store = LastPickStore(RuntimeEnvironment.getApplication())
+        store.played(episode(10), "How I Met Your Mother - S02E10 - Single Stamina 1080p AMZN Multi WEB-DL x265 - Papaya.mkv")
+        assertEquals("Papaya", store.get("tt0460649")?.group)
+    }
 }

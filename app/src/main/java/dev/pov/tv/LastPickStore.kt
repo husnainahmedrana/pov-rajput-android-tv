@@ -37,7 +37,7 @@ internal class LastPickStore(context: Context) {
         val group = LinkRules.releaseGroup(name) ?: return
         val height = SourceMetadata.qualityHeight(name)
         // Only a hand pick changes the release: whatever else plays (auto-play's choice) leaves it as it is.
-        if (saved?.group != null && !saved.group.equals(group, ignoreCase = true)) { log("playing $group; kept ${saved.group} as Last played"); return }
+        if (saved != null && !saved.group.equals(group, ignoreCase = true)) { log("playing $group; kept ${saved.group} as Last played"); return }
         if (saved != null && saved.season == identity.season && saved.episode == identity.episode &&
             saved.group.equals(group, ignoreCase = true) && (height == null || saved.height == height)) return
         val origin = saved?.takeIf { it.group.equals(group, ignoreCase = true) }?.origin.orEmpty()

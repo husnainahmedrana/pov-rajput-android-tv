@@ -84,6 +84,7 @@ object LinkRules {
     const val HIDE_DV_ONLY = "dvonly"
 
     private val extension = Regex("(?i)\\.(mkv|mp4|m4v|avi|ts|m2ts|mov|wmv|webm)$")
+    private val spacedTag = Regex("(?i)\\b\\d{3,4}p\\b.*\\s-\\s+([A-Za-z][A-Za-z0-9]{1,24})\\s*$")
     private val tagAtEnd = Regex("-([A-Za-z0-9][A-Za-z0-9]{0,24})(?:\\s*[\\[(][^\\])]{1,30}[\\])])*\\s*$")
     private val bracketAtStart = Regex("^\\s*\\[([^\\]]{2,30})]")
     private val lastParenthesis = Regex("\\(([^()]*)\\)\\s*$")
@@ -96,6 +97,8 @@ object LinkRules {
         val line = name.lineSequence().firstOrNull().orEmpty().trim().replace(extension, "")
         bracketAtStart.find(line)?.let { return it.groupValues[1].trim() }
         tagAtEnd.find(line)?.let { return it.groupValues[1] }
+        // "… 1080p AMZN WEB-DL x265 - Papaya": the group after a spaced dash, once the name has named its quality.
+        spacedTag.find(line)?.let { return it.groupValues[1] }
         return lastParenthesis.find(line)?.groupValues?.get(1)?.trim()?.split(Regex("\\s+"))?.lastOrNull()?.takeIf { it.length in 2..24 && it.any(Char::isLetter) }
     }
 

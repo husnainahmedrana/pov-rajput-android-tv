@@ -16,6 +16,9 @@ class LinkRulesTest {
         assertEquals("Tigole", LinkRules.releaseGroup("Movie (2020) (1080p BluRay x265 10bit Tigole)"))
         // WEB-DL in the middle of a name is not a group.
         assertNull(LinkRules.releaseGroup("Movie 2024 1080p WEB-DL x264"))
+        assertEquals("Papaya", LinkRules.releaseGroup("How I Met Your Mother - S02E10 - Single Stamina 1080p AMZN Multi WEB-DL x265 - Papaya.mkv"))
+        // A spaced dash before the quality is the title's, not a group.
+        assertNull(LinkRules.releaseGroup("Show - S01E01 - Pilot"))
     }
 
     @Test fun `own words rank first in their order, then switches, then trusted groups, then the pattern`() {

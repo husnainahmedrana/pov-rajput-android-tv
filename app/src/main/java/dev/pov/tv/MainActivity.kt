@@ -7648,7 +7648,7 @@ class MainActivity : Activity() {
     /** An automatic choice (auto-play, check on play) keeps the remembered release unless it is that release. */
     private fun rememberAuto(identity: PlaybackIdentity, source: SourceItem) {
         val saved = lastPick(identity)
-        if (saved?.group == null || lastPickLink(source).group.equals(saved.group, ignoreCase = true)) rememberPick(identity, source)
+        if (saved == null || (saved.group != null && lastPickLink(source).group.equals(saved.group, ignoreCase = true))) rememberPick(identity, source)
         else LastPickStore.log("auto-play took ${lastPickLink(source).group}; kept ${saved.group} as Last played")
     }
 
