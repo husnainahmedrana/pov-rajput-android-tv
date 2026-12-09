@@ -1488,6 +1488,8 @@ class PlayerActivity : Activity() {
             .putExtra("source_addon", (ready.source ?: source).let { played -> if (played.directUrl.isNotEmpty()) PlaybackDebrid.tag(played) else played.scraper })
         observedError = null
         streamStarting = true
+        // A link picked in the Streams panel becomes the title's Last played (its next episode plays the same release).
+        runCatching { LastPickStore(this).remember(media, ready.source ?: source) }
         if (!InAppPlaybackSession.start(this, intent)) {
             Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_LONG).show(); return
         }

@@ -13174,6 +13174,8 @@ class MainActivity : Activity() {
             val glide = posterGlide(view, radius = 6, scale = theme.layout.focusScale)
             if (glide != null) glide.focusChanged(view, focused)
             else view.foreground = if (focused) FocusRingDrawable(Color.WHITE, radius, true, dp(1).toFloat()) else null
+            // Grown, the card reaches under the next one: drawn above it so its right edge isn't covered.
+            view.translationZ = if (focused) 1f else 0f
             view.animate().scaleX(if (focused) theme.layout.focusScale else 1f).scaleY(if (focused) theme.layout.focusScale else 1f).setDuration(130).start()
             if (focused) scheduleFeature(item)
         }

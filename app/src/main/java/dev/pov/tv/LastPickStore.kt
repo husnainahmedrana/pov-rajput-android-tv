@@ -22,7 +22,10 @@ internal class LastPickStore(context: Context) {
      * release is kept as it is (it knows its source); anything else is replaced.
      */
     fun played(identity: PlaybackIdentity, mediaName: String) {
-        val name = mediaName.lines().map(String::trim).filter(String::isNotBlank).maxByOrNull { it.length }?.substringBefore(" · ")?.trim().orEmpty()
+        // The player's name is the file name, the link's title lines and its details joined with " · ": the release
+        // name is the first part naming both a quality and a group (not the longest, which is often the details).
+        val parts = mediaName.lines().flatMap { it.split(" · ") }.map(String::trim).filter(String::isNotBlank)
+        val name = parts.firstOrNull { LinkRules.releaseGroup(it) != null && SourceMetadata.qualityHeight(it) != null } ?: return
         val group = LinkRules.releaseGroup(name) ?: return
         val height = SourceMetadata.qualityHeight(name)
         val saved = get(identity.imdbId)
