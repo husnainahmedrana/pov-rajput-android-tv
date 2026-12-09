@@ -23,7 +23,13 @@ object LastPick {
             described.firstOrNull { normalize(it.second.name) == wanted }?.let { return it.first to Match.LAST_PLAYED }
         if (!series || pick.group.isNullOrBlank()) return null
         val sameRelease = described.filter { (_, link) -> link.group.equals(pick.group, ignoreCase = true) && (pick.height == null || link.height == pick.height) }
-        val chosen = sameRelease.firstOrNull { it.second.origin.isNotBlank() && it.second.origin.equals(pick.origin, ignoreCase = true) } ?: sameRelease.firstOrNull()
+        // One group can post several versions (Joy's "x265" and "x265 10bit"): the one sharing most of the last name's
+        // words, then the same source, then list order.
+        val words = words(pick.name)
+        val chosen = sameRelease.withIndex().maxWithOrNull(compareBy<IndexedValue<Pair<T, Link>>>(
+            { (words(it.value.second.name) intersect words).size },
+            { if (it.value.second.origin.isNotBlank() && it.value.second.origin.equals(pick.origin, ignoreCase = true)) 1 else 0 },
+            { -it.index }))?.value
         return chosen?.let { it.first to Match.SAME_RELEASE }
     }
 
@@ -36,6 +42,11 @@ object LastPick {
         if (parts.size < 7) return null
         Pick(parts[0].toInt(), parts[1].toInt(), parts[6], parts[2].ifBlank { null }, parts[3], parts[4].toInt().takeIf { it > 0 }, parts[5].toLong())
     }.getOrNull()
+
+    private val EPISODE_TAG = Regex("s[0-9]+e[0-9]+.*")
+
+    /** A name's words, without its episode tag (S02E10), which differs on every episode. */
+    private fun words(name: String) = name.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 1 && !it.matches(EPISODE_TAG) }.toSet()
 
     private fun normalize(name: String) = name.lineSequence().firstOrNull().orEmpty().lowercase().replace(Regex("[^a-z0-9]+"), "")
 }

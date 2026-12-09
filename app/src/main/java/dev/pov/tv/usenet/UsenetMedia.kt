@@ -72,6 +72,7 @@ object UsenetMedia {
             log("season pack with hidden file names; reading the real ones from the release's PAR2 index")
             try { Par2Names.recover(pool, nzb.files, log) } catch (error: java.io.IOException) { if (isCancellation(error)) throw error; null }
         } else null
+        openingCache = cache; openingPassword = nzb.password
         val opened = try { openNamed(pool, nzb, cache, log, episode, early, made) } catch (error: java.io.IOException) {
             // Scrambled names (some posters hide every file name): the release's PAR2 index still has the real ones.
             if (early != null || !Par2Names.worth(error, subjects)) throw error
@@ -164,6 +165,10 @@ object UsenetMedia {
     private fun sevenZip(source: ByteSource, cache: java.io.File?, password: String?, log: (String) -> Unit): Opened {
         return SevenZipMedia.open(source, cache, password, log, wantedEntry)
     }
+
+    /** While a release opens: where a 7z inside a RAR set may decode to, and the NZB's password ([NestedArchive]). */
+    @Volatile private var openingCache: java.io.File? = null
+    @Volatile private var openingPassword: String? = null
 
     /** While a season pack opens: the archive entry to play (named for the episode); null plays the biggest video. */
     @Volatile private var wantedEntry: ((String) -> Boolean)? = null
@@ -317,6 +322,12 @@ object UsenetMedia {
             val entries = Rar.entries(first)
             // Every name in full: a set refused for its contents can then be understood from the log.
             log("RAR first volume holds: " + entries.joinToString(" | ") { "${it.name} (${it.unpackedSize} bytes${if (it.stored) "" else ", compressed"})" })
+            // RAR volumes or a 7z inside the set instead of a video: the archive inside is opened through it.
+            if (NestedArchive.looksNested(entries, ::isVideo)) {
+                log("the set holds archives, not a video: opening the archive inside")
+                val ready = HashMap(early).apply { put(0, first) }
+                return NestedArchive.open(volumes, ready, stream, log, wantedEntry, openingCache, openingPassword)
+            }
             val wanted = wantedEntry
             val entry = if (wanted != null) entries.filter { isVideo(it.name) && wanted(it.name) }.maxByOrNull { it.unpackedSize }
                 ?: throw UnsupportedSetException(L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link."))
@@ -365,6 +376,10 @@ object UsenetMedia {
             if (!named) {
                 val start = head(set)
                 log("the set's file has no video extension; it starts ${hex(start)}")
+                // One unnamed archive inside the set: a 7z, or a single RAR volume.
+                if (isSevenZip(start)) return SevenZipMedia.open(set, openingCache, openingPassword, log, wantedEntry)
+                    .let { Opened(it.source, it.name, "7z in RAR · ${it.kind}", it.indexStart) }
+                if (Rar.isRar(start)) return NestedArchive.openRar(listOf(NestedArchive.Stored(entry.name, entry.unpackedSize, pieces, true, false)), log, wantedEntry)
                 if (!looksLikeVideo(start)) throw UnsupportedSetException(
                     if (Rar.isRar(start) || isSevenZip(start)) L10n.tr(R.string.t_the_set_holds_another_archive, "This set holds another archive inside (%1\$s), which can't be streamed.", entry.name.takeLast(60))
                     else L10n.tr(R.string.t_the_set_holds_no_video_x, "The set holds no video (%1\$s).", entry.name.takeLast(60)))

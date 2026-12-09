@@ -6,5 +6,4 @@
     <string name="t_season_pack_entry_not_found">Das Archiv dieses Staffelpakets beginnt nicht mit der Folge, daher kann sie nicht abgespielt werden. Wähle einen anderen Link.</string>
     <string name="t_continue_pack_badge">PAKET FORTSETZEN</string>
     <string name="t_last_played_badge">ZULETZT GESPIELT</string>
-    <string name="t_same_release_badge">GLEICHES RELEASE</string>
 </resources>

@@ -231,7 +231,73 @@ class UsenetStreamTest {
         }
     }
 
+    /** New-format volumes holding several stored [files] laid end to end, [perVolume] data bytes each, split across volumes. */
+    private fun rar5Set(files: List<Pair<String, ByteArray>>, perVolume: Int): List<ByteArray> {
+        fun block(body: ByteArray) = ByteArray(4) + vint(body.size.toLong()) + body
+        fun file(fileName: String, data: ByteArray, total: Int, before: Boolean, after: Boolean): ByteArray {
+            val flags = 0x02L or (if (before) 0x08 else 0) or (if (after) 0x10 else 0)
+            val nameBytes = fileName.toByteArray()
+            return block(vint(2) + vint(flags) + vint(data.size.toLong()) + vint(0) + vint(total.toLong()) + vint(0x20) + vint(0) + vint(0) +
+                vint(nameBytes.size.toLong()) + nameBytes) + data
+        }
+        val volumes = ArrayList<ByteArray>()
+        var out = ByteArrayOutputStream(); var room = perVolume
+        fun open() { out = ByteArrayOutputStream(); room = perVolume
+            out.write(byteArrayOf('R'.code.toByte(), 'a'.code.toByte(), 'r'.code.toByte(), '!'.code.toByte(), 0x1a, 0x07, 0x01, 0x00)); out.write(block(vint(1) + vint(0) + vint(1))) }
+        fun close() { out.write(block(vint(5) + vint(0) + vint(0))); volumes += out.toByteArray() }
+        open()
+        files.forEachIndexed { index, (name, data) ->
+            var at = 0
+            while (at < data.size) {
+                if (room == 0) { close(); open() }
+                val take = minOf(room, data.size - at)
+                out.write(file(name, data.copyOfRange(at, at + take), data.size, before = at > 0, after = at + take < data.size))
+                at += take; room -= take
+            }
+            if (room == 0 && index < files.lastIndex) { close(); open() }
+        }
+        close()
+        return volumes
+    }
+
+    private fun mkv(size: Int, seed: Int) = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) + Random(seed).nextBytes(size - 4)
+
     // ---- tests ----
+
+    @Test fun `RAR volumes inside a RAR set play straight from the outer volumes`() {
+        val video = mkv(1_300_000, 71)
+        val server = server()
+        val inner = rar5(video, "Movie.2024.1080p.mkv", perVolume = 200_000)
+        val innerFiles = listOf("info.nfo" to Random(5).nextBytes(900)) + inner.mapIndexed { index, bytes -> "movie.part%02d.rar".format(index + 1) to bytes }
+        val outer = rar5Set(innerFiles, perVolume = 330_000)
+        val nzb = Nzb(outer.mapIndexed { index, bytes -> server.post(bytes, even(bytes.size, 40_000), "repack.part%02d.rar".format(index + 1)) }, null)
+        val opened = UsenetMedia.open(pool(server, 4), nzb)
+        assertEquals("Movie.2024.1080p.mkv", opened.name)
+        assertTrue(opened.kind, opened.kind.startsWith("RAR in RAR"))
+        assertArrayEquals(video.copyOfRange(900_000, 900_700), readAll(opened.source, 900_000, 700))
+        assertReadsLike(video, opened.source, 8)
+    }
+
+    @Test fun `a 7z inside a RAR set plays through the outer volumes`() {
+        val directory = java.nio.file.Files.createTempDirectory("pov-nested-7z").toFile()
+        try {
+            val video = mkv(700_000, 72)
+            val archive = java.io.File(directory, "inner.7z")
+            org.apache.commons.compress.archivers.sevenz.SevenZOutputFile(archive).use { out ->
+                out.setContentCompression(org.apache.commons.compress.archivers.sevenz.SevenZMethod.COPY)
+                val entry = org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry()
+                entry.name = "Show.S01E02.mkv"
+                out.putArchiveEntry(entry); out.write(video); out.closeArchiveEntry()
+            }
+            val server = server()
+            val outer = rar5Set(listOf("show.7z" to archive.readBytes()), perVolume = 150_000)
+            val nzb = Nzb(outer.mapIndexed { index, bytes -> server.post(bytes, even(bytes.size, 30_000), "show.part%02d.rar".format(index + 1)) }, null)
+            val opened = UsenetMedia.open(pool(server, 3), nzb, directory)
+            assertEquals("Show.S01E02.mkv", opened.name)
+            assertTrue(opened.kind, opened.kind.startsWith("7z in RAR"))
+            assertReadsLike(video, opened.source, 9)
+        } finally { directory.deleteRecursively() }
+    }
 
     @Test fun `nzb lists files and articles in order and refuses unsafe message ids`() {
         val nzb = Nzb.parse("""<?xml version="1.0"?><!DOCTYPE nzb PUBLIC "x" "http://example.invalid/nzb.dtd"><nzb>

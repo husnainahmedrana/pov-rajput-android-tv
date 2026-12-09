@@ -195,7 +195,8 @@ class VolumeSet(
             // and the new volume's first article took 4–7 s on a 35 Mbit/s line (6766, 2026-11-29).
             val before = current
             current = index
-            if (before in 1 until pieces.size - 1 && before != index + 1) pieces[before].volume.release()
+            // A nested set's pieces can share a volume: the one being read on is never let go.
+            if (before in 1 until pieces.size - 1 && before != index + 1 && pieces[before].volume !== piece.volume) pieces[before].volume.release()
         }
         val count = piece.volume.read(piece.offset + within, target, offset, minOf(length.toLong(), piece.length - within).toInt())
         if (count < 0) throw IOException(L10n.tr(R.string.t_a_part_of_the_set_ended, "A part of the set ended early."))
@@ -218,6 +219,9 @@ class VolumeSet(
     }
 
     override fun close() { pieces.forEach { it.volume.close() } }
+
+    /** The volumes this set reads from. */
+    fun volumes(): Set<UsenetStream> = pieces.mapTo(HashSet()) { it.volume }
 
     private companion object { const val WARM_BYTES = 6L * 1024 * 1024 }
 }

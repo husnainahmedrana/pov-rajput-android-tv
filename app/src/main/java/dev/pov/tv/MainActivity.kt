@@ -7632,24 +7632,9 @@ class MainActivity : Activity() {
         }
     }
 
-    /** What [LastPick] compares: the link's release name, group, source and quality. */
-    private fun lastPickLink(source: SourceItem): dev.pov.tv.data.LastPick.Link {
-        val name = SourceBadges.name(source).ifBlank { source.title.lineSequence().firstOrNull().orEmpty() }
-        return dev.pov.tv.data.LastPick.Link(name, LinkRules.releaseGroup(name) ?: LinkRules.releaseGroup(source.title), SourceBadges.origin(source), source.qualityHeight)
-    }
-    private fun lastPick(identity: PlaybackIdentity): dev.pov.tv.data.LastPick.Pick? =
-        identity.imdbId.takeIf { it.isNotBlank() }?.let { getSharedPreferences(LAST_PICKS, 0).getString(it, null) }?.let(dev.pov.tv.data.LastPick::decode)
-    /** The link the viewer chose to play, kept per title (the newest 400 titles). */
-    private fun rememberPick(identity: PlaybackIdentity, source: SourceItem) {
-        if (identity.imdbId.isBlank()) return
-        val link = lastPickLink(source)
-        val prefs = getSharedPreferences(LAST_PICKS, 0)
-        val editor = prefs.edit().putString(identity.imdbId, dev.pov.tv.data.LastPick.encode(dev.pov.tv.data.LastPick.Pick(
-            identity.season, identity.episode, link.name, link.group, link.origin, link.height, System.currentTimeMillis())))
-        val all = prefs.all
-        if (all.size > 400) all.entries.sortedBy { (it.value as? String)?.let(dev.pov.tv.data.LastPick::decode)?.at ?: 0L }.take(all.size - 400).forEach { editor.remove(it.key) }
-        editor.apply()
-    }
+    private fun lastPickLink(source: SourceItem) = LastPickStore.link(source)
+    private fun lastPick(identity: PlaybackIdentity) = LastPickStore(this).get(identity.imdbId)
+    private fun rememberPick(identity: PlaybackIdentity, source: SourceItem) = LastPickStore(this).remember(identity, source)
 
     /** The best good link; for a show, the same release group as the last episode when it is as sharp as the best. */
     private fun autoplayPick(search: LinkSearch): SourceItem? {
@@ -8023,8 +8008,7 @@ class MainActivity : Activity() {
             choices.addChoice(TvChoiceRow(this, TvChoiceKeys.source(source), SourceBadges.name(source), SourceBadges.origin(source),
                 limitNote.removePrefix(" · "), theme.palette, SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true).let { badges ->
                     if (source !== lastMatch?.first) badges
-                    else listOf(SourceBadge(if (lastMatch.second == dev.pov.tv.data.LastPick.Match.LAST_PLAYED) getString(R.string.t_last_played_badge)
-                        else getString(R.string.t_same_release_badge), SourceBadgeTone.LANGUAGE)) + badges
+                    else listOf(SourceBadge(getString(R.string.t_last_played_badge), SourceBadgeTone.LANGUAGE)) + badges
                 },
                 logos = rowLogos(source).first, fadedLogos = rowLogos(source).second, glass = flix) {
                 if (!source.cached && source.directUrl.isEmpty()) {

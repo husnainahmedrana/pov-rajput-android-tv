@@ -26,6 +26,15 @@ class LastPickTest {
         assertNull(LastPick.find(pick.copy(season = 0, episode = 0), 0, 0, false, links.take(3)) { it })
     }
 
+    @Test fun `of one group's versions the one most like the last wins`() {
+        val joy = listOf(
+            LastPick.Link("How I Met Your Mother S02E10 Single Stamina (1080p x265 Joy).m4v", "Joy", "Torrentio", 1080),
+            LastPick.Link("How I Met Your Mother S02E10 Single Stamina  (1080p x265 10bit Joy).mkv", "Joy", "Torrentio", 1080),
+        )
+        val played = LastPick.Pick(2, 9, "How I Met Your Mother S02E09 Slap Bet (1080p x265 10bit Joy).mkv", "Joy", "", 1080)
+        assertEquals(joy[1] to LastPick.Match.SAME_RELEASE, LastPick.find(played, 2, 10, true, joy) { it })
+    }
+
     @Test fun `a pick survives storage`() {
         val stored = pick.copy(at = 123L)
         assertEquals(stored, LastPick.decode(LastPick.encode(stored)))

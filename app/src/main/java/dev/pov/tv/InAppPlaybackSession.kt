@@ -512,6 +512,8 @@ object InAppPlaybackSession {
                     if (media != null && account != null) runCatching {
                         dev.pov.tv.data.LastPlayedLinks(SecureStore(application!!)).save(media, sourceUrl, sourceKey, debridService, account, mediaName, mediaSize, sourceHeaders, sourceAddon, sourceOrigin)
                     }
+                    // The release now playing becomes the title's Last played, however it was opened.
+                    if (media != null && media.imdbId.startsWith("tt") && mediaName.isNotBlank()) runCatching { LastPickStore(application!!).played(media, mediaName) }
                 }
                 if (state == Player.STATE_READY && remotePercent > 0 && exo.duration > 0) {
                     val percent = remotePercent
