@@ -1604,8 +1604,20 @@ class MainActivity : Activity() {
         val button = autoMore ?: return
         if (!button.isAttachedToWindow) { autoMore = null; return }
         if (!button.isEnabled || button.height == 0) return
-        if (topInBody(button) - scroller.scrollY > scroller.height * 2) return
+        // Well ahead (four screens), so the next titles are usually in place before the viewer gets there.
+        if (topInBody(button) - scroller.scrollY > scroller.height * 4) return
         autoMore = null; button.performClick()
+    }
+
+    /**
+     * The end of an endless grid: an invisible marker, never a button to land on. [next] loads the next titles once the
+     * page is scrolled within reach of it (see [autoMore]); the grid then simply goes on.
+     */
+    private fun endlessMore(host: LinearLayout, next: () -> Unit) {
+        val marker = View(this).apply { isFocusable = false; tag = "endless-more" }
+        marker.setOnClickListener { host.removeView(marker); next() }
+        host.addView(marker, LinearLayout.LayoutParams(-1, dp(1)))
+        autoMore(marker)
     }
 
     /** "See all" for a Home row: its whole catalog, a page at a time, loading on as it is scrolled. */
@@ -1622,11 +1634,7 @@ class MainActivity : Activity() {
                 if (fresh.isNotEmpty()) mediaGrid(fresh, host = host)
                 if (page == 1) focusAfterRender(id)
                 else if (pressed) (host.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
-                if (fresh.isNotEmpty()) host.addView(button(getString(R.string.t_more_titles)) {}.apply {
-                    tag = "row-more"
-                    setOnClickListener { val focused = isFocused; host.removeView(this); more(page + 1, skip + items.size, focused) }
-                    autoMore(this)
-                }, margin(180, 42, top = 20))
+                if (fresh.isNotEmpty()) endlessMore(host) { more(page + 1, skip + items.size) }
             }
         }
         more(1, 0)
@@ -5095,16 +5103,27 @@ class MainActivity : Activity() {
                     extra = "${tabNames.firstOrNull { it.first == type }?.second.orEmpty()}  ▾" to { animeFilters() })
                 featureShown = first
             }
-            result.items.chunked(count).forEach { group ->
-                val row = LinearLayout(this).apply { tag = "media-grid-row" }; body.addView(row, margin(-1, -2, top = 14))
+            val grid = column().apply { clipChildren = false }; body.addView(grid)
+            fun rows(items: List<AnimeTitle>) = items.chunked(count).forEach { group ->
+                val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }; grid.addView(row, margin(-1, -2, top = 14))
                 group.forEach { title ->
                     val media = media(title)
                     row.addView(tile(media, caption = animeFormat(title)) { navigate { animeDetails(title) } }.apply { tag = "anime:${title.kitsuId}" }, margin(tileWidth, tileHeight, right = theme.layout.cardGapDp))
                 }
             }
+            rows(result.items)
+            // Later pages join the grid as it is scrolled (see [endlessMore]), instead of a "More anime" page.
+            val seenAnime = result.items.map { it.kitsuId }.toMutableSet()
+            fun more(offset: Int): Unit = endlessMore(grid) {
+                read(id, { if (query.isBlank()) anime.popular(type, offset) else anime.search(query, type, offset) }) { next ->
+                    val fresh = next.items.filter { seenAnime.add(it.kitsuId) }
+                    rows(fresh)
+                    if (next.hasMore && fresh.isNotEmpty()) more(next.nextOffset)
+                }
+            }
+            if (result.hasMore) more(result.nextOffset)
             val paging = horizontalRow()
             if (skip > 0) paging.addView(button(getString(R.string.t_previous_page)) { animePage(type, query, (skip - 20).coerceAtLeast(0)) }, margin(150, 40, top = 16, right = 10))
-            if (result.hasMore) paging.addView(button(getString(R.string.t_more_anime)) { animePage(type, query, result.nextOffset) }, margin(150, 40, top = 16))
             body.addView(text(getString(R.string.t_anime_catalog_kitsu_episode_lists_and), 10, muted), margin(-1, -2, top = 20))
         }
     }
@@ -5350,14 +5369,8 @@ class MainActivity : Activity() {
         load(skip)
     }
 
-    /** The "More titles" button under a grid that loads on by itself (see [autoMore]); [load] gets the next offset. */
-    private fun catalogMore(next: Int, load: (Int, Boolean) -> Unit) {
-        body.addView(button(getString(R.string.t_more_titles)) {}.apply {
-            tag = "catalog-more"
-            setOnClickListener { val focused = isFocused; body.removeView(this); load(next, focused) }
-            autoMore(this)
-        }, margin(180, 42, top = 20))
-    }
+    /** The end of a grid that loads on by itself as it is scrolled (see [endlessMore]); [load] gets the next offset. */
+    private fun catalogMore(next: Int, load: (Int, Boolean) -> Unit) = endlessMore(body) { load(next, false) }
 
     /** TV search: the full search page. Phones keep the search overlay (the on-screen keyboard needs the room). */
     private fun search(initialQuery: String = "") {
@@ -6866,14 +6879,15 @@ class MainActivity : Activity() {
             if (cursor == null) {
                 controls.addView(text(getString(R.string.t_all_available_similar_titles_loaded), 13, muted), margin(-1, -2, top = 12)); return
             }
-            val more = button(getString(R.string.t_more_titles)) {}.apply { tag = "similar-more" }
-            controls.addView(more, margin(if (DeviceLayout.phone) -1 else 180, 44, top = 16))
+            // An invisible end marker (see [endlessMore]): the grid loads on as it is scrolled, with no button to reach.
+            val more = View(this).apply { tag = "similar-more"; isFocusable = false }
+            controls.addView(more, LinearLayout.LayoutParams(-1, dp(1)))
             autoMore(more)
             more.setOnClickListener {
                 val start = cursor ?: return@setOnClickListener
                 if (!more.isEnabled) return@setOnClickListener
-                val pressed = more.isFocused
-                more.isEnabled = false; more.text = getString(R.string.t_loading_2)
+                val pressed = false
+                more.isEnabled = false
                 val excluded = items.map { it.imdbId }.toSet() + item.imdbId
                 val scroll = scroller.scrollY
                 worker.execute {
@@ -6890,7 +6904,7 @@ class MainActivity : Activity() {
                     }
                     runOnUiThread {
                         if (isDestroyed) return@runOnUiThread
-                        more.isEnabled = true; more.text = getString(R.string.t_more_titles)
+                        more.isEnabled = true
                         if (id != generation || !grid.isAttachedToWindow) return@runOnUiThread
                         result.fold(onSuccess = { batch ->
                             val additions = batch.items.filterNot { it.imdbId in excluded }.distinctBy { it.imdbId }
@@ -8507,14 +8521,9 @@ class MainActivity : Activity() {
             if (items.isNotEmpty()) mediaGrid(items.map { iptvCard(accountId, type, it) })
             if (pressed) (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
             shown += items.size
-            if (items.size == IPTV_LIBRARY_PAGE) body.addView(button(getString(R.string.t_more_titles)) {}.apply {
-                tag = "catalog-more"
-                setOnClickListener {
-                    val focused = isFocused; body.removeView(this)
-                    read(id, { iptv.library(accountId, type, category, shown, IPTV_LIBRARY_PAGE) }) { show(it, focused) }
-                }
-                autoMore(this)
-            }, margin(180, 42, top = 20))
+            if (items.size == IPTV_LIBRARY_PAGE) endlessMore(body) {
+                read(id, { iptv.library(accountId, type, category, shown, IPTV_LIBRARY_PAGE) }) { show(it, false) }
+            }
         }
         read(id, { iptv.libraryCategories(accountId, type) to iptv.library(accountId, type, category, 0, IPTV_LIBRARY_PAGE) }) { (categories, first) ->
             // A category the provider has since removed: all of them instead.
