@@ -220,7 +220,6 @@ class MainActivity : Activity() {
     private var featureShown: MediaItemData? = null
     private var backdropDestination = destination
     @Volatile private var backdropRequest = 0L
-    private val tvPinnedFeature get() = flix && DeviceLayout.tv && featurePage
     private val featureHandler = Handler(Looper.getMainLooper())
     private val rotationHandler = Handler(Looper.getMainLooper())
     private var heroRotation: Runnable? = null
@@ -13565,8 +13564,7 @@ class MainActivity : Activity() {
 
     private fun scaleForFocus(view: View, focused: Boolean, zoom: Float, duration: Long) {
         val scale = if (focused) zoom else 1f
-        if (tvPinnedFeature) { view.animate().cancel(); view.scaleX = scale; view.scaleY = scale }
-        else view.animate().scaleX(scale).scaleY(scale).setDuration(duration).start()
+        view.animate().scaleX(scale).scaleY(scale).setDuration(duration).start()
     }
 
     private val listGlides = java.util.WeakHashMap<ViewGroup, SlidingFocusPill>()
