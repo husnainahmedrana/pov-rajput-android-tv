@@ -4701,24 +4701,31 @@ class MainActivity : Activity() {
         if (items.isEmpty()) return
         body.addView(text(title, theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
         val row = horizontalRow()
-        // The poster follows Card shape: with poster cards it is as wide as the other rows' posters; the rank number
-        // keeps its room beside it (two digits need a little more for 10).
-        val poster = topTenPosterWidth()
-        val tall = poster * 3 / 2
-        val narrow = poster + if (DeviceLayout.phone) 62 else 74
-        val wide = narrow + if (DeviceLayout.phone) 24 else 30
         items.take(10).forEachIndexed { index, item ->
-            row.addView(rankTile(item, index + 1).apply { setTag(R.id.pov_expand_base, dp(narrow)) }, margin(if (index == 9) wide else narrow, tall, right = 4))
+            row.addView(rankTile(item, index + 1))
         }
     }
 
     private fun rankTile(item: MediaItemData, rank: Int): View {
+        val posterDp = topTenPosterWidth()
+        val posterWidth = dp(posterDp)
+        val height = dp(posterDp * 3 / 2)
+        val narrow = posterDp + if (DeviceLayout.phone) 62 else 74
+        val extra = if (rank == 10) (if (DeviceLayout.phone) 24 else 30) else 0
+        val usualWidth = dp(narrow + extra)
+        val number = RankNumberView(this, rank.toString(), height, bg, 0xFF8C8C8C.toInt()).apply {
+            posterInset = (posterWidth - dp(16)).toFloat()
+        }
+        val posterSize = ThemeSpec.posterSize
+        val measureRankWidth = posterSize == "large" || posterSize == "medium"
+        val width = if (measureRankWidth) maxOf(usualWidth, number.minimumWidthForOutline()) else usualWidth
         val frame = FrameLayout(this).apply {
             isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true; clipChildren = false
             tag = "top10:${item.type}:${item.imdbId}"; contentDescription = getString(R.string.t_number_x_x, rank, item.title)
+            layoutParams = LinearLayout.LayoutParams(width, height).apply { rightMargin = dp(4) }
+            setTag(R.id.pov_expand_base, if (measureRankWidth) width else dp(narrow))
         }
-        val posterWidth = dp(topTenPosterWidth())
-        frame.addView(RankNumberView(this, rank.toString(), bg, 0xFF8C8C8C.toInt()).apply { posterInset = posterWidth - dp(16).toFloat() }, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(number, FrameLayout.LayoutParams(-1, -1))
         val poster = FrameLayout(this).apply { background = rounded(panel, 4); clipToOutline = true }
         val art = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         poster.addView(art, FrameLayout.LayoutParams(-1, -1))
@@ -4728,6 +4735,13 @@ class MainActivity : Activity() {
             poster.addView(it, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply { topMargin = dp(5); rightMargin = dp(5) })
         }
         poster.tag = "rank-poster"
+        if (measureRankWidth) {
+            // The gliding outline still zooms around the tile's center.
+            frame.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                poster.pivotX = view.width / 2f - poster.left
+                poster.pivotY = view.height / 2f - poster.top
+            }
+        }
         if (flix && ThemeSpec.expandedFocus) { frame.setTag(R.id.pov_expands, true); frame.setTag(R.id.pov_tile_item, item) }
         frame.setOnFocusChangeListener { view, focused ->
             if (flix && ThemeSpec.expandedFocus && view.parent?.parent is HorizontalScrollView) {
@@ -4741,7 +4755,8 @@ class MainActivity : Activity() {
             val glide = if (flix) posterGlide(view, radius = 4, scale = 1.07f) { card -> card.findViewWithTag("rank-poster") } else null
             if (glide != null) glide.focusChanged(view, focused)
             else poster.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null
-            view.animate().scaleX(if (focused) 1.07f else 1f).scaleY(if (focused) 1.07f else 1f).setDuration(140).start()
+            val zoomed = if (measureRankWidth) poster else view
+            zoomed.animate().scaleX(if (focused) 1.07f else 1f).scaleY(if (focused) 1.07f else 1f).setDuration(140).start()
             if (focused) scheduleFeature(item)
         }
         frame.setOnClickListener { phoneTrailerPick(frame, item) { navigate { details(item) } } }
