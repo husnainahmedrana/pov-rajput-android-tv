@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.TransitionDrawable
 import android.os.Looper
 import android.util.LruCache
 import android.view.View
@@ -177,6 +178,35 @@ class HomeGhostingTest {
         val frame = ShadowChoreographer.getFrameDelay()
         repeat(8) { mainLooper.idleFor(frame) }
         assertTrue("Mid-fade alpha was ${art.alpha}", art.alpha > 0f && art.alpha < 1f)
+        repeat(16) { mainLooper.idleFor(frame) }
+        assertEquals(1f, art.alpha, 0f)
+    }
+
+    @Test fun detailsBackdropKeepsItsFadeFromDimmedHomeArt() {
+        ShadowChoreographer.setPaused(true)
+        val selected = item("details")
+        val homeArt = bitmap()
+        cache().put(key(selected), homeArt)
+        call("showFeature", selected)
+
+        set("isHome", false)
+        set("featurePage", false)
+        body.removeView(hero)
+        call("streamingHero", selected, false, emptyList<MediaItemData>(), false, 0, -1, null)
+        assertSame(homeArt, (art.drawable as BitmapDrawable).bitmap)
+        assertEquals(0.4f, art.alpha, 0f)
+
+        featureJobs.runNext()
+        mainLooper.idle()
+        val transition = art.drawable as TransitionDrawable
+        assertSame(homeArt, (transition.getDrawable(0) as BitmapDrawable).bitmap)
+        assertEquals("backdrop:${selected.background}", art.getTag(R.id.pov_backdrop_key))
+        assertEquals(0.4f, art.alpha, 0f)
+        assertEquals(300L, art.animate().duration)
+        assertTrue(art.hasTransientState())
+        val frame = ShadowChoreographer.getFrameDelay()
+        repeat(8) { mainLooper.idleFor(frame) }
+        assertTrue("Mid-fade alpha was ${art.alpha}", art.alpha > 0.4f && art.alpha < 1f)
         repeat(16) { mainLooper.idleFor(frame) }
         assertEquals(1f, art.alpha, 0f)
     }

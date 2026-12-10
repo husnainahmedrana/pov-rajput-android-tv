@@ -13829,12 +13829,14 @@ class MainActivity : Activity() {
             } else view.setImageBitmap(bitmap)
             if (backdrop) {
                 view.setTag(R.id.pov_backdrop_key, key)
-                // The details art fades up from the dimmed Home version instead of switching at once.
-                if (feature && DeviceLayout.tv) {
+                if (feature && DeviceLayout.tv && corner && previous == null) {
                     view.animate().cancel()
-                    view.alpha = if (async && previous == null) 0f else 1f
-                    if (view.alpha == 0f) view.animate().alpha(1f).setDuration(BACKDROP_FADE_MS.toLong()).setInterpolator(EASE_OUT).start()
-                } else if (view.alpha < 1f) view.animate().alpha(1f).setDuration(300).setInterpolator(EASE_OUT).start() else view.alpha = 1f
+                    view.alpha = if (async) 0f else 1f
+                    if (async) view.animate().alpha(1f).setDuration(BACKDROP_FADE_MS.toLong()).setInterpolator(EASE_OUT).start()
+                } else if (view.alpha < 1f) {
+                    // The details art fades up from the dimmed Home version.
+                    view.animate().alpha(1f).setDuration(300).setInterpolator(EASE_OUT).start()
+                } else view.alpha = 1f
             }
         }
         // Cards (not the backdrop or feature art) load only near the screen and are dropped far from it ([ArtworkTrimmer]).
