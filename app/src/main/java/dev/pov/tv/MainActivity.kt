@@ -121,8 +121,20 @@ class MainActivity : Activity() {
     private val imdbWorker = Executors.newSingleThreadExecutor()
     private val cloudArtwork = mutableMapOf<String, MediaItemData?>()
     private val artworkTrimmer by lazy { ArtworkTrimmer(window.decorView) }
+    private val heroArtShown = LruCache<String, Boolean>(24)
+    private val heroArtKept = LruCache<String, Bitmap>(HERO_ART_KEPT)
     private val bitmapCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt().coerceIn(18 * 1024 * 1024, 64 * 1024 * 1024)) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        override fun create(key: String): Bitmap? = heroArtKept.remove(key)
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            if (evicted) synchronized(heroArtShown) {
+                if (heroArtShown.get(key) != null) heroArtKept.put(key, oldValue)
+            }
+        }
+    }
+    private fun clearHeroArt() = synchronized(heroArtShown) {
+        heroArtShown.evictAll()
+        heroArtKept.evictAll()
     }
     private var authorization: DeviceAuthorizationDialog? = null
     private var apiKeyDialog: ApiKeyDialog? = null
@@ -597,12 +609,16 @@ class MainActivity : Activity() {
         // The player (or another app) is in front: keep only the pictures on screen, so playback has the memory.
         artworkTrimmer.stopped = true
         bitmapCache.evictAll()
+        clearHeroArt()
         super.onStop()
     }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         @Suppress("DEPRECATION")
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
+            clearHeroArt()
+        }
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -624,6 +640,7 @@ class MainActivity : Activity() {
         PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null)
         worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        clearHeroArt()
         neighbourImages.shutdownNow()
         super.onDestroy()
     }
@@ -4623,6 +4640,10 @@ class MainActivity : Activity() {
         homeScroll?.cancel()
         val from = scroller.scrollY
         if (from == target) return
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            scroller.scrollTo(0, target)
+            return
+        }
         homeScroll = ValueAnimator.ofInt(from, target).apply {
             duration = HOME_ROW_SCROLL_MS; interpolator = EASE_OUT
             addUpdateListener { scroller.scrollTo(0, it.animatedValue as Int) }
@@ -6016,6 +6037,7 @@ class MainActivity : Activity() {
         const val SETTINGS_SECTION = "settings.section"
         const val HOME_KEEP_MS = 15 * 60_000L
         const val HOME_BACKDROP_SCALE = 0.72f
+        const val HERO_ART_KEPT = 8
         const val COMPACT_HERO_HEIGHT = 236
         val EASE_OUT = android.view.animation.DecelerateInterpolator(1.6f)
         const val DETAILS_KEEP_MS = 10 * 60_000L
@@ -13819,6 +13841,7 @@ class MainActivity : Activity() {
         val corner = backdrop && heroBackdrop.layoutParams.width > 0
         val key = if (corner) "backdrop-corner:$address" else if (backdrop) "backdrop:$address" else if (cleanLogo) "logo:$address" else address
         fun show(bitmap: Bitmap, async: Boolean = false) {
+            if (feature && DeviceLayout.tv && isHome) heroArtShown.put(key, true)
             val previous = (view.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) } ?: view.drawable
             if (backdrop && feature && previous != null) {
                 // Home's backdrop: the old picture fades out while the new one fades in, quickly.

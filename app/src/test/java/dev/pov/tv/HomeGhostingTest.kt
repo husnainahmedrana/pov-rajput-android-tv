@@ -135,6 +135,28 @@ class HomeGhostingTest {
         assertTrue(fetches.isEmpty())
     }
 
+    @Test fun shelfScrollsInTheFocusCallWhenAnimationsAreOff() {
+        shelf(item("above"))
+        val row = shelf(item("selected"))
+        shelf(item("below"))
+        layout()
+        val card = row.getChildAt(0)
+        assertTrue(card.requestFocus())
+        val setDurationScale = ValueAnimator::class.java.getDeclaredMethod("setDurationScale", Float::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        setDurationScale.invoke(null, 0f)
+        try {
+            assertFalse(ValueAnimator.areAnimatorsEnabled())
+            assertEquals(true, call("placeFlixRow", card))
+            val target = get("flixScrollTarget") as Int
+            assertTrue(target > 0)
+            assertEquals(target, scroll.scrollY)
+            assertNull(get("homeScroll"))
+        } finally {
+            setDurationScale.invoke(null, 1f)
+        }
+    }
+
     @Test fun titleAndHeroTagChangeDuringTheFocusCall() {
         val selected = item("new")
         val card = View(activity)
@@ -157,6 +179,26 @@ class HomeGhostingTest {
         assertSame(cached, (art.drawable as BitmapDrawable).bitmap)
         assertEquals(1f, art.alpha, 0f)
         assertEquals(1, featureJobs.jobs.size)
+    }
+
+    @Test fun evictedHomeBackdropReturnsAtFullOpacityWithoutAnotherFetch() {
+        val selected = item("cached")
+        val cached = bitmap()
+        cache().resize(cached.byteCount)
+        cache().put(key(selected), cached)
+        call("showFeature", selected)
+        assertSame(cached, (art.drawable as BitmapDrawable).bitmap)
+
+        cache().put("poster", bitmap())
+        assertFalse(cache().snapshot().containsKey(key(selected)))
+        call("showFeature", item("other"))
+        assertNull(art.drawable)
+        val queuedJobs = featureJobs.jobs.size
+
+        call("showFeature", selected)
+        assertSame(cached, (art.drawable as BitmapDrawable).bitmap)
+        assertEquals(1f, art.alpha, 0f)
+        assertEquals(queuedJobs, featureJobs.jobs.size)
     }
 
     @Test fun uncachedBackdropClearsAndStartsItsFadeWhenTheDecodeArrives() {
