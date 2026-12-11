@@ -265,8 +265,23 @@ object P2pEngine {
     fun stats(hash: String): Stats? = runCatching {
         if (base == null) return null
         val (code, answer) = call("GET", "/stats/${hash.lowercase(Locale.ROOT)}", timeoutMs = 3_000)
-        if (code != 200) null else Stats(answer.optInt("peers"), answer.optInt("seeds"), answer.optLong("bytes_per_second"))
+        if (code != 200) null else Stats(answer.optInt("peers"), answer.optInt("seeds"), answer.optLong("bytes_per_second"),
+            answer.optInt("known"), answer.optBoolean("has_info"))
     }.getOrNull()
 
-    data class Stats(val peers: Int, val seeds: Int, val bytesPerSecond: Long)
+    data class Stats(val peers: Int, val seeds: Int, val bytesPerSecond: Long, val known: Int = 0, val hasInfo: Boolean = true) {
+        /** Megabits, the unit internet plans use (a 100 Mbps line is about 12 MB/s). */
+        val speed: String get() {
+            val mbps = bytesPerSecond * 8 / 1_000_000.0
+            return when {
+                mbps >= 10 -> "${mbps.toInt()} Mbps"
+                mbps >= 1 -> String.format(Locale.US, "%.1f Mbps", mbps)
+                else -> "${(mbps * 1000).toInt()} kbps"
+            }
+        }
+        private fun count(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
+        /** While the video starts: who it comes from and how fast. */
+        val loading: String get() = if (peers == 0) "Connecting to the swarm · ${count(known, "peer", "peers")} found"
+            else "${count(peers, "peer", "peers")} · ${count(seeds, "seeder", "seeders")} · $speed"
+    }
 }

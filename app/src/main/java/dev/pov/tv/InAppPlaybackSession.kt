@@ -290,6 +290,8 @@ object InAppPlaybackSession {
         // The loading card's first line: Usenet links report their own steps; the rest name where the video comes from.
         if (saved == null) { if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) UsenetStartTimes.begin() else UsenetStartTimes.cancel() }
         PlaybackStatus.reset(if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) null
+            // P2P: the engine on this device fetches from peers; the player updates this with peers and speed.
+            else if (dev.pov.tv.data.P2pEngine.ADDRESS.matches(sourceUrl)) "Connecting to the swarm…"
             else L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s",
                 debridService?.let(dev.pov.tv.data.DebridServices::name) ?: L10n.tr(R.string.t_status_video_server, "the video server")))
         sourceAddon = saved?.getString("source_addon") ?: intent.getStringExtra("source_addon")

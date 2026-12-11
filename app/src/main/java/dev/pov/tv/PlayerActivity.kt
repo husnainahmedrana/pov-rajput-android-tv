@@ -756,20 +756,15 @@ class PlayerActivity : Activity() {
                 val stats = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.pov.tv.data.P2pEngine.stats(hash) }
                 p2pStatsBusy = false
                 if (stats == null) return@launch hide()
+                // While the video starts, the loading card says where it comes from (peers, seeders, speed).
+                if (streamStarting) PlaybackStatus.stage(stats.loading)
                 if (label.compoundDrawablesRelative[0] == null) {
                     val size = (18 * resources.displayMetrics.density).toInt()
                     androidx.core.content.ContextCompat.getDrawable(this@PlayerActivity, R.drawable.pov_p2p_logo)?.let { icon ->
                         icon.setBounds(0, 0, size, size); label.setCompoundDrawablesRelative(icon, null, null, null)
                     }
                 }
-                // Megabits, the unit internet plans use (100 Mbps line → about 12 MB/s).
-                val mbps = stats.bytesPerSecond * 8 / 1_000_000.0
-                val speed = when {
-                    mbps >= 10 -> "${mbps.toInt()} Mbps"
-                    mbps >= 1 -> String.format(java.util.Locale.US, "%.1f Mbps", mbps)
-                    else -> "${(mbps * 1000).toInt()} kbps"
-                }
-                label.text = "${stats.peers} ${if (stats.peers == 1) "peer" else "peers"}   ·   $speed"
+                label.text = "${stats.peers} ${if (stats.peers == 1) "peer" else "peers"}   ·   ${stats.speed}"
                 label.visibility = View.VISIBLE; space?.visibility = View.VISIBLE
             }
         }

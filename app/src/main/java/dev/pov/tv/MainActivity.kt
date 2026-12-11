@@ -4791,7 +4791,7 @@ class MainActivity : Activity() {
         if (dev.pov.tv.data.P2pEngine.ADDRESS.matches(link.url)) {
             if (!dev.pov.tv.data.P2p.enabled(store) || !dev.pov.tv.data.P2pEngine.available()) { cachedPlayback = null; navigate { showSources(identity) }; return }
             val request = generation
-            val progress = statusBubble(getString(R.string.t_preparing_your_video))
+            val progress = statusBubble("Connecting to the swarm…")
             worker.execute {
                 val fresh = runCatching { dev.pov.tv.data.P2pEngine.reopen(link.url, dev.pov.tv.data.P2p.cacheMb(store)) }
                 runOnUiThread {
@@ -8477,6 +8477,9 @@ class MainActivity : Activity() {
         if (service == null && dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl) && (TorBoxUsenetPlayback.active || TorBoxUsenetPlayback.deepbrid)) {
             playTorBoxUsenet(source, identity, request, progress); return
         }
+        // P2P: the bubble says what the engine is doing (once; the player's loading card then shows peers and speed).
+        if (dev.pov.tv.data.P2p.enabled(store) && dev.pov.tv.data.P2p.playable(source) && (service == dev.pov.tv.data.P2p.ID || !playsAtOnce(source)))
+            progress.text = "Connecting to the swarm…"
         worker.execute {
             try {
                 val prepared = resolver.prepare(source, identity, service)
