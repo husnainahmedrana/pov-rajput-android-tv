@@ -1,0 +1,186 @@
+package dev.pov.tv.data
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.Writer
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * P2P streaming (preview): torrents play straight from other peers through the app's own engine, with no debrid
+ * service. Off by default; turning it on takes a warning and a typed phrase (peers see the device's IP address).
+ */
+object P2p {
+    /** The "service" id P2P plays under (hold-OK menu, player badge, logo). */
+    const val ID = "p2p"
+    /** What the viewer types to turn P2P on. */
+    const val PHRASE = "I UNDERSTAND"
+    private const val ON = "p2p.enabled"
+    private const val CACHE = "p2p.cache_mb"
+    /** Disk the engine may use for pieces; played pieces are dropped first once it's full. */
+    val CACHE_CHOICES = listOf(256, 512, 1024, 2048)
+    const val DEFAULT_CACHE_MB = 512
+
+    fun enabled(store: SecureStore) = store.get(ON) == "true"
+    fun setEnabled(store: SecureStore, on: Boolean) = store.put(ON, if (on) "true" else "false")
+    fun cacheMb(store: SecureStore) = store.get(CACHE).toIntOrNull()?.takeIf { it in CACHE_CHOICES } ?: DEFAULT_CACHE_MB
+    fun setCacheMb(store: SecureStore, mb: Int) { require(mb in CACHE_CHOICES); store.put(CACHE, mb.toString()) }
+
+    /** A torrent link P2P can play: a public torrent (private trackers need their .torrent and passkey). */
+    fun playable(source: SourceItem) = source.directUrl.isEmpty() && Regex("[a-f0-9]{40}").matches(source.infoHash.lowercase(Locale.ROOT)) &&
+        !TorrentFiles.isPrivate(source.infoHash)
+
+    /**
+     * P2P order for the link list: links that play at once (cached, direct) keep their order and come first; then the
+     * torrents that would stream over P2P, most seeders first (unknown counts last). Used only while P2P is on.
+     */
+    fun bySeeders(items: List<SourceItem>, playsAtOnce: (SourceItem) -> Boolean): List<SourceItem> {
+        val (ready, torrents) = items.partition { playsAtOnce(it) || !playable(it) }
+        return ready + torrents.sortedByDescending { it.seeders ?: -1 }
+    }
+}
+
+/** Seeder counts and trackers from add-on links. */
+internal object Seeders {
+    // Torrentio, MediaFusion, Comet and others: "👤 123"; some write "Seeders: 123" or "Seeds 123".
+    private val PERSON = Regex("👤\\s*([0-9][0-9,.]*)")
+    private val WORD = Regex("(?i)(?<![a-z])seed(?:er)?s?\\s*[:=]?\\s*([0-9][0-9,.]*)")
+
+    fun parse(text: String): Int? {
+        val raw = (PERSON.find(text) ?: WORD.find(text))?.groupValues?.get(1) ?: return null
+        return raw.replace(",", "").replace(".", "").toIntOrNull()?.takeIf { it in 0..10_000_000 }
+    }
+
+    /** Stremio `sources`: "tracker:udp://…" entries (the "dht:" ones are implied). */
+    fun trackers(stream: JSONObject): List<String> {
+        val list = stream.optJSONArray("sources") ?: return emptyList()
+        return (0 until minOf(list.length(), 60)).mapNotNull { list.optString(it).takeIf { s -> s.startsWith("tracker:") }?.removePrefix("tracker:") }
+            .filter { it.startsWith("udp://") || it.startsWith("http://") || it.startsWith("https://") }
+    }
+}
+
+/**
+ * The P2P engine: a Go program shipped as `libnabriop2p.so` in the app's native libraries, started on first use. It
+ * serves the playing file over HTTP on 127.0.0.1 with a random token, keeps at most the chosen cache on disk, drops
+ * torrents a few minutes after the last read (no seeding after watching), and exits when the app's process ends
+ * (its stdin closes).
+ */
+object P2pEngine {
+    private const val TAG = "NabrioP2P"
+    @Volatile private var app: Context? = null
+    private var process: Process? = null
+    private var stdin: Writer? = null
+    private var base: String? = null
+    private var token: String = ""
+    private var runningCacheMb = 0
+
+    fun init(context: Context) { if (app == null) app = context.applicationContext }
+
+    /** Whether this build carries the engine (its native library is installed). */
+    fun available(): Boolean = app?.let { File(it.applicationInfo.nativeLibraryDir, "libnabriop2p.so").exists() } == true
+
+    @Synchronized private fun ensure(cacheMb: Int): String {
+        val running = process
+        if (running != null && running.isAlive && base != null && runningCacheMb == cacheMb) return base!!
+        stop()
+        val context = checkNotNull(app) { "P2P engine not ready." }
+        val exe = File(context.applicationInfo.nativeLibraryDir, "libnabriop2p.so")
+        check(exe.exists()) { "This build has no P2P engine." }
+        token = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        val builder = ProcessBuilder(exe.absolutePath)
+        builder.environment().apply {
+            put("P2P_DIR", File(context.cacheDir, "p2p").absolutePath)
+            put("P2P_CACHE_MB", cacheMb.toString())
+            put("P2P_DNS", dnsServers(context).joinToString(","))
+            put("HOME", context.filesDir.absolutePath)
+        }
+        val started = builder.start()
+        val writer = started.outputStream.bufferedWriter()
+        writer.write(token + "\n"); writer.flush()
+        // Its log goes to logcat; an undrained pipe would stall it.
+        Thread({ runCatching { started.errorStream.bufferedReader().forEachLine { Log.d(TAG, it) } } }, "p2p-log").apply { isDaemon = true }.start()
+        val first = java.util.concurrent.FutureTask { started.inputStream.bufferedReader().readLine() }
+        Thread(first, "p2p-start").apply { isDaemon = true }.start()
+        val line = try { first.get(10, TimeUnit.SECONDS) } catch (error: Exception) { started.destroy(); throw IllegalStateException("The P2P engine didn't start.", error) }
+        val address = Regex("^listening (127\\.0\\.0\\.1:\\d+)$").find(line.orEmpty().trim())?.groupValues?.get(1)
+        if (address == null) { started.destroy(); throw IllegalStateException("The P2P engine didn't start: ${line.orEmpty().take(120)}") }
+        process = started; stdin = writer; base = "http://$address"; runningCacheMb = cacheMb
+        Log.i(TAG, "engine started on $address, cache $cacheMb MB")
+        return base!!
+    }
+
+    @Synchronized fun stop() {
+        runCatching { stdin?.close() }
+        process?.let { p -> if (!p.waitFor(1, TimeUnit.SECONDS)) p.destroy() }
+        process = null; stdin = null; base = null
+    }
+
+    private fun dnsServers(context: Context): List<String> = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        cm.getLinkProperties(cm.activeNetwork)?.dnsServers.orEmpty().mapNotNull { it.hostAddress?.substringBefore('%') }
+    }.getOrDefault(emptyList())
+
+    private fun call(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 15_000): Pair<Int, JSONObject> {
+        val address = checkNotNull(base) { "P2P engine not running." }
+        val connection = URL(address + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = method
+            connection.connectTimeout = 5_000; connection.readTimeout = timeoutMs
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
+            val code = connection.responseCode
+            val text = (if (code < 400) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            return code to runCatching { JSONObject(text) }.getOrDefault(JSONObject())
+        } finally { connection.disconnect() }
+    }
+
+    /**
+     * Adds [source]'s torrent, waits for its file list from the swarm (up to 45 s), picks the file for [identity] and
+     * returns the engine's local address for it.
+     */
+    fun prepare(source: SourceItem, identity: PlaybackIdentity, cacheMb: Int): PreparedSource.Direct {
+        val hash = source.infoHash.lowercase(Locale.ROOT)
+        require(Regex("[a-f0-9]{40}").matches(hash)) { "The selected source has no valid torrent hash." }
+        check(!TorrentFiles.isPrivate(hash)) { "Private tracker torrents can't stream over P2P." }
+        ensure(cacheMb)
+        val (code, answer) = call("POST", "/add", JSONObject().put("hash", hash).put("wait_ms", 45_000)
+            .put("trackers", JSONArray(source.trackers)), timeoutMs = 60_000)
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Source preparation cancelled.")
+        check(code == 200) {
+            if (code == 504) "No peers sent this torrent's details in time. Try a link with more seeders."
+            else answer.optString("error").ifBlank { "The P2P engine couldn't add this torrent ($code)." }
+        }
+        val files = answer.optJSONArray("files") ?: JSONArray()
+        val candidates = (0 until files.length()).mapNotNull { files.optJSONObject(it) }
+            .map { VideoCandidate(it.optLong("index"), it.optString("path"), it.optLong("size")) }
+        val chosen = source.fileIndex?.let { index -> EpisodeFilename.videos(candidates).firstOrNull { it.id == index.toLong() } }
+            ?: runCatching { EpisodeFilename.select(candidates, source.title, identity) }.getOrElse { error ->
+                // A film with extras: the largest video is the film.
+                if (identity.type == "series") throw error
+                EpisodeFilename.videos(candidates).maxByOrNull { it.size } ?: throw error
+            }
+        val name = Uri.encode(chosen.name.substringAfterLast('/').ifBlank { "video" })
+        return PreparedSource.Direct("${base}/s/$token/$hash/${chosen.id}/$name", identity, p2p = true)
+    }
+
+    /** Peers and speed for the status line; null when the engine isn't running or doesn't know the torrent. */
+    fun stats(hash: String): Stats? = runCatching {
+        if (base == null) return null
+        val (code, answer) = call("GET", "/stats/${hash.lowercase(Locale.ROOT)}", timeoutMs = 3_000)
+        if (code != 200) null else Stats(answer.optInt("peers"), answer.optInt("seeds"), answer.optLong("bytes_per_second"))
+    }.getOrNull()
+
+    data class Stats(val peers: Int, val seeds: Int, val bytesPerSecond: Long)
+}

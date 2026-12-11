@@ -269,6 +269,7 @@ class Torznab(
                     torrentName = release.title.take(500),
                     sizeBytes = if (episodes != null) release.size?.div(episodes) else release.size,
                     seasonPack = pack, packBytes = release.size.takeIf { pack }, qualityHeight = SourceMetadata.qualityHeight(release.title),
+                    seeders = release.seeders,
                     detail = listOfNotNull("Torznab", release.tracker.takeIf { it.isNotBlank() && !it.equals(indexer.name, true) },
                         release.seeders?.let { L10n.tr(R.string.tz_seeders, "%1\$s seeders", it) }).joinToString(" · "))
             }
@@ -540,7 +541,8 @@ object TorznabSearch {
         indexers.groupBy { if (it.backupOnly) Int.MAX_VALUE else it.priority }.toSortedMap().values.toList()
 
     fun sources(store: SecureStore): List<SourceResolver.IndexerSearch> {
-        if (DebridServices.connected(store).isEmpty()) return emptyList()
+        // Without a debrid service only P2P (when on) can play their torrents.
+        if (DebridServices.connected(store).isEmpty() && !P2p.enabled(store)) return emptyList()
         val indexers = try { TorznabIndexers(store).load().filter { it.enabled } } catch (_: Exception) { emptyList() }
         if (indexers.isEmpty()) return emptyList()
         val agent = UsenetHeaders.query { store.get(it) }

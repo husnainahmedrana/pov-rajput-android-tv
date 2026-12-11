@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nabrio's own P2P mark for torrents streamed by the built-in engine (no debrid): three linked peers in amber, the
+     top one solid. Deliberately not another app's logo. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp" android:height="32dp" android:viewportWidth="32" android:viewportHeight="32">
+    <path android:fillColor="#00000000" android:strokeColor="#F5A623" android:strokeWidth="2.6" android:strokeLineCap="round"
+        android:pathData="M16,8.5 L7.5,23 M16,8.5 L24.5,23 M7.5,23 L24.5,23" />
+    <path android:fillColor="#F5A623"
+        android:pathData="M16,3.5 a5,5 0 1,1 0,10 a5,5 0 1,1 0,-10 z" />
+    <path android:fillColor="#1A1205" android:strokeColor="#F5A623" android:strokeWidth="2.6"
+        android:pathData="M7.5,18.5 a4.5,4.5 0 1,1 0,9 a4.5,4.5 0 1,1 0,-9 z" />
+    <path android:fillColor="#1A1205" android:strokeColor="#F5A623" android:strokeWidth="2.6"
+        android:pathData="M24.5,18.5 a4.5,4.5 0 1,1 0,9 a4.5,4.5 0 1,1 0,-9 z" />
+</vector>

@@ -110,6 +110,10 @@ data class SourceItem(
     val packBytes: Long? = null,
     /** The season pack already being watched (SeasonPackMemory): offered first, played with no new search or NZB. */
     val continuePack: Boolean = false,
+    /** A torrent's seeders as its add-on or indexer reported them (Torrentio's "👤 123", Torznab's seeders); null when unknown. */
+    val seeders: Int? = null,
+    /** Trackers the add-on named for this torrent (Stremio `sources`: "tracker:udp://…"), handed to the P2P engine. */
+    val trackers: List<String> = emptyList(),
 )
 
 /** One subtitle an add-on attached to a stream: its address, language code and the add-on it came from. */
@@ -133,7 +137,9 @@ sealed interface PreparedSource {
     val identity: PlaybackIdentity
 
     data class Direct(val url: String, override val identity: PlaybackIdentity,
-                      val headers: Map<String, String> = emptyMap()) : PreparedSource
+                      val headers: Map<String, String> = emptyMap(),
+                      /** Streamed by the app's own P2P engine (a torrent with no debrid). */
+                      val p2p: Boolean = false) : PreparedSource
 
     data class OffcloudFiles(
         val requestId: String?,

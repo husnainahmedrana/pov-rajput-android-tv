@@ -319,6 +319,7 @@ class MainActivity : Activity() {
             if (intent.getBooleanExtra("clear_artwork_cache", false)) java.io.File(cacheDir, "artwork-http").deleteRecursively()
         }
         ArtworkClient.init(this)
+        dev.pov.tv.data.P2pEngine.init(this)
         val debug = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val sourcePreview = debug && intent.getBooleanExtra("source_choice_preview", false)
         publicPreview = debug && (intent.getBooleanExtra("public_preview", false) || sourcePreview)
@@ -7434,7 +7435,10 @@ class MainActivity : Activity() {
         val order = connected.joinToString(" → ") { DebridServices.name(it) }
         // Without a debrid service, addons can still supply direct links; torrents are left out.
         val artShown = flix && heroBackdrop.visibility == View.VISIBLE
-        val id = page(identity.title + suffix, if (connected.isEmpty()) getString(R.string.t_direct_links_only_torrent_sources_need) else getString(R.string.t_cached_source_priority_x, order))
+        val p2pOn = dev.pov.tv.data.P2p.enabled(store)
+        val id = page(identity.title + suffix, if (connected.isEmpty() && !p2pOn) getString(R.string.t_direct_links_only_torrent_sources_need)
+            else if (connected.isEmpty()) "Torrents stream over P2P · most seeders first"
+            else getString(R.string.t_cached_source_priority_x, order) + if (p2pOn) " → P2P" else "")
         sourcesBackdrop(identity, keep = artShown)
         // The title's runtime (for each link's estimated bitrate) loads alongside the source search, which takes far
         // longer, so it is ready when the list appears however the sources were opened.
@@ -7800,7 +7804,7 @@ class MainActivity : Activity() {
         }
         val settled = search == null || search.finished
         val connected = DebridServices.connected(store)
-        val directOnly = connected.isEmpty()
+        val directOnly = connected.isEmpty() && !dev.pov.tv.data.P2p.enabled(store)
         val checkOnPlay = connected.filter { it in LinkDebrids.CHECK_ON_PLAY }
         // Hide uncached links: only links known not to be cached go; Real-Debrid-style services can't tell, so theirs stay.
         val hideUncached = store.get(HIDE_UNCACHED) == "true" && checkOnPlay.isEmpty()
@@ -7889,6 +7893,8 @@ class MainActivity : Activity() {
         val sortedOrder = playable.distinctBy(TvChoiceKeys::source).let { unique -> languages?.sorted(unique, sorting.order) ?: sorting.order.sorted(unique) }.let(::cachedFirst)
             .let { all -> overLimit?.let { over -> all.filterNot(over) + all.filter(over) } ?: all }
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
+            // P2P on: torrents that would stream from peers go by seeders, most first (links that play at once stay first).
+            .let { all -> if (dev.pov.tv.data.P2p.enabled(store)) dev.pov.tv.data.P2p.bySeeders(all, ::playsAtOnce) else all }
         // Logcat (PovSourceOrder): the first links and the languages read from each, and any link in the audio language
         // that went down because this device can't play it or it is over the auto-play limit.
         languages?.let { order -> runCatching {
@@ -7921,7 +7927,12 @@ class MainActivity : Activity() {
         val chipKeys = HashMap<View, String?>()
         val proxySettings = MediaFlowProxy(store).load().takeIf { it.ready }
         val logoCache = HashMap<SourceItem, Pair<List<Int>, Set<Int>>>()
-        fun rowLogos(source: SourceItem) = logoCache.getOrPut(source) { PlaybackDebrid.rowLogos(source, checkOnPlay, proxySettings) }
+        val p2pRows = dev.pov.tv.data.P2p.enabled(store)
+        fun rowLogos(source: SourceItem) = logoCache.getOrPut(source) {
+            PlaybackDebrid.rowLogos(source, checkOnPlay, proxySettings).let { (logos, faded) ->
+                if (p2pRows && !playsAtOnce(source) && dev.pov.tv.data.P2p.playable(source)) (logos + R.drawable.pov_p2p_logo) to faded else logos to faded
+            }
+        }
         // Check-on-play services shown as "~N": their chip lists the torrents they would try.
         val tryChips = mutableSetOf<String>()
         fun wouldTry(source: SourceItem, service: String) = source.directUrl.isEmpty() && source.infoHash.isNotBlank() && service !in source.cachedServices &&
@@ -8022,6 +8033,9 @@ class MainActivity : Activity() {
             // Only the badges, the release name and the source's own name: the scrapers' extra lines are left out.
             choices.addChoice(TvChoiceRow(this, TvChoiceKeys.source(source), SourceBadges.name(source), SourceBadges.origin(source),
                 limitNote.removePrefix(" · "), theme.palette, SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true).let { badges ->
+                    if (p2pRows && source.seeders != null && !playsAtOnce(source) && dev.pov.tv.data.P2p.playable(source))
+                        badges + SourceBadge("👤 ${source.seeders}", SourceBadgeTone.SOURCE) else badges
+                }.let { badges ->
                     if (source !== lastMatch?.first) badges
                     else listOf(SourceBadge(getString(R.string.t_last_played_badge), SourceBadgeTone.LANGUAGE)) + badges
                 },
@@ -8163,7 +8177,8 @@ class MainActivity : Activity() {
         val sorting = SourceSortPreferences(this)
         val fit = DeviceVideoSupport.caps()
         val rules = sorting.rules
-        val playable = (if (connected.isEmpty()) sources.filter { it.directUrl.isNotEmpty() } else sources)
+        val p2pOn = dev.pov.tv.data.P2p.enabled(store)
+        val playable = (if (connected.isEmpty() && !p2pOn) sources.filter { it.directUrl.isNotEmpty() } else sources)
             .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
             .let { all -> if (LowQualityReleases.hidden(store)) all.filterNot(LowQualityReleases::matches) else all }
             .let { all -> RealDebridFilter.visible(all, connected) }
@@ -8175,6 +8190,7 @@ class MainActivity : Activity() {
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
             .let { all -> SourceSortPreferences.bestPerQuality(all, sorting.bestPerQuality) }
             .let { all -> playable.filter { it.continuePack }.take(1).let { pack -> pack + all.filterNot { it.continuePack } } }
+            .let { all -> if (p2pOn) dev.pov.tv.data.P2p.bySeeders(all, ::playsAtOnce) else all }
     }
 
     /**
@@ -8210,7 +8226,7 @@ class MainActivity : Activity() {
      * cached on (the preferred one first), then the connected services that can only check when played.
      */
     private fun debridMenu(source: SourceItem, identity: PlaybackIdentity, checkOnPlay: List<String>): Boolean {
-        val options = PlaybackDebrid.choices(source, checkOnPlay).map { (service, label) -> label to { resolve(source, identity, service) } } +
+        val options = PlaybackDebrid.choices(source, checkOnPlay, dev.pov.tv.data.P2p.enabled(store)).map { (service, label) -> label to { resolve(source, identity, service) } } +
             downloadChoices(source)
         if (options.isEmpty()) return false
         holdMenu(getString(R.string.t_play_with), options)
@@ -8300,6 +8316,8 @@ class MainActivity : Activity() {
             }
             return
         }
+        // P2P on: an uncached torrent streams from peers at once (a cloud download stays in the hold-OK menu).
+        if (dev.pov.tv.data.P2p.enabled(store) && dev.pov.tv.data.P2p.playable(source)) { resolve(source, identity, dev.pov.tv.data.P2p.ID); return }
         val service = DebridServices.connected(store).firstOrNull { it in DebridServices.TRANSFERS }
         // Deepbrid (no library here): the torrent is added and left downloading there, to play again when it's done.
         if (service == null && "deepbrid" in DebridServices.connected(store) && source.infoHash.isNotBlank()) {
@@ -8354,7 +8372,7 @@ class MainActivity : Activity() {
                             prepared == null -> {
                                 val tried = minOf(candidates.count { it.infoHash.isNotBlank() }, LinkDebrids.checkLimit(resolver.checkOnPlayServices()))
                                 toast(getString(R.string.t_none_of_the_first_x_links, tried))
-                                if (picked != null && DebridServices.connected(store).any { it in DebridServices.TRANSFERS || it == "deepbrid" }) offerTransfer(picked, identity)
+                                if (picked != null && (dev.pov.tv.data.P2p.enabled(store) || DebridServices.connected(store).any { it in DebridServices.TRANSFERS || it == "deepbrid" })) offerTransfer(picked, identity)
                                 focusAfterRender(request)
                             }
                             else -> { (prepared.source ?: picked)?.let { if (picked != null) rememberPick(identity, it) else rememberAuto(identity, it) }; nextLinkNote(picked, prepared); if (prepared.files.size == 1) playLinkFile(prepared, prepared.files.single()) else navigate { linkFiles(prepared) } }
@@ -8436,10 +8454,13 @@ class MainActivity : Activity() {
                     if (request == generation && !isFinishing && !isDestroyed) {
                         resolvingGeneration = null; progress.end()
                         // A scraper's torrent played by POV's own debrid: the scraper's logo goes before the service's in the player.
-                        playingAddon = if (prepared is PreparedSource.Direct) PlaybackDebrid.tag(source) else source.scraper
+                        val p2pPlay = prepared is PreparedSource.Direct && prepared.p2p
+                        playingAddon = if (p2pPlay) listOfNotNull(PlaybackDebrid.P2P, source.scraper).joinToString("|")
+                            else if (prepared is PreparedSource.Direct) PlaybackDebrid.tag(source) else source.scraper
                         playingIptv = source.providerId.startsWith("iptv-")
                         playingSourceName = if (playingIptv) source.provider else ""
-                        playingOrigin = MediaFlowProxy.Origin.of(source).encode()
+                        // A P2P stream is a local address: never through MediaFlow.
+                        playingOrigin = if (p2pPlay) "" else MediaFlowProxy.Origin.of(source).encode()
                         playingSubtitles = source.subtitles
                         when (prepared) {
                             is PreparedSource.Direct -> play(prepared.url, prepared.identity.title, prepared.identity,
@@ -11184,6 +11205,7 @@ class MainActivity : Activity() {
             settingsToggle(kinds, getString(R.string.iptv_vod_links), getString(R.string.iptv_vod_links_hint), IptvAccounts.vodOn(store)) { on ->
                 store.put(IptvAccounts.VOD_OFF, if (on) "false" else "true")
             }
+            p2pSettings()
             val sources = settingsGroup(getString(R.string.t_sources), "library")
             val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
             settingsRow(sources, getString(R.string.t_debrid_services), if (linkedDebrids.isEmpty()) getString(R.string.t_none_connected) else getString(R.string.t_x_of_x_on, activeDebrids.size, linkedDebrids.size),
@@ -12237,6 +12259,61 @@ class MainActivity : Activity() {
     private var settingsReturnScroll = 0
 
     /** Rebuilds Settings after a change, returning focus and scroll to the row the viewer was on. */
+    /**
+     * Settings → Sources → P2P streaming (preview): torrents stream from other peers through the app's own engine, with
+     * no debrid. Off by default; turning it on shows a warning and asks for a typed phrase, because peers see this
+     * device's IP address.
+     */
+    private fun p2pSettings() {
+        val card = settingsGroup("P2P streaming · preview", "library")
+        if (!dev.pov.tv.data.P2pEngine.available()) {
+            settingsRow(card, "P2P streaming", "Not in this build", "This build doesn't include the P2P engine.") {}
+            return
+        }
+        val on = dev.pov.tv.data.P2p.enabled(store)
+        settingsRow(card, "P2P streaming", if (on) getString(R.string.t_on) else getString(R.string.t_off),
+            "Plays torrents straight from other peers when no debrid service has them. Links are sorted by seeders.",
+            status = on) {
+            if (on) confirm("Turn P2P streaming off? Torrents will need a debrid service again.") {
+                dev.pov.tv.data.P2p.setEnabled(store, false); dev.pov.tv.data.P2pEngine.stop(); refreshSettings()
+            } else p2pWarning()
+        }
+        val cache = dev.pov.tv.data.P2p.cacheMb(store)
+        settingsRow(card, "P2P cache", "$cache MB",
+            "Disk the engine may use while you watch. Played parts are removed first; nothing stays after you stop.") {
+            holdMenu("P2P cache", dev.pov.tv.data.P2p.CACHE_CHOICES.map { mb ->
+                "$mb MB" + (if (mb == cache) " · current" else "") + (if (mb == dev.pov.tv.data.P2p.DEFAULT_CACHE_MB) " · default" else "") to {
+                    dev.pov.tv.data.P2p.setCacheMb(store, mb); refreshSettings()
+                }
+            })
+        }
+    }
+
+    /** The warning before P2P goes on, then the typed phrase. */
+    private fun p2pWarning() {
+        AlertDialog.Builder(this).setTitle("Before you turn on P2P")
+            .setMessage("P2P streaming downloads the video from other people's devices and uploads parts of it to them while you watch.\n\n" +
+                "• Everyone in the swarm can see your IP address.\n" +
+                "• Sharing copyrighted videos may be illegal where you live; you are responsible for what you play.\n" +
+                "• Use a VPN on this device if you want your address hidden.\n" +
+                "• It uses your internet connection for uploads while playing.")
+            .setPositiveButton(getString(R.string.t_continue)) { _, _ -> p2pPhrase() }
+            .setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    private fun p2pPhrase() {
+        val input = TvEditText(this).apply { hint = dev.pov.tv.data.P2p.PHRASE; setSingleLine() }
+        val dialog = AlertDialog.Builder(this).setTitle("Type ${dev.pov.tv.data.P2p.PHRASE} to turn on P2P").setView(input)
+            .setPositiveButton("Turn on", null).setNegativeButton(getString(R.string.t_cancel), null).show()
+        fun submit() {
+            if (input.text.toString().trim().equals(dev.pov.tv.data.P2p.PHRASE, ignoreCase = true)) {
+                dev.pov.tv.data.P2p.setEnabled(store, true); dialog.dismiss(); toast("P2P streaming is on"); refreshSettings()
+            } else { input.error = "Type ${dev.pov.tv.data.P2p.PHRASE} exactly"; input.requestFocus() }
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
+        input.setOnEditorActionListener { _, _, _ -> submit(); true }
+    }
+
     private fun refreshSettings() {
         // While a dialog is open the page has no focused row, so fall back to the row that opened it.
         val focused = focusController.focusedIndex()

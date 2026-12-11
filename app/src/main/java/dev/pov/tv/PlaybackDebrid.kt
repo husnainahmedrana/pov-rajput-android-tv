@@ -21,12 +21,14 @@ internal object PlaybackDebrid {
     const val CNCVERSE = AddonBadges.CNCVERSE
     const val PLAVIO = AddonBadges.PLAVIO
     const val AIOSTREAMS = AddonBadges.AIOSTREAMS
+    /** A torrent streamed by the app's own P2P engine (no debrid). */
+    const val P2P = dev.pov.tv.data.P2p.ID
     private val ADDONS = AddonBadges.IDS
     /** The add-on badge of a direct link: from the add-on's address (see AddonBadges), else its name. */
     fun addon(source: SourceItem): String? = source.addon ?: if (source.directUrl.isNotEmpty()) AddonBadges.of("", source.provider) else null
     /** A logo id's name; unknown ids give the id itself. */
     fun describe(id: String) = label(id)
-    private fun label(id: String) = when (id) { EASYNEWS -> "Easynews"; dev.pov.tv.data.MediaFlowProxy.LOGO -> "MediaFlow Proxy"; PENGUPLAY -> "PenguPlay"; CNCVERSE -> "CNCVerse"; AddonBadges.IPTV -> "IPTV"; PLAVIO -> "PlavioHD"; AIOSTREAMS -> "AIOStreams"; AddonBadges.ALTMOUNT -> "AltMount"; AddonBadges.STREAMNZB -> "StreamNZB"; AddonBadges.DEBRIDIO -> "Debridio"; AddonBadges.TORRENTIO -> "Torrentio"; AddonBadges.COMET -> "Comet"; AddonBadges.METEOR -> "Meteor"; AddonBadges.STREMTHRU -> "StremThru"; AddonBadges.JACKETT -> "Jackett"; AddonBadges.PROWLARR_TORZNAB -> "Prowlarr";in AddonBadges.NEWS_PROVIDER_IDS -> AddonBadges.NEWS_PROVIDERS.first { it.first == id }.second
+    private fun label(id: String) = when (id) { EASYNEWS -> "Easynews"; P2P -> "P2P"; dev.pov.tv.data.MediaFlowProxy.LOGO -> "MediaFlow Proxy"; PENGUPLAY -> "PenguPlay"; CNCVERSE -> "CNCVerse"; AddonBadges.IPTV -> "IPTV"; PLAVIO -> "PlavioHD"; AIOSTREAMS -> "AIOStreams"; AddonBadges.ALTMOUNT -> "AltMount"; AddonBadges.STREAMNZB -> "StreamNZB"; AddonBadges.DEBRIDIO -> "Debridio"; AddonBadges.TORRENTIO -> "Torrentio"; AddonBadges.COMET -> "Comet"; AddonBadges.METEOR -> "Meteor"; AddonBadges.STREMTHRU -> "StremThru"; AddonBadges.JACKETT -> "Jackett"; AddonBadges.PROWLARR_TORZNAB -> "Prowlarr";in AddonBadges.NEWS_PROVIDER_IDS -> AddonBadges.NEWS_PROVIDERS.first { it.first == id }.second
         in AddonBadges.INDEXER_NAMES -> AddonBadges.INDEXER_NAMES.getValue(id)
         // Never crash on a logo id without a name (it only feeds the spoken description).
         else -> if (id in DebridServices.IDS) DebridServices.name(id) else id }
@@ -40,6 +42,7 @@ internal object PlaybackDebrid {
         "alldebrid" -> R.drawable.pov_alldebrid_logo
         "premiumize" -> R.drawable.pov_premiumize_logo
         "torrin" -> R.drawable.pov_torrin_logo
+        P2P -> R.drawable.pov_p2p_logo
         EASYNEWS -> R.drawable.pov_easynews_logo
         PENGUPLAY -> R.drawable.pov_penguplay_logo
         dev.pov.tv.data.MediaFlowProxy.LOGO -> R.drawable.pov_mediaflow_logo
@@ -155,13 +158,14 @@ internal object PlaybackDebrid {
         val more = addon?.substringAfter('|', "").orEmpty().split(',').filter { it.matches(Regex("[a-z]+")) }
         // A scraper's torrent played on the viewer's debrid: the scraper's logo first, then the service's (Torrentio · TorBox).
         val scraperLead = tagged?.takeIf { it in AddonBadges.SCRAPERS && normalize(service) != null }
-        val id = scraperLead ?: normalize(service) ?: EASYNEWS.takeIf { Easynews.isHost(url) } ?: tagged?.takeIf { it in ADDONS || it in DebridServices.IDS }
+        val id = (if (tagged == P2P) P2P else null) ?: scraperLead ?: normalize(service) ?: EASYNEWS.takeIf { Easynews.isHost(url) } ?: tagged?.takeIf { it in ADDONS || it in DebridServices.IDS }
         val badge = root.findViewById<android.view.ViewGroup>(R.id.pov_debrid_badge)
         badge.visibility = if (id == null) View.GONE else View.VISIBLE
         // AIOStreams shows only logos (its own, the news provider or debrid, the indexer), no words.
         val logosOnly = AddonBadges.usenet(id) && id == tagged
         // The tag's extra logos (news provider, indexer, or the debrid service behind an add-on's link) follow its own.
-        val extras = if (scraperLead != null) (listOfNotNull(normalize(service)) + more).distinct().filter { it != id }
+        val extras = if (id == P2P) more.filter { it != P2P }
+            else if (scraperLead != null) (listOfNotNull(normalize(service)) + more).distinct().filter { it != id }
             else if (id == tagged) more.filter { it != id } else emptyList()
         val label = if (id == null) "" else label(id)
         root.findViewById<TextView>(R.id.pov_debrid_name).apply {
@@ -195,10 +199,12 @@ internal object PlaybackDebrid {
      * Streams panel), as (service id, label): the services it is cached on (the preferred one first), then the connected
      * services that can only check when played. Empty for direct links.
      */
-    fun choices(source: SourceItem, checkOnPlay: List<String>): List<Pair<String, String>> {
+    fun choices(source: SourceItem, checkOnPlay: List<String>, p2p: Boolean = false): List<Pair<String, String>> {
         if (source.directUrl.isNotEmpty() || source.infoHash.isBlank()) return emptyList()
         val cached = source.cachedServices.distinct()
+        val seeds = source.seeders?.let { " · $it seeders" }.orEmpty()
         return cached.mapIndexed { index, service -> service to "Play with ${DebridServices.name(service)}${if (index == 0) " · preferred" else ""}" } +
-            checkOnPlay.filterNot { it in cached }.map { service -> service to "Try ${DebridServices.name(service)} · checks when played" }
+            checkOnPlay.filterNot { it in cached }.map { service -> service to "Try ${DebridServices.name(service)} · checks when played" } +
+            listOfNotNull((P2P to "Play with P2P · from peers$seeds").takeIf { p2p && dev.pov.tv.data.P2p.playable(source) })
     }
 }

@@ -26,7 +26,9 @@ class SourceResolver internal constructor(
     private val kindOn: (String) -> Boolean = { true },
     /** The kinds of link an add-on gave last time (null: not known yet), and where a new answer's kinds are kept. */
     private val seenKinds: (SourceProvider) -> Set<String>? = { null },
-    private val rememberKinds: (SourceProvider, Set<String>) -> Unit = { _, _ -> }
+    private val rememberKinds: (SourceProvider, Set<String>) -> Unit = { _, _ -> },
+    /** P2P streaming when the viewer turned it on (null when off): plays a torrent with the app's own engine. */
+    private val p2p: () -> ((SourceItem, PlaybackIdentity) -> PreparedSource)? = { null }
 ) {
     class IndexerSearch(val id: String, val name: String,
                         /** Searched only when every other source has answered (or run out of time) with no links at all. */
@@ -50,7 +52,8 @@ class SourceResolver internal constructor(
         indexers = { (if (SourceKinds.enabled(store, SourceKinds.USENET)) UsenetSearch.sources(store) else emptyList()) +
             (if (SourceKinds.enabled(store, SourceKinds.DEBRID)) TorznabSearch.sources(store) else emptyList()) },
         kindOn = { SourceKinds.enabled(store, it) },
-        seenKinds = { SourceKinds.seen(store, it.id) }, rememberKinds = { provider, kinds -> SourceKinds.remember(store, provider.id, kinds) })
+        seenKinds = { SourceKinds.seen(store, it.id) }, rememberKinds = { provider, kinds -> SourceKinds.remember(store, provider.id, kinds) },
+        p2p = { if (P2p.enabled(store) && SourceKinds.enabled(store, SourceKinds.DEBRID)) { source, identity -> P2pEngine.prepare(source, identity, P2p.cacheMb(store)) } else null })
     fun sources(identity: PlaybackIdentity): List<SourceItem> = search(identity).items
 
     internal data class SearchResult(val items: List<SourceItem>, val unavailableProviders: List<String>, val lateProviders: List<String> = emptyList(),
@@ -273,7 +276,9 @@ class SourceResolver internal constructor(
                     linkAddon == AddonBadges.STREAMNZB && STREAMNZB_LIBRARY.containsMatchIn(description) ||
                     linkAddon == AddonBadges.ALTMOUNT && ALTMOUNT_LIBRARY.containsMatchIn("${stream.optString("name")} $description"),
                 detail = listOf(stream.optString("name"), description.lineSequence().drop(1).joinToString(" · "))
-                    .filter { it.isNotBlank() }.joinToString(" · ").take(800))
+                    .filter { it.isNotBlank() }.joinToString(" · ").take(800),
+                seeders = if (hash.isBlank()) null else Seeders.parse("${stream.optString("name")}\n$description"),
+                trackers = if (hash.isBlank()) emptyList() else Seeders.trackers(stream))
         }
     }
 
@@ -384,7 +389,12 @@ class SourceResolver internal constructor(
         }
         val hash = source.infoHash.lowercase(Locale.ROOT)
         require(HASH.matches(hash)) { "The selected source has no valid torrent hash." }
+        val p2pPlay = p2p()?.takeIf { P2p.playable(source) }
+        // Picked by hand from the hold-OK menu ("Play with P2P").
+        if (only == P2p.ID) return checkNotNull(p2pPlay) { "P2P streaming is off or can't play this link." }(source, identity)
         val services = activeServices()
+        // No debrid service: P2P, when on, plays every torrent.
+        if (services.isEmpty() && p2pPlay != null) return p2pPlay(source, identity)
         check(services.isNotEmpty()) { L10n.tr(R.string.t_connect_a_debrid_service_in_settings_2, "Connect a debrid service in Settings first.") }
         if (only != null) {
             check(only in services) { L10n.tr(R.string.t_connect_x_in_settings_first, "Connect %1\$s in Settings first.", DebridServices.name(only)) }
@@ -415,6 +425,9 @@ class SourceResolver internal constructor(
             catch (error: java.util.concurrent.CancellationException) { throw error }
             catch (error: Exception) { if (failure == null) failure = error }
         }
+        // Not cached on any connected service (or they failed): P2P plays it instead of a cloud download, unless the
+        // viewer asked for that download ("Download on …" sets downloadService).
+        if (p2pPlay != null && source.downloadService == null) return p2pPlay(source, identity)
         failure?.let { throw it }
         check(!source.cached) { L10n.tr(R.string.t_this_source_is_no_longer_cached_2, "This source is no longer cached on your connected services. Refresh sources before starting a cloud download.") }
         check(availability.none { it.failed }) { L10n.tr(R.string.t_cache_availability_could_not_be_verified, "Cache availability could not be verified. Try again before starting a download.") }
