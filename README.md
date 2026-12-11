@@ -11,7 +11,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 ![Android TV 8.0+](https://img.shields.io/badge/Android%20TV-8.0%2B-3DDC84)
 
-**A native Android TV app for streaming your Offcloud and TorBox cloud, with a cinematic *Flix* interface, TMDB or Cinemeta catalogs, WeTrakr or Simkl tracking and a fast Media3 player.** Kodi is not required.
+**A free, open-source streaming app for Android TV and phones: your debrid services, Usenet, Stremio add-ons, IPTV and Live TV, and torrents straight from peers, with a cinematic *Flix* interface, WeTrakr, Trakt or Simkl tracking and a player built for the remote.** Kodi is not required.
 
 ![Flix home: a living backdrop, rotating feature and Top 10 shelves](docs/screenshots/tv-home.jpg)
 
@@ -23,21 +23,28 @@ This is **Rajput's Android TV edition**, forked from [MM-482/pov-android-tv](htt
 
 - **Flix interface** — a living backdrop that follows whatever you focus, title logos, a feature that rotates through the Top 10 every five seconds, numbered Top 10 shelves and a menu that stays hidden until you need it.
 - **Smooth on modest TV hardware** — shelves draw only what is on screen, artwork is sized to its card and decoded off the UI thread, and the backdrop is a single pre-shaded image. Measured on an onn 4K box, janky frames fell from 55% to under 10%.
+- **Live TV and IPTV** — add an M3U playlist or Xtream login: channels with their logos, a scrolling **TV Guide** (what's on now and next), channel up and down while you watch, favourite channels and categories, and your provider's films and shows as a library and as links.
+- **P2P streaming (preview)** — torrents play straight from other peers when no debrid service has them, sorted by live seeder counts, with peers and speed in the player. Off by default; turn it on in Settings → Sources → P2P streaming.
+- **Two player engines** — Media3 or mpv, audio passthrough, Dolby Vision on more TVs, or hand any link to your own external player with progress kept.
+- **"You're watching" when you pause** — the picture dims and shows the title's logo, the episode, synopsis and cast. With your free MDBList key, ratings show with the IMDb, TMDB, Trakt, Letterboxd and Rotten Tomatoes logos.
+- **AI search** — describe what you want to watch in your own words ("the movie where they steal dreams"), with your own Gemini, Claude, ChatGPT or OpenAI-compatible key.
+- **More rows on Home** — Up Next, MDBList lists, your add-ons' catalogs and IPTV films and shows, all in the order you choose.
+- **Cast from the phone** — cast from the phone app, with a remote for seeking, subtitles and audio.
 - **TMDB, Queued Up or Cinemeta catalogs** — Top 10 shelves follow a daily trending chart (TMDB Trending Today with your own free TMDB key, Queued Up's global trending without one), with Latest Releases from Queued Up, *Now Playing in Cinemas* (in your chosen country) and Popular rows. Movies and Shows double as **Discover**: sort by Popular, Top rated or Newest and filter by genre.
 - **Your own catalog add-ons and Home order** — add Stremio catalog add-ons such as AIOMetadata as Home rows, and reorder or hide every row after Top 10 in Settings → Home rows. *See all* pages through a row's whole catalog.
 - **Play that just works** — Play searches every enabled source provider, checks your debrid caches in parallel and starts the best playable link, resuming where you left off. Continue Watching resumes instantly from the last link (kept 24 hours).
 - **A player built for the remote** — one-second precision seeking that accelerates the longer you hold, an *Ends at* clock, a Stremio-style loading splash, a **Streams** panel to switch links mid-movie, one Audio & Subtitles menu with volume boost, playback speed (one press steps 1× → 1.25× → 1.5× → 1.75× → 2×, hold OK for 0.5×–2×; pitch kept) and FFmpeg software decoding for Dolby and DTS audio.
 - **Seven languages** — English, Español, Français, Deutsch, Italiano, Português and Nederlands for every menu, setting and message (Settings → Home & appearance → Language, or your device language).
-- **Usenet indexer priorities** — NZBHydra2-style search order: indexers with the same priority are searched together, the next priority only when the links so far fall short, backups only when nothing was found, with daily search and grab limits for free tiers.
+- **Usenet, built in** — stream straight from your own news provider: RAR sets, 7z archives, archives inside archives and whole season packs, with automatic fallback to the next link, a stats page for your providers and indexers, and NZBHydra2-style search order: indexers with the same priority are searched together, the next priority only when the links so far fall short, backups only when nothing was found, with daily search and grab limits for free tiers.
 - **Torznab: your own Jackett and Prowlarr** — add Jackett, your Prowlarr's torrent indexers or any Torznab address (such as a Comet or StremThru instance); their torrents join the link list, play through your debrid services and show the Jackett, Prowlarr, Comet or StremThru logo.
 - **Sensible defaults** — bold subtitles on a transparent background, 3% above the bottom, English subtitles and audio.
-- **Your library as posters** — Offcloud and TorBox downloads appear as artwork cards matched from their filenames.
+- **Your library as posters** — Offcloud, TorBox and Premiumize downloads appear as artwork cards matched from their filenames.
 - **Voice search** — speak a title; the words appear as you talk and results open when you stop.
-- **Private by design** — every key and token is entered on your device and stored with Android Keystore encryption. Nothing personal is bundled in the source or APK; the only built-in value is the app's public WeTrakr app Client ID.
+- **Private by design** — every key and token is entered on your device and stored with Android Keystore encryption. Nothing personal is bundled in the source or APK; the only built-in values are the app's public WeTrakr, Trakt and Simkl Client IDs.
 
 ## Screenshots
 
-Captured on an onn 4K box and an Android phone. Every link, file and watch progress here is a made-up example; the catalogs, artwork and cast are real.
+Captured on an onn 4K box and an Android phone. Every link, file and watch progress here is a made-up example, and so are the TV Guide listings; the catalogs, artwork, cast and channel names are real.
 
 | Links with every service's logo | Player badges |
 | --- | --- |
@@ -47,6 +54,10 @@ Captured on an onn 4K box and an Android phone. Every link, file and watch progr
 | --- | --- |
 | ![Player badges for HEVC, Dolby Vision and HDR10+](docs/screenshots/tv-player-hdr.jpg) | ![Player badges for Atmos, TrueHD and 7.1](docs/screenshots/tv-player-audio.jpg) |
 
+| Live TV | TV Guide |
+| --- | --- |
+| ![Live TV channels as cards with what's on now](docs/screenshots/tv-live.jpg) | ![TV Guide with channel logos and what's on](docs/screenshots/tv-live-guide.jpg) |
+
 | Continue Watching | Movie details with cast |
 | --- | --- |
 | ![Home with Continue Watching cards](docs/screenshots/tv-home-continue.jpg) | ![Movie details with cast](docs/screenshots/tv-details-movie.jpg) |
@@ -55,17 +66,19 @@ Captured on an onn 4K box and an Android phone. Every link, file and watch progr
 | --- | --- |
 | ![Show details with episodes](docs/screenshots/tv-details-show.jpg) | ![Search results](docs/screenshots/tv-search.jpg) |
 
-| Settings |
-| --- |
-| ![Settings with section tabs](docs/screenshots/tv-settings.jpg) |
+| "You're watching" when you pause | Settings |
+| --- | --- |
+| ![You're watching screen over a paused video, with the cast](docs/screenshots/tv-pause.jpg) | ![Settings with section tabs](docs/screenshots/tv-settings.jpg) |
 
 ### On a phone
 
-| Home | Links | Movie details | Show details | Search |
-| --- | --- | --- | --- | --- |
-| ![Phone home with Continue Watching](docs/screenshots/phone-home-continue.jpg) | ![Phone link list with logos and badges](docs/screenshots/phone-links.jpg) | ![Phone movie details with cast](docs/screenshots/phone-details-movie.jpg) | ![Phone show details with cast](docs/screenshots/phone-details-show.jpg) | ![Phone search results](docs/screenshots/phone-search.jpg) |
+| Home | Links | Movie details | Show details | Search | Live TV |
+| --- | --- | --- | --- | --- | --- |
+| ![Phone home with Continue Watching](docs/screenshots/phone-home-continue.jpg) | ![Phone link list with logos and badges](docs/screenshots/phone-links.jpg) | ![Phone movie details with cast](docs/screenshots/phone-details-movie.jpg) | ![Phone show details with cast](docs/screenshots/phone-details-show.jpg) | ![Phone search results](docs/screenshots/phone-search.jpg) | ![Phone Live TV channels](docs/screenshots/phone-live.jpg) |
 
 ![Phone player in landscape with logos and badges](docs/screenshots/phone-player.jpg)
+
+![Phone "You're watching" screen when paused](docs/screenshots/phone-pause.jpg)
 
 ![Animated Nabrio launch splash](docs/screenshots/splash.jpg)
 
@@ -75,10 +88,12 @@ Captured on an onn 4K box and an Android phone. Every link, file and watch progr
    - <img src="docs/downloader.png" alt="Downloader" width="20" height="20" align="top"> **Downloader codes** (in the free [Downloader](https://www.aftvnews.com/downloader/) app by AFTVnews): **TV `9523728`** · **Phone `9284921`**
    - **Android TV / Google TV:** `Nabrio-TV.apk` (package `dev.pov.tv.rajput`). `POV-Rajput-TV.apk` and `POV-Rajput-release.apk` are the same file under its older names.
    - **Phones:** `Nabrio-Mobile.apk` (package `dev.pov.rajput.mobile`; `POV-Rajput-Mobile.apk` is the same file), a separate app with a portrait layout, bottom navigation and a touch player.
-2. **Settings → Sources → Debrid services**: connect **Offcloud**, **TorBox** (sign in with a code or paste an API key), **Real-Debrid**, **AllDebrid**, **Premiumize** or **Debrid-Link** with your own API keys. Real-Debrid, AllDebrid and Debrid-Link have no up-front cache check, so the app tries the first links when you play (3 on Real-Debrid, 7 on the others) and plays the first cached one. Each service has an **On/Off** switch (off keeps the key) and ▲ ▼ to set which plays first; with Real-Debrid above TorBox or Offcloud, a link they have cached gets one try on Real-Debrid first.
+2. **Settings → Sources → Debrid services**: connect **Offcloud**, **TorBox** (sign in with a code or paste an API key), **Real-Debrid**, **AllDebrid**, **Premiumize**, **Debrid-Link** or **Torrin** with your own API keys. Real-Debrid, AllDebrid and Debrid-Link have no up-front cache check, so the app tries the first links when you play (3 on Real-Debrid, 7 on the others) and plays the first cached one. Each service has an **On/Off** switch (off keeps the key) and ▲ ▼ to set which plays first; with Real-Debrid above TorBox or Offcloud, a link they have cached gets one try on Real-Debrid first.
 3. **Settings → Sources → Source providers**: add your preferred HTTPS Stremio-compatible add-ons, each with a name you choose, and switch each on or off. Without a debrid service, add-ons that return direct links still work.
    *Optional* — **Settings → Sources → Easynews**: sign in with your Easynews username and password to add Usenet results to the link list (experimental; it uses the Easynews members website). Pick a **Download server** (Amsterdam, Virginia or Los Angeles) if another one is faster for you. Easynews caps each download connection, so videos stream over **8 parallel connections** by default; change it under **Connections** (1–16).
    *Optional, experimental* — **Settings → Sources → Usenet**: add your own **news provider** (28 presets such as Newshosting, Easynews and Tweaknews, or any server with its port and SSL on or off) and your own **indexers** (23 Newznab presets, any Newznab address, or your own NZBHydra2 / Prowlarr). Their links show in the list with a **USENET** badge and stream straight from your provider: plain videos, RAR sets, split `.001` parts and **7z archives** (password-protected ones too, when the NZB carries the password); an indexer download is spent only when you play. A **backup** provider fills in articles the main one is missing. **Usenet Fallback** searches your indexers only when nothing else was found.
+   *Optional* — **Settings → Sources → IPTV**: add an **M3U playlist** link (with a TV guide link if it has none) or an **Xtream** login. Its channels appear under **Live TV** in the menu, and its films and shows join your links and library.
+   *Optional, preview* — **Settings → Sources → P2P streaming**: play torrents straight from other peers when no debrid service has them. Other peers can see your IP address while you watch.
    *Optional* — **Settings → Sources → Torznab**: add **Jackett** (its address and API key: all its indexers are searched together), **Prowlarr** (address and API key: each switched-on torrent indexer is added) or any **Torznab address**. Their torrents show in the link list and play through your debrid services, so connect one first. Indexers have priorities and backups like Usenet's, and **Results per indexer** keeps the best-seeded links. Pasting a Torznab address into Source providers moves it here.
 4. *Optional* — **Settings → Home & appearance → TMDB**: paste your free TMDB API key or read-access token from [themoviedb.org](https://www.themoviedb.org/settings/api), then pick a **Cinema country**.
 5. *Optional* — **Settings → Tracking**: choose **WeTrakr** or **Simkl**, press **Account**, then scan the QR code (or visit the address shown) and enter the code. No Client ID or setup needed.
@@ -126,7 +141,7 @@ Open **Search** from the menu, type with the on-screen keyboard (Enter searches 
 
 ### Library
 
-**Library** shows your Offcloud and TorBox downloads as poster cards, with artwork matched conservatively from each filename. Artwork matches never become tracking identities without your confirmation.
+**Library** shows your Offcloud, TorBox and Premiumize downloads as poster cards, with artwork matched conservatively from each filename. Artwork matches never become tracking identities without your confirmation.
 
 ## Cached playback and debrid
 
@@ -151,7 +166,7 @@ Choose your main tracking service in **Settings → Tracking**. Press Connect, s
 
 ## Feedback
 
-Found a bug or have an idea? Use **[bug.rajput.cc](https://bug.rajput.cc)** or **[feature.rajput.cc](https://feature.rajput.cc)**, also in the app under **Settings → About**. For help, chat and release news, join the **[POV Rajput Discord](https://discord.gg/dr7PauYM3y)**. No account is needed and your email is optional (only for a reply). A bug report opened from the app fills in the app version, device and Android version, shown on the form so you can change or clear it.
+Found a bug or have an idea? Use **[bug.rajput.cc](https://bug.rajput.cc)** or **[feature.rajput.cc](https://feature.rajput.cc)**, also in the app under **Settings → About**. For help, chat and release news, join the **[Nabrio Discord](https://discord.gg/dr7PauYM3y)**. No account is needed and your email is optional (only for a reply). A bug report opened from the app fills in the app version, device and Android version, shown on the form so you can change or clear it.
 
 ## Updates
 
@@ -159,7 +174,7 @@ Found a bug or have an idea? Use **[bug.rajput.cc](https://bug.rajput.cc)** or *
 
 ## Privacy
 
-- API keys (Offcloud, TorBox, TMDB), your Easynews login (sent only to easynews.com), WeTrakr tokens and source-provider addresses are entered on your device and encrypted with Android Keystore. The app ships POV Rajput's public WeTrakr and Simkl Client IDs (no client secrets); requests made with your sign-in count against your own WeTrakr or Simkl quota.
+- API keys (Offcloud, TorBox, TMDB), your Easynews login (sent only to easynews.com), WeTrakr tokens and source-provider addresses are entered on your device and encrypted with Android Keystore. The app ships Nabrio's public WeTrakr, Trakt and Simkl Client IDs (no client secrets); requests made with your sign-in count against your own WeTrakr or Simkl quota.
 - With a Nabrio account, backups go to backup.rajput.cc (or your own server). Credentials are end-to-end encrypted; settings and local watch progress are encrypted with a key the server holds, and your email is kept to send codes. See [server/backup](server/backup).
 - Nothing personal is included in the repository or release APKs.
 - The microphone is used only while the voice-search screen is open.
