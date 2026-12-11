@@ -762,9 +762,13 @@ class PlayerActivity : Activity() {
                         icon.setBounds(0, 0, size, size); label.setCompoundDrawablesRelative(icon, null, null, null)
                     }
                 }
-                val bytes = stats.bytesPerSecond
-                val speed = if (bytes >= 1_000_000) String.format(java.util.Locale.US, "%.1f MB/s", bytes / 1_000_000.0)
-                    else "${bytes / 1_000} KB/s"
+                // Megabits, the unit internet plans use (100 Mbps line → about 12 MB/s).
+                val mbps = stats.bytesPerSecond * 8 / 1_000_000.0
+                val speed = when {
+                    mbps >= 10 -> "${mbps.toInt()} Mbps"
+                    mbps >= 1 -> String.format(java.util.Locale.US, "%.1f Mbps", mbps)
+                    else -> "${(mbps * 1000).toInt()} kbps"
+                }
                 label.text = "${stats.peers} ${if (stats.peers == 1) "peer" else "peers"}   ·   $speed"
                 label.visibility = View.VISIBLE; space?.visibility = View.VISIBLE
             }
