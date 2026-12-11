@@ -469,6 +469,7 @@ class PlayerActivity : Activity() {
         InAppPlaybackSession.attachPlayerView(view)
         controls.start()
         view.removeCallbacks(endTimeTicker); view.post(endTimeTicker)
+        view.removeCallbacks(p2pTicker); view.post(p2pTicker)
         view.removeCallbacks(skipTicker); view.post(skipTicker)
         view.removeCallbacks(seekrLookup); view.postDelayed(seekrLookup, 1_000)
         updateControls()
@@ -737,6 +738,37 @@ class PlayerActivity : Activity() {
         // from the mini player.
         nextEpisodeAfter = current
         InAppPlaybackSession.stop(); finish()
+    }
+
+    /** P2P playback: peers and download speed in the gap before Audio, every second (gone for any other link). */
+    private var p2pStatsBusy = false
+    private val p2pTicker = object : Runnable {
+        override fun run() {
+            if (stopped) return
+            view.postDelayed(this, 1_000)
+            val label = view.findViewById<TextView>(R.id.pov_p2p_stats) ?: return
+            val space = view.findViewById<View>(R.id.pov_p2p_stats_space)
+            fun hide() { label.visibility = View.GONE; space?.visibility = View.GONE }
+            val hash = P2P_ADDRESS.find(InAppPlaybackSession.sourceUrl)?.groupValues?.get(1) ?: return hide()
+            if (p2pStatsBusy) return
+            p2pStatsBusy = true
+            uiScope.launch {
+                val stats = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.pov.tv.data.P2pEngine.stats(hash) }
+                p2pStatsBusy = false
+                if (stats == null) return@launch hide()
+                if (label.compoundDrawablesRelative[0] == null) {
+                    val size = (18 * resources.displayMetrics.density).toInt()
+                    androidx.core.content.ContextCompat.getDrawable(this@PlayerActivity, R.drawable.pov_p2p_logo)?.let { icon ->
+                        icon.setBounds(0, 0, size, size); label.setCompoundDrawablesRelative(icon, null, null, null)
+                    }
+                }
+                val bytes = stats.bytesPerSecond
+                val speed = if (bytes >= 1_000_000) String.format(java.util.Locale.US, "%.1f MB/s", bytes / 1_000_000.0)
+                    else "${bytes / 1_000} KB/s"
+                label.text = "${stats.peers} ${if (stats.peers == 1) "peer" else "peers"}   ·   $speed"
+                label.visibility = View.VISIBLE; space?.visibility = View.VISIBLE
+            }
+        }
     }
 
     private val endTimeTicker = object : Runnable {
@@ -2024,6 +2056,7 @@ class PlayerActivity : Activity() {
         releaseFrameRate()
         view.removeCallbacks(seekrLookup)
         view.removeCallbacks(skipTicker)
+        view.removeCallbacks(p2pTicker)
         finishSeek(cancelled = true, restorePlayback = false)
         stopped = true
         controls.stop()
@@ -2046,6 +2079,8 @@ class PlayerActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     companion object {
+        /** The P2P engine's stream address on this device: http://127.0.0.1:port/s/token/HASH/index/name. */
+        private val P2P_ADDRESS = Regex("^http://127\\.0\\.0\\.1:\\d+/s/[^/]+/([a-f0-9]{40})/")
         private const val SEEKR_LOOKUP_MS = 3_000L
         /**
          * How long after a pause the "You're watching" screen comes up: about a second to fully shown with the fade,

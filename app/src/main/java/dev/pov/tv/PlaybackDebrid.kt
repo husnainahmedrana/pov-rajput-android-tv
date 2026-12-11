@@ -202,7 +202,7 @@ internal object PlaybackDebrid {
     fun choices(source: SourceItem, checkOnPlay: List<String>, p2p: Boolean = false): List<Pair<String, String>> {
         if (source.directUrl.isNotEmpty() || source.infoHash.isBlank()) return emptyList()
         val cached = source.cachedServices.distinct()
-        val seeds = source.seeders?.let { " · $it seeders" }.orEmpty()
+        val seeds = dev.pov.tv.data.P2p.seeders(source)?.let { " · $it seeders" }.orEmpty()
         return cached.mapIndexed { index, service -> service to "Play with ${DebridServices.name(service)}${if (index == 0) " · preferred" else ""}" } +
             checkOnPlay.filterNot { it in cached }.map { service -> service to "Try ${DebridServices.name(service)} · checks when played" } +
             listOfNotNull((P2P to "Play with P2P · from peers$seeds").takeIf { p2p && dev.pov.tv.data.P2p.playable(source) })

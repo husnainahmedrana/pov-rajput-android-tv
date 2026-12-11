@@ -25,6 +25,7 @@ object P2p {
     const val PHRASE = "I UNDERSTAND"
     private const val ON = "p2p.enabled"
     private const val CACHE = "p2p.cache_mb"
+    private const val LIVE = "p2p.live_seeders"
     /** Disk the engine may use for pieces; played pieces are dropped first once it's full. */
     val CACHE_CHOICES = listOf(256, 512, 1024, 2048)
     const val DEFAULT_CACHE_MB = 512
@@ -33,6 +34,12 @@ object P2p {
     fun setEnabled(store: SecureStore, on: Boolean) = store.put(ON, if (on) "true" else "false")
     fun cacheMb(store: SecureStore) = store.get(CACHE).toIntOrNull()?.takeIf { it in CACHE_CHOICES } ?: DEFAULT_CACHE_MB
     fun setCacheMb(store: SecureStore, mb: Int) { require(mb in CACHE_CHOICES); store.put(CACHE, mb.toString()) }
+    /** Ask trackers for current seeder counts while the link list is open (on unless turned off). */
+    fun liveSeeders(store: SecureStore) = store.get(LIVE) != "false"
+    fun setLiveSeeders(store: SecureStore, on: Boolean) = store.put(LIVE, if (on) "true" else "false")
+
+    /** A link's seeders: the trackers' live count when known, else the add-on's or indexer's number. */
+    fun seeders(source: SourceItem): Int? = LiveSeeders.count(source.infoHash) ?: source.seeders
 
     /** A torrent link P2P can play: a public torrent (private trackers need their .torrent and passkey). */
     fun playable(source: SourceItem) = source.directUrl.isEmpty() && Regex("[a-f0-9]{40}").matches(source.infoHash.lowercase(Locale.ROOT)) &&
@@ -44,7 +51,56 @@ object P2p {
      */
     fun bySeeders(items: List<SourceItem>, playsAtOnce: (SourceItem) -> Boolean): List<SourceItem> {
         val (ready, torrents) = items.partition { playsAtOnce(it) || !playable(it) }
-        return ready + torrents.sortedByDescending { it.seeders ?: -1 }
+        return ready + torrents.sortedByDescending { seeders(it) ?: -1 }
+    }
+}
+
+/**
+ * Live seeder counts from trackers, asked by the P2P engine in the background while the link list is open. A count
+ * is kept for an hour; a torrent no tracker reported (or reported 0, which trackers say for torrents they don't know)
+ * keeps the add-on's number and is asked again after ten minutes.
+ */
+object LiveSeeders {
+    private const val COUNTED_MS = 60 * 60_000L
+    private const val UNANSWERED_MS = 10 * 60_000L
+    private class Entry(val count: Int?, val at: Long)
+    private val counts = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+    private val asking = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun count(hash: String): Int? {
+        val entry = counts[hash.lowercase(Locale.ROOT)] ?: return null
+        return entry.count?.takeIf { System.currentTimeMillis() - entry.at < COUNTED_MS }
+    }
+
+    private fun fresh(hash: String): Boolean {
+        val entry = counts[hash] ?: return false
+        return System.currentTimeMillis() - entry.at < (if (entry.count != null) COUNTED_MS else UNANSWERED_MS)
+    }
+
+    /**
+     * Asks the trackers about the torrents in [sources] that have no fresh count yet, on a background thread; [done]
+     * runs there with whether any count changed.
+     */
+    fun lookUp(sources: List<SourceItem>, cacheMb: Int, done: (Boolean) -> Unit) {
+        val wanted = sources.map { it.infoHash.lowercase(Locale.ROOT) }.distinct()
+            .filter { Regex("[a-f0-9]{40}").matches(it) && !fresh(it) && asking.add(it) }
+        if (wanted.isEmpty()) return
+        val trackers = sources.flatMap { it.trackers }.distinct().take(30)
+        Thread({
+            var changed = false
+            try {
+                val answer = P2pEngine.scrape(wanted, trackers, cacheMb)
+                val now = System.currentTimeMillis()
+                for (hash in wanted) {
+                    val count = answer[hash]?.takeIf { it > 0 }
+                    if (count != null && count != counts[hash]?.count) changed = true
+                    counts[hash] = Entry(count, now)
+                }
+            } catch (error: Exception) {
+                android.util.Log.w("NabrioP2P", "seeder counts: ${error.message}")
+            } finally { asking.removeAll(wanted.toSet()) }
+            done(changed)
+        }, "p2p-seeders").apply { isDaemon = true }.start()
     }
 }
 
@@ -173,6 +229,16 @@ object P2pEngine {
             }
         val name = Uri.encode(chosen.name.substringAfterLast('/').ifBlank { "video" })
         return PreparedSource.Direct("${base}/s/$token/$hash/${chosen.id}/$name", identity, p2p = true)
+    }
+
+    /** Current seeder counts from trackers for [hashes] (about a second), by lowercase hash. */
+    fun scrape(hashes: List<String>, trackers: List<String>, cacheMb: Int): Map<String, Int> {
+        ensure(cacheMb)
+        val (code, answer) = call("POST", "/scrape", JSONObject().put("hashes", JSONArray(hashes)).put("trackers", JSONArray(trackers))
+            .put("wait_ms", 1_200), timeoutMs = 8_000)
+        check(code == 200) { "seeder counts failed ($code)" }
+        val counts = answer.optJSONObject("counts") ?: return emptyMap()
+        return counts.keys().asSequence().associateWith { counts.optJSONObject(it)?.optInt("seeders") ?: 0 }
     }
 
     /** Peers and speed for the status line; null when the engine isn't running or doesn't know the torrent. */

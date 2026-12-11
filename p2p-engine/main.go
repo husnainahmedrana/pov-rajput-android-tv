@@ -131,6 +131,7 @@ func main() {
 	mux.HandleFunc("POST /add", e.auth(e.add))
 	mux.HandleFunc("GET /stats/{hash}", e.auth(e.stats))
 	mux.HandleFunc("POST /drop/{hash}", e.auth(e.drop))
+	mux.HandleFunc("POST /scrape", e.auth(e.scrape))
 	mux.HandleFunc("GET /s/{token}/{hash}/{index}/{name}", e.stream)
 	mux.HandleFunc("HEAD /s/{token}/{hash}/{index}/{name}", e.stream)
 	_ = (&http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}).Serve(ln)

@@ -7895,6 +7895,15 @@ class MainActivity : Activity() {
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
             // P2P on: torrents that would stream from peers go by seeders, most first (links that play at once stay first).
             .let { all -> if (dev.pov.tv.data.P2p.enabled(store)) dev.pov.tv.data.P2p.bySeeders(all, ::playsAtOnce) else all }
+        // P2P with live counts: trackers are asked in the background; the list redraws with their numbers (never waits).
+        if (dev.pov.tv.data.P2p.enabled(store) && dev.pov.tv.data.P2p.liveSeeders(store)) {
+            dev.pov.tv.data.LiveSeeders.lookUp(sortedOrder.filter { !playsAtOnce(it) && dev.pov.tv.data.P2p.playable(it) },
+                dev.pov.tv.data.P2p.cacheMb(store)) { changed ->
+                if (changed && search != null) runOnUiThread {
+                    if (generation == search.generation && search.rendered) { if (resumed) renderSearch(search) else search.needsRender = true }
+                }
+            }
+        }
         // Logcat (PovSourceOrder): the first links and the languages read from each, and any link in the audio language
         // that went down because this device can't play it or it is over the auto-play limit.
         languages?.let { order -> runCatching {
@@ -8033,8 +8042,8 @@ class MainActivity : Activity() {
             // Only the badges, the release name and the source's own name: the scrapers' extra lines are left out.
             choices.addChoice(TvChoiceRow(this, TvChoiceKeys.source(source), SourceBadges.name(source), SourceBadges.origin(source),
                 limitNote.removePrefix(" · "), theme.palette, SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true).let { badges ->
-                    if (p2pRows && source.seeders != null && !playsAtOnce(source) && dev.pov.tv.data.P2p.playable(source))
-                        badges + SourceBadge("👤 ${source.seeders}", SourceBadgeTone.SOURCE) else badges
+                    if (p2pRows && !playsAtOnce(source) && dev.pov.tv.data.P2p.playable(source))
+                        dev.pov.tv.data.P2p.seeders(source)?.let { badges + SourceBadge("👤 $it", SourceBadgeTone.SOURCE) } ?: badges else badges
                 }.let { badges ->
                     if (source !== lastMatch?.first) badges
                     else listOf(SourceBadge(getString(R.string.t_last_played_badge), SourceBadgeTone.LANGUAGE)) + badges
@@ -12277,6 +12286,12 @@ class MainActivity : Activity() {
             if (on) confirm("Turn P2P streaming off? Torrents will need a debrid service again.") {
                 dev.pov.tv.data.P2p.setEnabled(store, false); dev.pov.tv.data.P2pEngine.stop(); refreshSettings()
             } else p2pWarning()
+        }
+        val live = dev.pov.tv.data.P2p.liveSeeders(store)
+        settingsRow(card, "Live seeder counts", if (live) getString(R.string.t_on) else getString(R.string.t_off),
+            "Asks torrent trackers how many seeders each link has right now, so the order uses current numbers. " +
+                "Trackers see this device's IP address. Off: the add-ons' own numbers are used.", status = live) {
+            dev.pov.tv.data.P2p.setLiveSeeders(store, !live); refreshSettings()
         }
         val cache = dev.pov.tv.data.P2p.cacheMb(store)
         settingsRow(card, "P2P cache", "$cache MB",
