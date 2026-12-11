@@ -23,4 +23,11 @@ class P2pTest {
         val ordered = P2p.bySeeders(listOf(few, ready, unknown, direct, many)) { it.cached || it.directUrl.isNotEmpty() }
         assertEquals(listOf(ready, direct, many, few, unknown), ordered)
     }
+
+    @Test fun recognisesSavedP2pAddresses() {
+        val hash = "e75a1a6b922815d64cfa9b8904208d3a85143495"
+        val found = P2pEngine.ADDRESS.find("http://127.0.0.1:43221/s/abc123/$hash/2/Movie.2024.1080p.mkv")!!.destructured
+        assertEquals(Triple(hash, "2", "Movie.2024.1080p.mkv"), Triple(found.component1(), found.component2(), found.component3()))
+        assertNull(P2pEngine.ADDRESS.find("https://real-debrid.com/d/ABC/$hash/2/x.mkv"))
+    }
 }

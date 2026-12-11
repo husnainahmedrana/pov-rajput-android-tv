@@ -231,6 +231,26 @@ object P2pEngine {
         return PreparedSource.Direct("${base}/s/$token/$hash/${chosen.id}/$name", identity, p2p = true)
     }
 
+    /** An engine stream address: http://127.0.0.1:port/s/token/HASH/INDEX/NAME (port and token change every start). */
+    val ADDRESS = Regex("^http://127\\.0\\.0\\.1:\\d+/s/[^/]+/([a-f0-9]{40})/(\\d+)/([^/?#]+)$")
+
+    /**
+     * A saved P2P address (Continue Watching) made playable again: the engine adds the same torrent and serves the same
+     * file at a fresh address. Null when [url] isn't a P2P address.
+     */
+    fun reopen(url: String, cacheMb: Int): String? {
+        val (hash, index, name) = ADDRESS.find(url)?.destructured ?: return null
+        check(!TorrentFiles.isPrivate(hash)) { "Private tracker torrents can't stream over P2P." }
+        ensure(cacheMb)
+        val (code, answer) = call("POST", "/add", JSONObject().put("hash", hash).put("wait_ms", 45_000), timeoutMs = 60_000)
+        check(code == 200) {
+            if (code == 504) "No peers sent this torrent's details in time." else answer.optString("error").ifBlank { "The P2P engine couldn't add this torrent ($code)." }
+        }
+        val files = answer.optJSONArray("files") ?: JSONArray()
+        check((0 until files.length()).any { files.optJSONObject(it)?.optLong("index") == index.toLong() }) { "The torrent no longer has that file." }
+        return "${base}/s/$token/$hash/$index/$name"
+    }
+
     /** Current seeder counts from trackers for [hashes] (about a second), by lowercase hash. */
     fun scrape(hashes: List<String>, trackers: List<String>, cacheMb: Int): Map<String, Int> {
         ensure(cacheMb)

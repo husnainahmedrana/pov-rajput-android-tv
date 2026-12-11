@@ -749,7 +749,7 @@ class PlayerActivity : Activity() {
             val label = view.findViewById<TextView>(R.id.pov_p2p_stats) ?: return
             val space = view.findViewById<View>(R.id.pov_p2p_stats_space)
             fun hide() { label.visibility = View.GONE; space?.visibility = View.GONE }
-            val hash = P2P_ADDRESS.find(InAppPlaybackSession.sourceUrl)?.groupValues?.get(1) ?: return hide()
+            val hash = dev.pov.tv.data.P2pEngine.ADDRESS.find(InAppPlaybackSession.sourceUrl)?.groupValues?.get(1) ?: return hide()
             if (p2pStatsBusy) return
             p2pStatsBusy = true
             uiScope.launch {
@@ -2085,8 +2085,6 @@ class PlayerActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     companion object {
-        /** The P2P engine's stream address on this device: http://127.0.0.1:port/s/token/HASH/index/name. */
-        private val P2P_ADDRESS = Regex("^http://127\\.0\\.0\\.1:\\d+/s/[^/]+/([a-f0-9]{40})/")
         private const val SEEKR_LOOKUP_MS = 3_000L
         /**
          * How long after a pause the "You're watching" screen comes up: about a second to fully shown with the fade,

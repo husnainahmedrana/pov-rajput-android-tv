@@ -4787,6 +4787,27 @@ class MainActivity : Activity() {
         // The logos it played with (an add-on's, or Usenet's provider and indexer) come back with it.
         playingAddon = link.addon.ifBlank { null }
         playingOrigin = link.origin
+        // A P2P link's address lasted only while the engine ran: the engine opens the same torrent and file again.
+        if (dev.pov.tv.data.P2pEngine.ADDRESS.matches(link.url)) {
+            if (!dev.pov.tv.data.P2p.enabled(store) || !dev.pov.tv.data.P2pEngine.available()) { cachedPlayback = null; navigate { showSources(identity) }; return }
+            val request = generation
+            val progress = statusBubble(getString(R.string.t_preparing_your_video))
+            worker.execute {
+                val fresh = runCatching { dev.pov.tv.data.P2pEngine.reopen(link.url, dev.pov.tv.data.P2p.cacheMb(store)) }
+                runOnUiThread {
+                    progress.end()
+                    if (request != generation || isFinishing || isDestroyed) return@runOnUiThread
+                    val url = fresh.getOrNull()
+                    if (url != null) play(url, identity.title, identity, link.key, link.service, resumeImmediately = true, headers = link.headers)
+                    else {
+                        cachedPlayback = null
+                        LastPlayedLinks(store).remove(identity); toast(getString(R.string.t_last_stream_unavailable_finding_fresh_sources))
+                        navigate { showSources(identity) }
+                    }
+                }
+            }
+            return
+        }
         play(link.url, identity.title, identity, link.key, link.service, resumeImmediately = true, headers = link.headers)
     }
     private fun retainedRoots(): List<View> = listOf(body) + backStack.flatMap { it.retained?.children.orEmpty() }
