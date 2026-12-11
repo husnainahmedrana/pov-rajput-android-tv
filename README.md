@@ -48,11 +48,7 @@ Captured on an onn 4K box and an Android phone. Every link, file and watch progr
 
 | Links with every service's logo | Player badges |
 | --- | --- |
-| ![Link list with service and add-on logos, quality, size and bitrate badges](docs/screenshots/tv-links.jpg) | ![Player controls with 4K, size, WEB-DL, HEVC, Dolby Vision and HDR10+ badges](docs/screenshots/tv-player.jpg) |
-
-| Dolby Vision and HDR10+ | Atmos, TrueHD and 7.1 |
-| --- | --- |
-| ![Player badges for HEVC, Dolby Vision and HDR10+](docs/screenshots/tv-player-hdr.jpg) | ![Player badges for Atmos, TrueHD and 7.1](docs/screenshots/tv-player-audio.jpg) |
+| ![Link list with service and add-on logos, quality, size and bitrate badges](docs/screenshots/tv-links.jpg) | ![Player controls with 4K, size, WEB-DL, HEVC, Dolby Vision, HDR10+, Atmos, DD+ and 5.1 badges](docs/screenshots/tv-player.jpg) |
 
 | Live TV | TV Guide |
 | --- | --- |
