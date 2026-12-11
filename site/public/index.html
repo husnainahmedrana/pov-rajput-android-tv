@@ -58,7 +58,9 @@ h2{font-size:clamp(26px,3.6vw,34px);margin:0 0 8px;letter-spacing:-.01em}
 .shots figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .shots figcaption{padding:10px 14px;color:var(--muted);font-size:14px}
 .shots img,.phones img{display:block;width:100%;height:auto}
-.phones{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:14px;margin-top:14px}
+.phones{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin-top:14px}
+@media (max-width:900px){.phones{grid-template-columns:repeat(3,1fr)}}
+@media (max-width:480px){.phones{grid-template-columns:repeat(2,1fr)}}
 .phones figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 .phones figcaption{padding:8px 12px;color:var(--muted);font-size:13px}
 .wide{margin:14px 0 0}
