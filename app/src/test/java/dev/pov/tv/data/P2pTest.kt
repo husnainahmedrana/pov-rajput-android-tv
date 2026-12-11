@@ -30,4 +30,20 @@ class P2pTest {
         assertEquals(Triple(hash, "2", "Movie.2024.1080p.mkv"), Triple(found.component1(), found.component2(), found.component3()))
         assertNull(P2pEngine.ADDRESS.find("https://real-debrid.com/d/ABC/$hash/2/x.mkv"))
     }
+
+    @Test fun startEstimateCountsDownAndWarnsWhenStuck() {
+        var clock = 0L
+        val estimate = P2pEngine.StartEstimate { clock }
+        estimate.update(P2pEngine.Stats(0, 0, 0, known = 5))
+        assertEquals("Connecting to the swarm…", estimate.headline)
+        estimate.update(P2pEngine.Stats(10, 8, 2_000_000, startReady = 2_000_000, startTarget = 10_000_000))
+        assertEquals("Starting in about 4 s", estimate.headline); assertEquals(20, estimate.percent)
+        // The player moves to another spot: the bar never goes back.
+        estimate.update(P2pEngine.Stats(10, 8, 2_000_000, startReady = 0, startTarget = 10_000_000)); assertEquals(20, estimate.percent)
+        clock = 25_000
+        estimate.update(P2pEngine.Stats(10, 8, 0, startReady = 0, startTarget = 10_000_000))
+        assertEquals("Few peers are sending. A link with more seeders may start faster.", estimate.hint)
+        estimate.update(P2pEngine.Stats(10, 8, 2_000_000, startReady = 10_000_000, startTarget = 10_000_000))
+        assertEquals("Starting…", estimate.headline); assertNull(estimate.hint)
+    }
 }

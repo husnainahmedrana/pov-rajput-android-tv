@@ -13,6 +13,7 @@ import java.net.URL
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToLong
 
 /**
  * P2P streaming (preview): torrents play straight from other peers through the app's own engine, with no debrid
@@ -266,10 +267,47 @@ object P2pEngine {
         if (base == null) return null
         val (code, answer) = call("GET", "/stats/${hash.lowercase(Locale.ROOT)}", timeoutMs = 3_000)
         if (code != 200) null else Stats(answer.optInt("peers"), answer.optInt("seeds"), answer.optLong("bytes_per_second"),
-            answer.optInt("known"), answer.optBoolean("has_info"))
+            answer.optInt("known"), answer.optBoolean("has_info"), answer.optLong("start_ready"), answer.optLong("start_target"))
     }.getOrNull()
 
-    data class Stats(val peers: Int, val seeds: Int, val bytesPerSecond: Long, val known: Int = 0, val hasInfo: Boolean = true) {
+    /**
+     * [startReady] of [startTarget] bytes: how much of the stretch the player is waiting for (from where it last asked
+     * to read, a few seconds of video) is already here; 0 of 0 until the player asks.
+     */
+    /**
+     * The loading card while a P2P video starts: "Starting in about 8 s" over a bar of the start's share that is here,
+     * from a smoothed speed (it would jump every second otherwise). Feed it the engine's stats once a second.
+     */
+    class StartEstimate(private val now: () -> Long = System::currentTimeMillis) {
+        private var smoothed = 0.0
+        private var since = now()
+        private var lastFlowing = since
+        var percent = 0; private set
+        var headline = "Connecting to the swarm…"; private set
+        var hint: String? = null; private set
+
+        fun update(stats: Stats) {
+            val time = now()
+            smoothed = if (smoothed == 0.0) stats.bytesPerSecond.toDouble() else smoothed * 0.6 + stats.bytesPerSecond * 0.4
+            if (stats.bytesPerSecond >= SLOW_BYTES) lastFlowing = time
+            val target = stats.startTarget
+            val ready = stats.startReady.coerceIn(0, maxOf(target, 0))
+            // Never back: the player moves where it reads while it opens the file (start, index, resume point).
+            if (target > 0) percent = maxOf(percent, (ready * 100 / target).toInt().coerceIn(0, 99))
+            headline = when {
+                target > 0 && ready >= target -> "Starting…"
+                target <= 0 || smoothed < SLOW_BYTES -> if (stats.peers == 0) "Connecting to the swarm…" else "Waiting for peers to send data…"
+                else -> "Starting in about ${maxOf(1, ((target - ready) / smoothed).roundToLong())} s"
+            }
+            // Almost nothing for 20 s: say so, so the viewer can pick a better link instead of waiting.
+            hint = if (time - maxOf(lastFlowing, since) >= 20_000) "Few peers are sending. A link with more seeders may start faster." else null
+        }
+
+        private companion object { const val SLOW_BYTES = 50_000L }
+    }
+
+    data class Stats(val peers: Int, val seeds: Int, val bytesPerSecond: Long, val known: Int = 0, val hasInfo: Boolean = true,
+                     val startReady: Long = 0, val startTarget: Long = 0) {
         /** Megabits, the unit internet plans use (a 100 Mbps line is about 12 MB/s). */
         val speed: String get() {
             val mbps = bytesPerSecond * 8 / 1_000_000.0
@@ -280,8 +318,8 @@ object P2pEngine {
             }
         }
         private fun count(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
-        /** While the video starts: who it comes from and how fast. */
-        val loading: String get() = if (peers == 0) "Connecting to the swarm · ${count(known, "peer", "peers")} found"
+        /** Who the video comes from and how fast: the loading card's second line and the player's stats. */
+        val swarm: String get() = if (peers == 0) "Connecting to the swarm · ${count(known, "peer", "peers")} found"
             else "${count(peers, "peer", "peers")} · ${count(seeds, "seeder", "seeders")} · $speed"
     }
 }

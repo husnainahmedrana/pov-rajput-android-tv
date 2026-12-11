@@ -257,7 +257,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun startSession(savedInstanceState: Bundle? = null) {
-        streamStarting = true
+        streamStarting = true; p2pStart = null
         if (!InAppPlaybackSession.start(this, intent, savedInstanceState)) {
             showSheet(getString(R.string.t_cannot_open_video), getString(R.string.t_this_playback_link_is_invalid_choose),
                 listOf(PlayerSheetChoice(getString(R.string.t_back_to_browsing)) { finish() }))
@@ -503,7 +503,7 @@ class PlayerActivity : Activity() {
         loadingStrip = FrameStrip(this, accent)
         loadingLine = TextView(this).apply { setTextColor(0xFF9AA3AF.toInt()); textSize = 16f; gravity = Gravity.CENTER; maxLines = 2; setPadding(dp(40), 0, dp(40), 0) }
         // The release's format: a quieter line of its own under the status ("7z 🔒 · 29 parts").
-        loadingFormat = TextView(this).apply { setTextColor(0xFF6E7781.toInt()); textSize = 14f; gravity = Gravity.CENTER; maxLines = 1; letterSpacing = 0.03f; visibility = View.GONE }
+        loadingFormat = TextView(this).apply { setTextColor(0xFF6E7781.toInt()); textSize = 14f; gravity = Gravity.CENTER; maxLines = 2; letterSpacing = 0.03f; visibility = View.GONE }
         loadingPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE
             addView(loadingStrip, LinearLayout.LayoutParams(-2, -2))
@@ -604,7 +604,13 @@ class PlayerActivity : Activity() {
         loadingPanel.visibility = View.VISIBLE
         val ahead = if (exo.duration > 0 && exo.bufferedPosition > exo.currentPosition) exo.bufferedPosition - exo.currentPosition else 0L
         val target = if (everReady) 10_000L else 2_500L
-        if (ahead > 0) {
+        val p2p = p2pStart
+        if (p2p != null) {
+            // P2P: the engine's share of the start is the bar; the player's own buffer counts once it has some.
+            val percent = maxOf(p2p.percent, if (ahead > 0) (ahead * 100 / target).toInt() else 0).coerceIn(0, 99)
+            if (percent > 0) loadingStrip.fill(percent) else loadingStrip.travel()
+            loadingLine.text = p2p.headline
+        } else if (ahead > 0) {
             val percent = (ahead * 100 / target).coerceIn(1, 99).toInt()
             loadingStrip.fill(percent)
             loadingLine.text = getString(if (everReady) R.string.t_status_buffering else R.string.t_status_first_data) + "  $percent%"
@@ -742,6 +748,8 @@ class PlayerActivity : Activity() {
 
     /** P2P playback: peers and download speed in the gap before Audio, every second (gone for any other link). */
     private var p2pStatsBusy = false
+    /** The start estimate of the P2P video now opening; a new one for each start. */
+    private var p2pStart: dev.pov.tv.data.P2pEngine.StartEstimate? = null
     private val p2pTicker = object : Runnable {
         override fun run() {
             if (stopped) return
@@ -756,8 +764,13 @@ class PlayerActivity : Activity() {
                 val stats = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.pov.tv.data.P2pEngine.stats(hash) }
                 p2pStatsBusy = false
                 if (stats == null) return@launch hide()
-                // While the video starts, the loading card says where it comes from (peers, seeders, speed).
-                if (streamStarting) PlaybackStatus.stage(stats.loading)
+                // While the video starts, the loading card says when it will start, and where it comes from.
+                if (streamStarting) {
+                    val estimate = p2pStart ?: dev.pov.tv.data.P2pEngine.StartEstimate().also { p2pStart = it }
+                    estimate.update(stats)
+                    PlaybackStatus.stage(estimate.headline)
+                    PlaybackStatus.format = listOfNotNull(stats.swarm, estimate.hint).joinToString("\n")
+                } else p2pStart = null
                 if (label.compoundDrawablesRelative[0] == null) {
                     val size = (18 * resources.displayMetrics.density).toInt()
                     androidx.core.content.ContextCompat.getDrawable(this@PlayerActivity, R.drawable.pov_p2p_logo)?.let { icon ->
@@ -820,7 +833,7 @@ class PlayerActivity : Activity() {
         setIntent(next)
         activeDialog?.dismiss()
         observedError = null
-        streamStarting = true
+        streamStarting = true; p2pStart = null
         if (!InAppPlaybackSession.start(this, next)) { Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_LONG).show(); return }
         InAppPlaybackSession.attachPlayerView(view)
         pauseLogoArt.setImageDrawable(null); splashLogo.setImageDrawable(null); splashLogo.visibility = View.GONE
@@ -1059,7 +1072,7 @@ class PlayerActivity : Activity() {
         Toast.makeText(this, getString(R.string.t_switching_to_mpv), Toast.LENGTH_LONG).show()
         activeDialog?.dismiss()
         observedError = null
-        streamStarting = true
+        streamStarting = true; p2pStart = null
         if (!InAppPlaybackSession.start(this, next)) { Toast.makeText(this, getString(R.string.t_mpv_couldnt_play), Toast.LENGTH_LONG).show(); return }
         InAppPlaybackSession.attachPlayerView(view)
         armStartTimeout()
@@ -1520,7 +1533,7 @@ class PlayerActivity : Activity() {
             // The playing link's logos: an add-on's own (and the service behind it), or the scraper that found the torrent.
             .putExtra("source_addon", (ready.source ?: source).let { played -> if (played.directUrl.isNotEmpty()) PlaybackDebrid.tag(played) else played.scraper })
         observedError = null
-        streamStarting = true
+        streamStarting = true; p2pStart = null
         // A link picked in the Streams panel becomes the title's Last played (its next episode plays the same release).
         runCatching { LastPickStore(this).remember(media, ready.source ?: source) }
         if (!InAppPlaybackSession.start(this, intent)) {

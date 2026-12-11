@@ -64,6 +64,51 @@ type activity struct {
 	lastUsed atomic.Int64
 	lastRead atomic.Int64 // useful bytes read at the last stats call
 	lastAt   atomic.Int64
+	// Where the player last asked to read from: file index + 1 (0 = none yet) and the offset in that file. The start
+	// progress counts the pieces ready from there.
+	file atomic.Int32
+	from atomic.Int64
+}
+
+// A file reader that remembers where each request starts, for the start progress.
+type trackedReader struct {
+	torrent.Reader
+	a     *activity
+	index int
+}
+
+func (r trackedReader) Seek(offset int64, whence int) (int64, error) {
+	pos, err := r.Reader.Seek(offset, whence)
+	if err == nil {
+		r.a.file.Store(int32(r.index + 1))
+		r.a.from.Store(pos)
+	}
+	return pos, err
+}
+
+// How much of the start the player is waiting for is on disk: complete bytes from where it last asked to read, out of a target of about 0.1% of the file (4–24 MB; a few seconds of video at any bitrate).
+func startProgress(t *torrent.Torrent, a *activity) (ready, target int64) {
+	n := int(a.file.Load()) - 1
+	files := t.Files()
+	if n < 0 || n >= len(files) || t.Info() == nil {
+		return 0, 0
+	}
+	f := files[n]
+	from := a.from.Load()
+	target = min(max(f.Length()/1000, 4<<20), 24<<20, f.Length()-from)
+	if target <= 0 {
+		return 0, 0
+	}
+	pieceLen := t.Info().PieceLength
+	begin := f.Offset() + from
+	end := begin + target
+	// Pieces arrive out of order: every complete piece in the window counts, so one slow piece doesn't freeze the bar.
+	for i := int(begin / pieceLen); int64(i)*pieceLen < end && i < t.NumPieces(); i++ {
+		if t.PieceState(i).Complete {
+			ready += min(int64(i+1)*pieceLen, end) - max(int64(i)*pieceLen, begin)
+		}
+	}
+	return ready, target
 }
 
 func env(name, fallback string) string {
@@ -268,7 +313,7 @@ func (e *engine) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	reader.SetReadahead(ahead)
 	w.Header().Set("Accept-Ranges", "bytes")
-	http.ServeContent(w, r, r.PathValue("name"), time.Time{}, reader)
+	http.ServeContent(w, r, r.PathValue("name"), time.Time{}, trackedReader{reader, a, index})
 }
 
 // Peers and download speed, for the app's status line.
@@ -291,9 +336,11 @@ func (e *engine) stats(w http.ResponseWriter, r *http.Request) {
 	if prev, at := a.lastRead.Swap(read), a.lastAt.Swap(now); at > 0 && now > at {
 		speed = (read - prev) * int64(time.Second) / (now - at)
 	}
+	ready, target := startProgress(t, a)
 	reply(w, 200, map[string]any{
 		"peers": s.ActivePeers, "seeds": s.ConnectedSeeders, "known": s.TotalPeers,
 		"bytes_per_second": max(speed, 0), "has_info": t.Info() != nil,
+		"start_ready": ready, "start_target": target,
 	})
 }
 
