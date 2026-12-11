@@ -1002,7 +1002,9 @@ class PlayerActivity : Activity() {
                 PlayerBadge(iptvBadge, PlayerBadgeKind.IPTV).takeIf { intent.getBooleanExtra("iptv", false) },
                 PlayerBadge("TORBOX USENET", PlayerBadgeKind.USENET).takeIf { torboxUsenet },
                 PlayerBadge("DEEPBRID USENET", PlayerBadgeKind.USENET).takeIf { deepbridUsenet }))
-        speedButton.text = getString(R.string.t_speed_x, speedLabel(player?.playbackParameters?.speed ?: 1f))
+        val speed = player?.playbackParameters?.speed ?: 1f
+        speedButton.text = getString(R.string.t_speed_x, speedLabel(speed))
+        (speedButton as? PlayerActionButton)?.phoneText = speedLabel(speed).takeIf { speed != 1f }
         controls.refreshPlaybackState()
     }
 

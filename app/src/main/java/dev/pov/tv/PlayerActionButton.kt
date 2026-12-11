@@ -39,10 +39,20 @@ internal class PlayerActionButton @JvmOverloads constructor(
     /** The full label, whether or not it is shown right now. */
     val fullLabel: CharSequence get() = label ?: ""
 
+    /**
+     * Phone only: a short value shown beside the icon in place of the label (Speed "1.5×" when not at normal speed);
+     * null shows the icon alone.
+     */
+    var phoneText: CharSequence? = null
+        set(value) { field = value; if (ready) show() }
+
     private fun show() {
-        val open = !DeviceLayout.tv || isFocused || label.isNullOrEmpty()
-        super.setText(if (open) label else "", BufferType.NORMAL)
-        compoundDrawablePadding = if (open) gap else 0
+        // TV: the icon alone, the label beside it on the focused button. Phone: icons only (the row has little room);
+        // a long press shows the label as a tooltip.
+        val text = if (DeviceLayout.tv) label.takeIf { isFocused || label.isNullOrEmpty() } else phoneText ?: label.takeIf { compoundDrawablesRelative[0] == null }
+        super.setText(text ?: "", BufferType.NORMAL)
+        compoundDrawablePadding = if (text.isNullOrEmpty()) 0 else gap
         contentDescription = label
+        if (!DeviceLayout.tv) tooltipText = label
     }
 }
