@@ -350,7 +350,9 @@ object UsenetMedia {
                 val next = Rar.entries(second, limit = 1).firstOrNull()
                 if (next == null || !next.splitBefore || next.name != entry.name) { if (!trusted) throw OutOfOrderException(); throw UnsupportedSetException(L10n.tr(R.string.t_the_set_s_parts_don_t, "The set's parts don't follow one another.")) }
                 if (!trusted && rarOrder(second.name)?.second?.let { it != 1 } == true) throw OutOfOrderException()
-                if (!next.stored || next.packedSize <= 0) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_compressed_so_it, "This set is compressed, so it can't be streamed."))
+                if (!next.stored) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_compressed_so_it, "This set is compressed, so it can't be streamed."))
+                // A part whose header says it holds no bytes is broken, not compressed.
+                if (next.packedSize <= 0) throw UnsupportedSetException(L10n.tr(R.string.t_the_set_s_parts_are_damaged, "The set's parts are damaged."))
                 var index = 1
                 while (left > 0) {
                     if (index >= volumes.size) throw UnsupportedSetException(L10n.tr(R.string.t_the_set_is_incomplete_x_parts, "The set is incomplete: %1\$s parts listed, more are needed.", volumes.size))

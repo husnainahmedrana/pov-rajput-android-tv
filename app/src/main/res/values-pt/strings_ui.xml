@@ -1367,6 +1367,7 @@
     <string name="t_the_set_s_parts_are_out">As partes do conjunto estão fora de ordem.</string>
     <string name="t_the_set_s_parts_can_t">As partes do conjunto não podem ser ordenadas.</string>
     <string name="t_the_set_s_parts_don_t">As partes do conjunto não são seguidas.</string>
+    <string name="t_the_set_s_parts_are_damaged">As partes do conjunto estão danificadas.</string>
     <string name="t_the_split_set_has_missing_or">O conjunto dividido tem partes em falta ou duplicadas.</string>
     <string name="t_the_stored_7z_video_ended_early">O vídeo 7z guardado terminou antes do tempo.</string>
     <string name="t_the_stored_7z_video_exceeds_the">O vídeo 7z guardado excede o tamanho do arquivo.</string>

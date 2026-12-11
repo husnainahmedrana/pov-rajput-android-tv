@@ -1367,6 +1367,7 @@
     <string name="t_the_set_s_parts_are_out">Die Teile des Sets sind nicht in der richtigen Reihenfolge.</string>
     <string name="t_the_set_s_parts_can_t">Die Teile des Sets lassen sich nicht ordnen.</string>
     <string name="t_the_set_s_parts_don_t">Die Teile des Sets folgen nicht aufeinander.</string>
+    <string name="t_the_set_s_parts_are_damaged">Die Teile des Sets sind beschädigt.</string>
     <string name="t_the_split_set_has_missing_or">Dem geteilten Set fehlen Teile oder es hat doppelte.</string>
     <string name="t_the_stored_7z_video_ended_early">Das gespeicherte 7z-Video endete zu früh.</string>
     <string name="t_the_stored_7z_video_exceeds_the">Das gespeicherte 7z-Video ist größer als das Archiv.</string>

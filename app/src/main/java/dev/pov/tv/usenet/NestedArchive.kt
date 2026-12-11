@@ -135,7 +135,9 @@ internal object NestedArchive {
             fun header(index: Int): Rar.Entry {
                 val next = Rar.entries(sources[index], limit = 1).firstOrNull()
                 if (next == null || !next.splitBefore || next.name != entry.name) throw UnsupportedSetException(L10n.tr(R.string.t_the_set_s_parts_don_t, "The set's parts don't follow one another."))
-                if (!next.stored || next.packedSize <= 0) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_compressed_so_it, "This set is compressed, so it can't be streamed."))
+                if (!next.stored) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_compressed_so_it, "This set is compressed, so it can't be streamed."))
+                // A part whose header says it holds no bytes is broken, not compressed.
+                if (next.packedSize <= 0) throw UnsupportedSetException(L10n.tr(R.string.t_the_set_s_parts_are_damaged, "The set's parts are damaged."))
                 return next
             }
             val second = header(1)

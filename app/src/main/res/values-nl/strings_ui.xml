@@ -1367,6 +1367,7 @@
     <string name="t_the_set_s_parts_are_out">De delen van de set staan in de verkeerde volgorde.</string>
     <string name="t_the_set_s_parts_can_t">De delen van de set kunnen niet op volgorde worden gezet.</string>
     <string name="t_the_set_s_parts_don_t">De delen van de set sluiten niet op elkaar aan.</string>
+    <string name="t_the_set_s_parts_are_damaged">De delen van de set zijn beschadigd.</string>
     <string name="t_the_split_set_has_missing_or">De gesplitste set heeft ontbrekende of dubbele delen.</string>
     <string name="t_the_stored_7z_video_ended_early">De opgeslagen 7z-video eindigde te vroeg.</string>
     <string name="t_the_stored_7z_video_exceeds_the">De opgeslagen 7z-video is groter dan het archief.</string>
