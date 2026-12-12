@@ -14,10 +14,16 @@ import android.widget.ScrollView
  * are drawn again as soon as they come within [overscan] of the visible area.
  */
 internal class CullingLinearLayout(context: Context, private val overscan: Int) : LinearLayout(context) {
+    var shelfClipTop = Int.MIN_VALUE
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
         val scroller = parent
-        if (child.animation != null) return super.drawChild(canvas, child, drawingTime)
-        when (scroller) {
+        if (child.animation == null) when (scroller) {
             is ScrollView -> {
                 val top = scroller.scrollY - overscan
                 val bottom = scroller.scrollY + scroller.height + overscan
@@ -31,6 +37,13 @@ internal class CullingLinearLayout(context: Context, private val overscan: Int) 
                 if (childLeft + child.width < left || childLeft > right) return false
             }
         }
-        return super.drawChild(canvas, child, drawingTime)
+        if (shelfClipTop == Int.MIN_VALUE || child.tag == "featured-hero")
+            return super.drawChild(canvas, child, drawingTime)
+        val saved = canvas.save()
+        val clip = canvas.clipBounds
+        canvas.clipOutRect(clip.left, clip.top, clip.right, shelfClipTop)
+        val drawn = super.drawChild(canvas, child, drawingTime)
+        canvas.restoreToCount(saved)
+        return drawn
     }
 }

@@ -114,13 +114,27 @@ class MainActivity : Activity() {
         java.util.concurrent.PriorityBlockingQueue<Runnable>(), backgroundThreads)
     // Feature artwork never waits behind a page full of shelf thumbnails.
     private val featureImages = Executors.newFixedThreadPool(2, backgroundThreads)
+    private val neighbourImages = Executors.newFixedThreadPool(2, backgroundThreads)
+    @Volatile private var neighbourKeys = emptySet<String>()
     private val metadataWorker = Executors.newSingleThreadExecutor()
     /** IMDb scores have their own thread: a slow IMDb answer never holds up the cast or other details work. */
     private val imdbWorker = Executors.newSingleThreadExecutor()
     private val cloudArtwork = mutableMapOf<String, MediaItemData?>()
     private val artworkTrimmer by lazy { ArtworkTrimmer(window.decorView) }
+    private val heroArtShown = LruCache<String, Boolean>(24)
+    private val heroArtKept = LruCache<String, Bitmap>(HERO_ART_KEPT)
     private val bitmapCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt().coerceIn(18 * 1024 * 1024, 64 * 1024 * 1024)) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        override fun create(key: String): Bitmap? = heroArtKept.remove(key)
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            if (evicted) synchronized(heroArtShown) {
+                if (heroArtShown.get(key) != null) heroArtKept.put(key, oldValue)
+            }
+        }
+    }
+    private fun clearHeroArt() = synchronized(heroArtShown) {
+        heroArtShown.evictAll()
+        heroArtKept.evictAll()
     }
     private var authorization: DeviceAuthorizationDialog? = null
     private var apiKeyDialog: ApiKeyDialog? = null
@@ -596,12 +610,16 @@ class MainActivity : Activity() {
         // The player (or another app) is in front: keep only the pictures on screen, so playback has the memory.
         artworkTrimmer.stopped = true
         bitmapCache.evictAll()
+        clearHeroArt()
         super.onStop()
     }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         @Suppress("DEPRECATION")
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
+            clearHeroArt()
+        }
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -623,6 +641,8 @@ class MainActivity : Activity() {
         PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null)
         worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        clearHeroArt()
+        neighbourImages.shutdownNow()
         super.onDestroy()
     }
     @Deprecated("Android TV Back handling") override fun onBackPressed() {
@@ -944,7 +964,8 @@ class MainActivity : Activity() {
         // The flix layout keeps a full-screen living backdrop behind every row.
         shellRoot.addView(heroBackdrop, FrameLayout.LayoutParams(-1, if (flix) -1 else dp(325)))
         scroller = TvScrollView(this) { !(flix && featurePage) }.apply { isFillViewport = true; isVerticalScrollBarEnabled = false; clipChildren = false; clipToPadding = false }
-        body = CullingLinearLayout(this, resources.displayMetrics.heightPixels / 2).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
+        val shelves = CullingLinearLayout(this, resources.displayMetrics.heightPixels / 2).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
+        body = shelves
         scroller.addView(body)
         focusController = TvFocusController(body, scroller, ::placeFlixRow) {
             val rect = android.graphics.Rect()
@@ -955,12 +976,22 @@ class MainActivity : Activity() {
             statusScrim?.alpha = (y / dp(40).toFloat()).coerceIn(0f, 1f)
             // On the phone the banner and its copy scroll away with the page.
             // The link list's art stays put behind the list.
-            if (flix && DeviceLayout.tv) featureHero()?.translationY = y.toFloat() else if (!sourcesPage) placePhoneBanner(y)
+            if (flix && DeviceLayout.tv) {
+                val hero = featureHero()
+                hero?.translationY = y.toFloat()
+                shelves.shelfClipTop = if (hero == null) Int.MIN_VALUE else y + featureCopyBottom()
+            } else if (!sourcesPage) placePhoneBanner(y)
             // The phone's trailer scrolls with the banner and stops by itself once it is off screen.
             if (DeviceLayout.tv) heroTrailer?.stop()
             body.removeCallbacks(trailerAfterScroll); body.postDelayed(trailerAfterScroll, 400)
             body.invalidate()
             checkAutoMore()
+        }
+        if (DeviceLayout.tv) shelves.viewTreeObserver.addOnPreDrawListener {
+            val hero = if (flix) featureHero() as? LayoutBoundaryFrame else null
+            hero?.flushPendingLayout()
+            shelves.shelfClipTop = if (hero == null) Int.MIN_VALUE else scroller.scrollY + featureCopyBottom()
+            true
         }
         val layout = theme.layout
         shellRoot.addView(scroller, FrameLayout.LayoutParams(-1, -1).apply {
@@ -1275,6 +1306,8 @@ class MainActivity : Activity() {
         backdropDestination = destination
         statusBubble?.end()
         generation = cached.generation; resolvingGeneration = null; isHome = cached.home; featurePage = cached.feature; flixScrollTarget = -1
+        (body as? CullingLinearLayout)?.shelfClipTop = Int.MIN_VALUE
+        neighbourKeys = emptySet()
         focusController.reset(); body.removeAllViews()
         body.animate().cancel(); body.alpha = 1f; body.translationY = 0f
         body.setPadding(cached.padding[0], cached.padding[1], cached.padding[2], cached.padding[3])
@@ -1352,6 +1385,8 @@ class MainActivity : Activity() {
         heroTrailer?.stop()
         statusBubble?.end()
         generation = ++pageSequence; resolvingGeneration = null; isHome = false; featurePage = false; pageTrailersOff = false; wantsContentFocus = true; flixScrollTarget = -1
+        (body as? CullingLinearLayout)?.shelfClipTop = Int.MIN_VALUE
+        neighbourKeys = emptySet()
         featureHandler.removeCallbacksAndMessages(null); featureShown = null
         // Nested screens can keep their title's art, but a new destination starts with a clean layer.
         if (flix && DeviceLayout.tv && backdropDestination != destination) resetBackdrop() else backdropRequest++
@@ -4248,23 +4283,20 @@ class MainActivity : Activity() {
                     android.animation.ValueAnimator.ofFloat(0f, 1f).setDuration(16).start()
                 }
             }
-            items.take(WARM_BACKDROPS).forEach { item ->
-                val address = backdropFor(item)
-                val key = "backdrop-corner:$address"
-                if (address.startsWith("https://") && bitmapCache.get(key) == null) featureImages.execute {
-                    runCatching { fetchBitmap(address, BACKDROP_WIDTH)?.let { shadedBackdrop(it, true) }?.let { bitmapCache.put(key, it) } }
-                }
-            }
+            items.take(WARM_BACKDROPS).forEach { prefetch(backdropFor(it), backdrop = true) }
         }, 1_500)
     }
 
-    private fun scheduleFeature(item: MediaItemData) {
+    private fun scheduleFeature(item: MediaItemData, card: View) {
         prefetchDetails(item)
         if (!flix || !featurePage) return
         heroTrailer?.stop()
-        homeTrailerFocus = currentFocus
+        homeTrailerFocus = card
         featureHandler.removeCallbacksAndMessages(null)
-        featureHandler.postDelayed({ showFeature(item) }, 280)
+        if (DeviceLayout.tv && isHome) {
+            featureHero()?.findViewWithTag<View>("feature-copy")?.apply { animate().cancel(); alpha = 1f }
+            showFeature(item)
+        } else featureHandler.postDelayed({ showFeature(item) }, 280)
     }
 
     private fun hideDetailsTrailerChrome() {
@@ -4395,12 +4427,12 @@ class MainActivity : Activity() {
         featureShown = item
         featureHero()?.let { renderFeature(it, item) }
         val address = backdropFor(item)
-        if (address.isBlank() || backdropArt.tag == address) return
-        // The previous artwork stays until the next arrives; image() then cross-fades old into new.
+        if (backdropArt.tag == address || (address.isBlank() && !DeviceLayout.tv)) return
         fun reveal(loaded: Boolean) {
-            if (!loaded || featureShown != item) return
-            backdropArt.animate().cancel()
-            backdropArt.alpha = if (featurePage && heroTrailer?.status == "playing") 0f else 1f
+            if (loaded && featureShown == item && featurePage && heroTrailer?.status == "playing") {
+                backdropArt.animate().cancel()
+                backdropArt.alpha = 0f
+            }
         }
         image(backdropArt, address, keep = true, feature = true) { loaded ->
             if (loaded) reveal(true)
@@ -4414,6 +4446,7 @@ class MainActivity : Activity() {
         val hero = featureHero() ?: return false
         val actions = hero.findViewWithTag<View>("feature-actions")
         if (within(view, hero)) {
+            neighbourKeys = emptySet()
             actions?.animate()?.alpha(1f)?.setDuration(160)?.start()
             flixScrollTarget = -1
             flixShelfBottom = Int.MAX_VALUE; flixShelfTop = Int.MIN_VALUE
@@ -4427,6 +4460,7 @@ class MainActivity : Activity() {
         while (strip != null && strip !is HorizontalScrollView) strip = strip.parent as? View
         if (strip !is HorizontalScrollView) {
             val gridRow = (view.parent as? View)?.takeIf { it.tag == "media-grid-row" } ?: return false
+            neighbourKeys = emptySet()
             actions?.animate()?.alpha(0f)?.setDuration(160)?.start()
             val target = (topInBody(gridRow) - dp(FLIX_ROW_LINE)).coerceIn(0, (body.height - scroller.height).coerceAtLeast(0))
             flixScrollTarget = target; flixShelfBottom = Int.MAX_VALUE; flixShelfTop = Int.MIN_VALUE
@@ -4439,6 +4473,7 @@ class MainActivity : Activity() {
         var card = view
         while (card.parent !== row) card = card.parent as? View ?: return false
         warmRowScores(row, card)
+        if (isHome && DeviceLayout.tv) warmFeatureNeighbours(row, card)
         // Rows read left to right from the focused title.
         // Expanded focus: cards before the focused one end up as posters, so its final place is known from its index
         // even while the previous card is still narrowing.
@@ -4474,7 +4509,7 @@ class MainActivity : Activity() {
                 slideShelf(row, index, offset)
             }
             // The next titles' backdrops are fetched ahead, so the wide card has its picture as it arrives.
-            for (next in listOf(index + 1, index + 2, index - 1)) (row.getChildAt(next)?.getTag(R.id.pov_tile_item) as? MediaItemData)?.let { neighbour ->
+            if (!(isHome && DeviceLayout.tv)) for (next in listOf(index + 1, index + 2, index - 1)) (row.getChildAt(next)?.getTag(R.id.pov_tile_item) as? MediaItemData)?.let { neighbour ->
                 prefetch(thumbnail(backdropFor(neighbour), wide = true)); logoFor(neighbour).takeIf { it.isNotBlank() }?.let { prefetch(it) }
             }
         } else if (flix && isHome && DeviceLayout.tv && ThemeSpec.posterSize.isNotEmpty()) {
@@ -4508,6 +4543,19 @@ class MainActivity : Activity() {
         fadeShelvesAbove(maxOf(target + featureCopyBottom(), flixShelfTop), flixShelfBottom)
         scrollHomeTo(target)
         return true
+    }
+
+    private fun warmFeatureNeighbours(row: ViewGroup, card: View) {
+        val index = row.indexOfChild(card)
+        val candidates = listOf(focusController.next(View.FOCUS_DOWN), focusController.next(View.FOCUS_UP),
+            row.getChildAt(index + 1), row.getChildAt(index + 2), row.getChildAt(index - 1))
+        val limit = (bitmapCache.maxSize() / (2 * BACKDROP_WIDTH * 720 * 4)).coerceIn(2, 6)
+        val requests = candidates.filter { it?.visibility == View.VISIBLE }
+            .mapNotNull { it?.getTag(R.id.pov_tile_item) as? MediaItemData }.distinct().take(limit)
+            .flatMap { listOf(backdropFor(it) to true, logoFor(it) to false) }
+            .filter { (address, _) -> address.startsWith("https://") || address.startsWith("http://") }
+        neighbourKeys = requests.mapTo(mutableSetOf()) { (address, backdrop) -> prefetchKey(address, backdrop) }
+        requests.forEach { (address, backdrop) -> prefetch(address, backdrop, nearby = true) }
     }
 
     private var homeScroll: ValueAnimator? = null
@@ -4593,6 +4641,10 @@ class MainActivity : Activity() {
         homeScroll?.cancel()
         val from = scroller.scrollY
         if (from == target) return
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            scroller.scrollTo(0, target)
+            return
+        }
         homeScroll = ValueAnimator.ofInt(from, target).apply {
             duration = HOME_ROW_SCROLL_MS; interpolator = EASE_OUT
             addUpdateListener { scroller.scrollTo(0, it.animatedValue as Int) }
@@ -4624,10 +4676,10 @@ class MainActivity : Activity() {
             if (child.tag == "featured-hero") continue
             val target = if (child.top < cutoff || child.top >= below) 0f else 1f
             // A shelf leaving upward hides at once: it already touches the feature artwork, so any fade showed it sliding over it.
-            // A returning one fades in gently, in clear space.
-            if (child.alpha == target) continue
+            val instant = DeviceLayout.tv && isHome
+            if (!instant && child.alpha == target) continue
             child.animate().cancel()
-            if (target == 0f) child.alpha = 0f else child.animate().alpha(1f).setDuration(160).withLayer().start()
+            if (instant || target == 0f) child.alpha = target else child.animate().alpha(1f).setDuration(160).withLayer().start()
         }
     }
     private fun within(view: View, parent: View): Boolean {
@@ -4729,13 +4781,14 @@ class MainActivity : Activity() {
             poster.addView(it, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply { topMargin = dp(5); rightMargin = dp(5) })
         }
         poster.tag = "rank-poster"
-        if (flix && ThemeSpec.expandedFocus) { frame.setTag(R.id.pov_expands, true); frame.setTag(R.id.pov_tile_item, item) }
+        if (flix && ThemeSpec.expandedFocus) frame.setTag(R.id.pov_expands, true)
+        if (isHome || (flix && ThemeSpec.expandedFocus)) frame.setTag(R.id.pov_tile_item, item)
         frame.setOnFocusChangeListener { view, focused ->
             if (flix && ThemeSpec.expandedFocus && view.parent?.parent is HorizontalScrollView) {
                 // Expanded focus: the poster widens into the backdrop card; the rank number stays beside it.
                 expandTile(frame, item, focused, host = poster, base = (frame.getTag(R.id.pov_expand_base) as? Int) ?: frame.width)
                 FadeDrawable.foreground(poster, if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null)
-                if (focused) scheduleFeature(item)
+                if (focused) scheduleFeature(item, view)
                 return@setOnFocusChangeListener
             }
             // One outline glides along the Top 10 row, around the poster only (not the rank number).
@@ -4743,7 +4796,7 @@ class MainActivity : Activity() {
             if (glide != null) glide.focusChanged(view, focused)
             else poster.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null
             view.animate().scaleX(if (focused) 1.07f else 1f).scaleY(if (focused) 1.07f else 1f).setDuration(140).start()
-            if (focused) scheduleFeature(item)
+            if (focused) scheduleFeature(item, view)
         }
         frame.setOnClickListener { phoneTrailerPick(frame, item) { navigate { details(item) } } }
         frame.setOnLongClickListener { titleMenu(item) { navigate { details(item) } }; true }
@@ -6006,6 +6059,7 @@ class MainActivity : Activity() {
         const val SETTINGS_SECTION = "settings.section"
         const val HOME_KEEP_MS = 15 * 60_000L
         const val HOME_BACKDROP_SCALE = 0.72f
+        const val HERO_ART_KEPT = 8
         const val COMPACT_HERO_HEIGHT = 236
         val EASE_OUT = android.view.animation.DecelerateInterpolator(1.6f)
         const val DETAILS_KEEP_MS = 10 * 60_000L
@@ -6401,7 +6455,7 @@ class MainActivity : Activity() {
         if (!flix || !address.startsWith("https://")) return
         val key = "backdrop:$address"
         if (bitmapCache.get(key) != null || !backdropsInFlight.add(key)) return
-        featureImages.execute {
+        neighbourImages.execute {
             try { fetchBitmap(address, BACKDROP_WIDTH)?.let { shadedBackdrop(it, false) }?.let { bitmapCache.put(key, it) } }
             catch (_: Exception) { /* The page loads it again when opened. */ } finally { backdropsInFlight.remove(key) }
         }
@@ -13271,6 +13325,7 @@ class MainActivity : Activity() {
             background = idle; clipToOutline = true; isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
             tag = "media:${item.type}:${item.imdbId.ifBlank { item.title }}"
             contentDescription = listOf(item.title, detail, timeLeft).filter(String::isNotBlank).joinToString(", ")
+            if (isHome) setTag(R.id.pov_tile_item, item)
         }
         val artWidth = dp(if (DeviceLayout.phone) 120 else 170)
         val art = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
@@ -13308,7 +13363,7 @@ class MainActivity : Activity() {
             // Grown, the card reaches under the next one: drawn above it so its right edge isn't covered.
             view.translationZ = if (focused) 1f else 0f
             view.animate().scaleX(if (focused) theme.layout.focusScale else 1f).scaleY(if (focused) theme.layout.focusScale else 1f).setDuration(130).start()
-            if (focused) scheduleFeature(item)
+            if (focused) scheduleFeature(item, view)
         }
         frame.setOnClickListener { action() }
         return frame.pressable(6)
@@ -13505,7 +13560,7 @@ class MainActivity : Activity() {
         val ring = FocusRingDrawable(accent, dp(theme.layout.cornerRadiusDp).toFloat(), true, dp(1).toFloat())
         view.foreground = view.foreground?.let { android.graphics.drawable.LayerDrawable(arrayOf(it, ring)) } ?: ring
         pickedTile = java.lang.ref.WeakReference(view)
-        scheduleFeature(item)
+        scheduleFeature(item, view)
     }
 
     private fun clearPickedTile() {
@@ -13578,7 +13633,7 @@ class MainActivity : Activity() {
             if (expands && view.parent?.parent is HorizontalScrollView) {
                 expandTile(view as FrameLayout, item, focused)
                 FadeDrawable.foreground(view, if (focused) FocusRingDrawable(Color.WHITE, dp(theme.layout.cornerRadiusDp).toFloat(), true, dp(1).toFloat()) else null)
-                if (focused) scheduleFeature(item)
+                if (focused) scheduleFeature(item, view)
                 return@setOnFocusChangeListener
             }
             // In a sideways row one white outline glides from poster to poster; elsewhere the outline cross-fades.
@@ -13587,9 +13642,10 @@ class MainActivity : Activity() {
             else if (flix) FadeDrawable.foreground(view, if (focused) FocusRingDrawable(Color.WHITE, dp(theme.layout.cornerRadiusDp).toFloat(), true, dp(1).toFloat()) else null)
             else view.foreground = FocusRingDrawable(if (focused) accent else theme.palette.border, dp(theme.layout.cornerRadiusDp).toFloat(), focused, dp(1).toFloat())
             view.animate().scaleX(if (focused) theme.layout.focusScale else 1f).scaleY(if (focused) theme.layout.focusScale else 1f).setDuration(130).start()
-            if (focused) scheduleFeature(item)
+            if (focused) scheduleFeature(item, view)
         }
-        if (expands) { frame.setTag(R.id.pov_expands, true); frame.setTag(R.id.pov_tile_item, item) }
+        if (expands) frame.setTag(R.id.pov_expands, true)
+        if (isHome || expands) frame.setTag(R.id.pov_tile_item, item)
         frame.setOnClickListener { action() }
         // Phone, poster cards: the details page's backdrop is not the picture on the card, so it starts downloading
         // the moment a finger lands (a beat before the tap completes) and is ready as the page opens. Wide cards
@@ -13900,7 +13956,8 @@ class MainActivity : Activity() {
         // Home's corner backdrop only needs soft edges; full-screen (details) art needs heavier shading under its text.
         val corner = backdrop && heroBackdrop.layoutParams.width > 0
         val key = if (corner) "backdrop-corner:$address" else if (backdrop) "backdrop:$address" else if (cleanLogo) "logo:$address" else address
-        fun show(bitmap: Bitmap) {
+        fun show(bitmap: Bitmap, async: Boolean = false) {
+            if (feature && DeviceLayout.tv && isHome) heroArtShown.put(key, true)
             val previous = (view.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) } ?: view.drawable
             if (backdrop && feature && previous != null) {
                 // Home's backdrop: the old picture fades out while the new one fades in, quickly.
@@ -13911,8 +13968,14 @@ class MainActivity : Activity() {
             } else view.setImageBitmap(bitmap)
             if (backdrop) {
                 view.setTag(R.id.pov_backdrop_key, key)
-                // The details art fades up from the dimmed Home version instead of switching at once.
-                if (view.alpha < 1f) view.animate().alpha(1f).setDuration(300).setInterpolator(EASE_OUT).start() else view.alpha = 1f
+                if (feature && DeviceLayout.tv && corner && previous == null) {
+                    view.animate().cancel()
+                    view.alpha = if (async) 0f else 1f
+                    if (async) view.animate().alpha(1f).setDuration(BACKDROP_FADE_MS.toLong()).setInterpolator(EASE_OUT).start()
+                } else if (view.alpha < 1f) {
+                    // The details art fades up from the dimmed Home version.
+                    view.animate().alpha(1f).setDuration(300).setInterpolator(EASE_OUT).start()
+                } else view.alpha = 1f
             }
         }
         // Cards (not the backdrop or feature art) load only near the screen and are dropped far from it ([ArtworkTrimmer]).
@@ -13933,12 +13996,12 @@ class MainActivity : Activity() {
             val load = Runnable {
                 try {
                     if (!currentRequest()) return@Runnable
-                    bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached); loaded?.invoke(true) } }; return@Runnable }
+                    bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached, async = true); loaded?.invoke(true) } }; return@Runnable }
                     // A logo keeps its whole shape (no cover crop), then loses its flat background.
                     val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0)
                         ?.takeUnless { cleanLogo && LogoCleanup.blank(it) }
                         ?.let { if (backdrop) shadedBackdrop(it, corner) else if (cleanLogo) LogoCleanup.clean(it) else it }
-                    if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap); loaded?.invoke(true) } } }
+                    if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap, async = true); loaded?.invoke(true) } } }
                     else if (loaded != null) runOnUiThread { if (wanted()) loaded(false) }
                 } catch (_: Exception) {
                     /* The title remains usable when artwork is unavailable. */
@@ -14042,17 +14105,26 @@ class MainActivity : Activity() {
         else -> address
     }
 
-    /** Warms the cache so the next rotating feature appears without a wait. */
-    private fun prefetch(address: String, backdrop: Boolean = false) {
-        val corner = backdrop && flix && heroBackdrop.layoutParams.width > 0
-        val key = if (corner) "backdrop-corner:$address" else if (backdrop && flix) "backdrop:$address" else address
-        if (!address.startsWith("https://") || bitmapCache.get(key) != null) return
-        featureImages.execute {
+    private fun prefetchKey(address: String, backdrop: Boolean) = when {
+        backdrop && flix && heroBackdrop.layoutParams.width > 0 -> "backdrop-corner:$address"
+        backdrop && flix -> "backdrop:$address"
+        else -> address
+    }
+
+    /** Warms the cache on threads separate from the selected title's artwork. */
+    private fun prefetch(address: String, backdrop: Boolean = false, nearby: Boolean = false) {
+        if (!address.startsWith("https://") && !(nearby && address.startsWith("http://"))) return
+        val key = prefetchKey(address, backdrop)
+        val shaded = backdrop && flix
+        val corner = shaded && heroBackdrop.layoutParams.width > 0
+        if (bitmapCache.get(key) != null || !backdropsInFlight.add(key)) return
+        neighbourImages.execute {
             try {
-                val shaded = backdrop && flix
+                if ((nearby && key !in neighbourKeys) || bitmapCache.get(key) != null) return@execute
                 fetchBitmap(address, if (backdrop) BACKDROP_WIDTH else dp(360))?.let { bitmapCache.put(key, if (shaded) shadedBackdrop(it, corner) else it) }
             }
             catch (_: Exception) { }
+            finally { backdropsInFlight.remove(key) }
         }
     }
 
