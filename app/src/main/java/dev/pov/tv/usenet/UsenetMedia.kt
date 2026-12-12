@@ -319,7 +319,8 @@ object UsenetMedia {
         if (volumes.size >= 3) early[volumes.lastIndex] = stream(volumes[volumes.lastIndex], true).also { opened += it; it.begin() }
         try {
             first.prepare()
-            val entries = Rar.entries(first)
+            // Headers only: a header far inside the volume (the next stored file's) was read as a seek with read-ahead.
+            val entries = PeekReads.headersOnly { Rar.entries(first) }
             // Every name in full: a set refused for its contents can then be understood from the log.
             log("RAR first volume holds: " + entries.joinToString(" | ") { "${it.name} (${it.unpackedSize} bytes${if (it.stored) "" else ", compressed"})" })
             // RAR volumes or a 7z inside the set instead of a video: the archive inside is opened through it.

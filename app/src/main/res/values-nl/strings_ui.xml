@@ -871,7 +871,7 @@
     <string name="t_pick_at_least_one_catalog">Kies minstens één catalogus</string>
     <string name="t_pick_the_link_again">Kies de link opnieuw.</string>
     <string name="t_pick_x_from_this_title_s">Kies %1$s uit de links van deze titel</string>
-    <string name="t_pick_yours_from_the_list_or">Kies de jouwe uit de lijst of voer handmatig een server in. Een reserveprovider wordt alleen gevraagd om artikelen die de hoofdprovider mist.</string>
+    <string name="t_pick_yours_from_the_list_or">Kies de jouwe uit de lijst of voer handmatig een server in. Meerdere hoofdproviders delen het downloaden; een reserveprovider wordt alleen gevraagd om artikelen die de hoofdproviders missen.</string>
     <string name="t_pink">Roze</string>
     <string name="t_pipeline_default_x_1_x">Pipeline (standaard %1$s, 1–%2$s)</string>
     <string name="t_pipeline_x">Pipeline %1$s</string>
@@ -1593,6 +1593,9 @@
     <string name="t_war">Oorlog</string>
     <string name="t_war_politics">Oorlog en politiek</string>
     <string name="t_warm_connections">Voorverwarmde verbindingen</string>
+    <string name="t_total_connections">Verbindingen in totaal</string>
+    <string name="t_auto">Automatisch</string>
+    <string name="t_total_connections_hint">Met meer dan één hoofdprovider: hoeveel artikelen tegelijk over allemaal worden gedownload. Automatisch past dit aan je lijnsnelheid aan, zodat de snelste provider de meeste krijgt en de lijn niet overvol raakt.</string>
     <string name="t_watched">Bekeken</string>
     <string name="t_we_ll_email_you_a_code">We mailen je een code om een nieuw wachtwoord in te stellen.</string>
     <string name="t_we_sent_a_6_digit_code">We stuurden een 6-cijferige code naar %1$s. Die werkt 15 minuten. Kijk in je spammap als je hem niet ziet.</string>

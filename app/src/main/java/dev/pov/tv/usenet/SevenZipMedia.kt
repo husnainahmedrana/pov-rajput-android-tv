@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.ClosedChannelException
 import java.nio.channels.NonWritableChannelException
 import java.nio.channels.SeekableByteChannel
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 
 /** Reads the archive over NNTP; only decoded video is spooled locally, never archive entry paths. */
@@ -29,6 +30,7 @@ internal object SevenZipMedia {
             archive = FastSha256.during { SevenZFile.builder().setSeekableByteChannel(channel)
                 .setMaxMemoryLimitKiB(64 * 1024).setPassword(password).get() }
             log("7z: directory read in ${ms()} ms (${channel.readCalls} reads), ${archive.entries.count()} entries")
+            archivesInside(source, archive, channel, log, wanted, cache, password)?.let { return it }
             val entry = archive.entries.filter { !it.isDirectory && it.name.orEmpty().substringAfterLast('.').lowercase() in videos &&
                 (wanted == null || wanted(it.name.orEmpty().substringAfterLast('/'))) }
                 .maxByOrNull { it.size } ?: throw IOException(if (wanted != null) L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link.")
@@ -84,6 +86,53 @@ internal object SevenZipMedia {
     }
 
     /** Random access to unchanged archive bytes. NNTP still validates each article's yEnc checksum. */
+    /**
+     * A 7z whose real content is another archive (RAR volumes, a 7z) beside a sample: the archive inside is opened,
+     * not the sample. Two Stolen (2023) releases played a 17 MB sample and a 21 MB one, or failed resuming past its
+     * end (2026-12-13). Only when the archives hold far more than any video beside them, and every entry is stored
+     * (COPY): stored entries lie end to end in the 7z, so each one's place is the first's plus the sizes before it.
+     * A wrong place can't play wrong bytes: the inner archive's own headers must read as one, or opening fails.
+     */
+    private fun archivesInside(source: ByteSource, archive: SevenZFile, channel: SourceChannel, log: (String) -> Unit,
+                               wanted: ((String) -> Boolean)?, cache: File?, password: String?): UsenetMedia.Opened? {
+        val data = archive.entries.filter { !it.isDirectory && it.hasStream() && it.size > 0 }
+        fun leaf(entry: SevenZArchiveEntry) = entry.name.orEmpty().substringAfterLast('/').substringAfterLast('\\')
+        val inner = data.filter { NestedArchive.isArchiveName(leaf(it)) }
+        if (inner.isEmpty()) return null
+        val video = data.filter { leaf(it).substringAfterLast('.').lowercase() in videos }.maxOfOrNull { it.size } ?: 0L
+        val held = inner.sumOf { it.size }
+        if (held < video * 4) return null
+        val copy = org.apache.commons.compress.archivers.sevenz.SevenZMethod.COPY
+        // Where the first stored entry starts: where the channel stands once it is opened, before any of it is read.
+        val before = channel.readCalls
+        archive.getInputStream(data[0])
+        if (channel.readCalls != before) return null
+        val base = channel.position()
+        // The library lists an entry's methods once it's opened (and only for some); any it lists must be COPY.
+        // Compressed bytes would also fail the inner archive's header check, so an unlisted one can't play wrong bytes.
+        val listed = data.map { it.contentMethods?.toList().orEmpty() }.filter { it.isNotEmpty() }
+        if (listed.isEmpty() || listed.any { methods -> methods.any { it.method != copy } }) {
+            log("7z holds archives, but compressed: playing what it holds beside them"); return null
+        }
+        if (base < 0 || base + data.sumOf { it.size } > source.size) return null
+        val starts = HashMap<SevenZArchiveEntry, Long>()
+        var at = base
+        for (entry in data) { starts[entry] = at; at += entry.size }
+        val files = inner.map { entry ->
+            val pieces = piecesOf(source, starts.getValue(entry), entry.size) ?: return null
+            NestedArchive.Stored(leaf(entry), entry.size, pieces, stored = true, encrypted = false)
+        }
+        log("7z holds archives, not a video (${inner.size} of ${data.size} files, ${held / 1_000_000} MB; biggest video ${video / 1_000_000} MB): opening the archive inside")
+        return PeekReads.headersOnly { NestedArchive.openFiles(files, log, wanted, cache, password, outer = "7z") }
+    }
+
+    /** [length] bytes at [offset] of [source], as pieces of the Usenet volumes under it; null when it isn't made of them. */
+    private fun piecesOf(source: ByteSource, offset: Long, length: Long): List<VolumeSet.Piece>? = when (source) {
+        is VolumeSet -> NestedArchive.slice(source.pieces(), offset, length)
+        is UsenetStream -> listOf(VolumeSet.Piece(source, offset, length))
+        else -> null
+    }
+
     private class Stored(private val source: ByteSource, private val archive: SevenZFile,
                          private val start: Long, override val size: Long) : ByteSource {
         @Volatile private var closed = false

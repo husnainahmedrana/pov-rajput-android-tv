@@ -222,6 +222,8 @@ class VolumeSet(
 
     /** The volumes this set reads from. */
     fun volumes(): Set<UsenetStream> = pieces.mapTo(HashSet()) { it.volume }
+    /** The pieces in file order, for finding a stretch of this file in the volumes ([NestedArchive.slice]). */
+    fun pieces(): List<Piece> = pieces
 
     private companion object { const val WARM_BYTES = 6L * 1024 * 1024 }
 }

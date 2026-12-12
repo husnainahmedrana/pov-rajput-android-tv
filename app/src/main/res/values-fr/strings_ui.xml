@@ -871,7 +871,7 @@
     <string name="t_pick_at_least_one_catalog">Choisissez au moins un catalogue</string>
     <string name="t_pick_the_link_again">Choisissez à nouveau le lien.</string>
     <string name="t_pick_x_from_this_title_s">Choisissez %1$s parmi les liens de ce titre</string>
-    <string name="t_pick_yours_from_the_list_or">Choisissez le vôtre dans la liste ou saisissez un serveur à la main. Le fournisseur de secours n\'est sollicité que pour les articles manquants du principal.</string>
+    <string name="t_pick_yours_from_the_list_or">Choisissez le vôtre dans la liste ou saisissez un serveur à la main. Plusieurs fournisseurs principaux se partagent le téléchargement ; le fournisseur de secours n\'est sollicité que pour les articles manquants des principaux.</string>
     <string name="t_pink">Rose</string>
     <string name="t_pipeline_default_x_1_x">Pipeline (par défaut %1$s, 1–%2$s)</string>
     <string name="t_pipeline_x">Pipeline %1$s</string>
@@ -1593,6 +1593,9 @@
     <string name="t_war">Guerre</string>
     <string name="t_war_politics">Guerre et politique</string>
     <string name="t_warm_connections">Connexions préchauffées</string>
+    <string name="t_total_connections">Connexions au total</string>
+    <string name="t_auto">Auto</string>
+    <string name="t_total_connections_hint">Avec plusieurs fournisseurs principaux : combien d\'articles se téléchargent en même temps sur l\'ensemble. Auto l\'adapte au débit de votre ligne, pour que le fournisseur le plus rapide en reçoive le plus et que la ligne ne soit pas saturée.</string>
     <string name="t_watched">Vu</string>
     <string name="t_we_ll_email_you_a_code">Nous vous enverrons un code par e-mail pour choisir un nouveau mot de passe.</string>
     <string name="t_we_sent_a_6_digit_code">Nous avons envoyé un code à 6 chiffres à %1$s. Il est valable 15 minutes. Vérifiez les spams si vous ne le voyez pas.</string>

@@ -15,6 +15,12 @@ interface ArticleSource : Closeable {
     /** How many articles can download at once, which sizes the read-ahead. */
     val connections: Int
     val requestCapacity: Int get() = connections
+    /**
+     * Connections one server gives a seek's first batch ([UsenetStream.jumpBatch] on a fast line): with several main
+     * providers sharing articles, their connections together are many more than a line carries at once, and a batch
+     * that size made every article (the awaited one too) share the line 46 ways: 11.5 s to first bytes (7059).
+     */
+    val jumpConnections: Int get() = connections
     /** Queues an article; [urgent] ones (what the player is waiting on) go ahead of read-ahead. */
     fun fetch(messageId: String, urgent: Boolean = false): Fetch
     /** Moves a queued article to the front: the player has reached it before a connection did. */
@@ -161,6 +167,21 @@ class NntpPool(
     private var idle = 0
     private val live = AtomicInteger()
     override fun stats(): String = synchronized(lock) { "${live.get()}/$limit signed in · $idle idle · ${queue.count { !it.cancelled }} queued" }
+    /**
+     * How fast one connection to this server brings an article now (bytes/s), from how long recent article bodies took
+     * to arrive, smoothed so one odd article doesn't swing it; 0 before any has. Providers here slow down and recover
+     * at random (evenings, routes), so [ProviderChain] gives more of the work to whichever is quicker at the moment.
+     */
+    @Volatile var connectionRate = 0L; private set
+
+    private fun noteBodyRate(size: Int, nanos: Long) {
+        if (nanos <= 0 || size < MIN_RATE_ARTICLE) return
+        val rate = size * 1_000_000_000L / nanos
+        connectionRate = if (connectionRate == 0L) rate else (connectionRate * (RATE_SMOOTHING - 1) + rate) / RATE_SMOOTHING
+    }
+
+    /** Signed-in connections waiting for work, less the urgent articles already queued for them: how soon an urgent one starts. */
+    internal val freeForUrgent: Int get() = synchronized(lock) { idle - queue.count { it.urgent && !it.cancelled } }
     /** Decoded bytes delivered, for speed readouts. */
     val bytes = AtomicLong()
     /** For [UsenetStats]: articles delivered and refused as missing, articles this (backup) provider rescued, decoded bytes, best speed. */
@@ -405,6 +426,7 @@ class NntpPool(
                         222 -> if (fetch.cancelled) {
                             current.skipBody()
                         } else {
+                            val bodyAt = System.nanoTime()
                             val segment = try { current.body { layout, ready ->
                                 if (fetch.urgent && fetch.sentAt > 0 && fetch.pieceMs == 0L && ready >= FIRST_PIECE) fetch.pieceMs = (System.nanoTime() - fetch.sentAt) / 1_000_000
                                 if (!fetch.cancelled) fetch.progress(layout, ready)
@@ -417,7 +439,7 @@ class NntpPool(
                                     enqueue(fetch, urgent = true)
                                 } else fetch.fail(IOException(L10n.tr(R.string.t_the_article_failed_its_checksum_after, "The article failed its checksum after retrying.")))
                             } else {
-                                bytes.addAndGet(segment.size.toLong()); noteArrival(segment.size)
+                                bytes.addAndGet(segment.size.toLong()); noteArrival(segment.size); noteBodyRate(segment.size, System.nanoTime() - bodyAt)
                                 statArticles.incrementAndGet(); statBytes.addAndGet(segment.size.toLong())
                                 // Diagnostics (2026-11-29): where a seek's article spends its time. idle: how long its
                                 // connection had sat with nothing in flight (-1: it was queued behind another article).
@@ -474,6 +496,10 @@ class NntpPool(
         private const val RATE_SPAN_MS = 4_000L
         private const val PEAK_HOLD_MS = 120_000L
         private const val PING_SAMPLES = 20
+        /** [connectionRate] moves 1/this of the way to each new article's speed (about the last 4 articles). */
+        private const val RATE_SMOOTHING = 4L
+        /** Articles smaller than this (a file's last piece) say little about a connection's speed. */
+        private const val MIN_RATE_ARTICLE = 100 * 1024
         /** Connections kept free for a seek, and the account size from which they are ([reserve]). */
         private const val SEEK_RESERVE = 2
         /** The first piece a progressive reader can use, for the urgent-article log. */
@@ -498,66 +524,229 @@ class NntpPool(
 }
 
 /**
- * Several news servers in the viewer's order. An article is asked of the first; when that one doesn't have it (or
- * can't be reached), the next is asked, so a backup provider fills the holes in the main one.
+ * Several news servers in the viewer's order: the first [mains] are main providers, the rest backups.
+ *
+ * With one main provider every article is asked of it first. With several, the articles are shared among them: each
+ * goes to the main provider with the least work waiting for the requests it can carry ([NntpPool.requestCapacity]),
+ * so a provider with more connections takes more, and one that answers slower holds its articles longer and is given
+ * fewer. When the chosen one doesn't have an article (or can't be reached), the other main providers are asked, then
+ * the backups, so a backup still fills the holes in all of them.
  */
-class ProviderChain(internal val pools: List<NntpPool>) : ArticleSource {
-    override fun stats(): String = pools.firstOrNull()?.stats().orEmpty()
-    override fun lineRate(): Long = pools.maxOfOrNull { it.lineRate() } ?: 0
-    override fun pingMs(): Long = pools.firstOrNull()?.pingMs() ?: 0
+/**
+ * [totalLimit]: with several main providers, the most articles asked of them at once; 0 = automatic ([limit]). Each
+ * provider's own connection number stays its ceiling; within the limit the quicker ones get more ([pickMain]).
+ */
+class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private val totalLimit: Int = 0) : ArticleSource {
     init { require(pools.isNotEmpty()) { "Add a news provider first." } }
-    override val connections: Int get() = pools[0].connections
-    override val requestCapacity: Int get() = pools.maxOf { it.requestCapacity }
-    private val current = java.util.concurrent.ConcurrentHashMap<Fetch, Pair<NntpPool, Fetch>>()
+    /** How many of [pools] are main providers (at least one: the first is main even when all were marked backup). */
+    val mains: Int = mains.coerceIn(1, pools.size)
+    private val mainPools = pools.subList(0, this.mains)
+    /** Articles each pool is fetching for this chain now, for picking the least busy main provider. */
+    private val load = Array(pools.size) { AtomicInteger() }
+    override fun stats(): String = if (mains == 1) pools[0].stats()
+        else mainPools.joinToString(" | ") { pool -> pool.stats() + pool.connectionRate.takeIf { it > 0 }?.let { " · %.1f Mbit/s each".format(java.util.Locale.ROOT, it * 8 / 1e6) }.orEmpty() }
+    /** Main providers download side by side, so their speeds add up. */
+    override fun lineRate(): Long = maxOf(mainPools.sumOf { it.lineRate() }, pools.maxOf { it.lineRate() })
+    override fun pingMs(): Long = mainPools.map { it.pingMs() }.filter { it > 0 }.minOrNull() ?: 0
+    override val connections: Int get() = mainPools.sumOf { it.connections }
+    override val jumpConnections: Int get() = mainPools.maxOf { it.connections }
+    override val requestCapacity: Int get() = if (mains == 1) maxOf(mainPools.sumOf { it.requestCapacity }, pools.maxOf { it.requestCapacity }) else limit()
+
+    /**
+     * With several main providers, the most articles asked of them at once. All of them at once crowded the line: with
+     * three providers' 60 connections (120 requests) on a 100 Mbit/s line the article a seek waited on took 4–5 s,
+     * with one provider's 20 it took 1.2 s, and starts and seeks were faster on one alone (2026-12-13). Automatic:
+     * what the line brings in about [AUTO_TARGET_MS], never fewer than the biggest single provider carries (so never
+     * worse than using that one alone), never more than all of them together. The viewer can set a number instead.
+     */
+    internal fun limit(): Int {
+        val all = mainPools.sumOf { it.requestCapacity }
+        val single = mainPools.maxOf { it.requestCapacity }
+        if (totalLimit > 0) return totalLimit.coerceIn(1, all)
+        val rate = mainPools.sumOf { it.lineRate() }
+        val fits = if (rate > 0) (rate * AUTO_TARGET_MS / 1000 / ARTICLE_BYTES).toInt() else 0
+        return maxOf(single, fits).coerceAtMost(all)
+    }
+
+    /** For the log: the limit and how it was chosen. */
+    fun limitText(): String = "${limit()} of ${mainPools.sumOf { it.requestCapacity }} requests at once (${if (totalLimit > 0) "set" else "auto"})"
+    /** One provider's attempt at an article; [release] gives back its place in [load] exactly once. */
+    private inner class Attempt(val index: Int, val inner: Fetch) {
+        private val released = java.util.concurrent.atomic.AtomicBoolean()
+        fun release() { if (released.compareAndSet(false, true)) { load[index].decrementAndGet(); if (index < mains) drain() } }
+    }
+    private val current = java.util.concurrent.ConcurrentHashMap<Fetch, Attempt>()
+    /** The main provider each article was first asked of, so its second copy ([fetchBackup]) comes from another. */
+    private val firstAsked = java.util.concurrent.ConcurrentHashMap<String, Int>()
     /** Articles a later provider supplied after an earlier one didn't have them. */
     val rescued = AtomicLong()
+    /** Articles first asked of each main provider: for the log and tests. */
+    val shares = Array(this.mains) { AtomicLong() }
+
+    /**
+     * How quick main provider [index] is now compared with the quickest one (0.15–1): its [NntpPool.connectionRate]
+     * over the best. 1 while either isn't known yet, so a new session starts by sharing evenly and learns as articles come.
+     */
+    private fun speedShare(index: Int): Double {
+        val rate = mainPools[index].connectionRate
+        val best = mainPools.maxOf { it.connectionRate }
+        if (rate <= 0 || best <= 0) return 1.0
+        return (rate.toDouble() / best).coerceIn(MIN_SPEED_SHARE, 1.0)
+    }
+
+    /**
+     * The main provider to ask first. Read-ahead: the least work waiting per request it can carry, scaled by how quick
+     * it is now ([speedShare]), so one that has slowed down gets fewer articles and the others take them; ties go to
+     * the earlier one. An [urgent] article (what the player waits on, a seek's first ones): the quickest provider that
+     * has a connection free for it, as there it starts at once and arrives soonest; when none has, as read-ahead.
+     */
+    private fun pickMain(urgent: Boolean): Int {
+        if (mains == 1) return 0
+        if (urgent) {
+            var best = -1; var bestRate = -1.0
+            for (index in 0 until mains) {
+                if (mainPools[index].freeForUrgent <= 0) continue
+                val rate = speedShare(index)
+                if (rate > bestRate) { best = index; bestRate = rate }
+            }
+            if (best >= 0) return best
+        }
+        var best = 0
+        var bestScore = Double.MAX_VALUE
+        for (index in 0 until mains) {
+            val score = (load[index].get() + 1).toDouble() / (mainPools[index].requestCapacity * speedShare(index))
+            if (score < bestScore) { best = index; bestScore = score }
+        }
+        return best
+    }
+
+    /** The order providers are asked in: [first], the other main providers, then the backups. */
+    private fun order(first: Int): IntArray = IntArray(pools.size) { position ->
+        when {
+            position == 0 -> first
+            position <= first -> position - 1
+            else -> position
+        }
+    }
+
+    /** Read-ahead articles waiting for room under [limit], oldest first. */
+    private val waiting = ArrayDeque<Pair<Fetch, Boolean>>()
+    private fun mainLoad(): Int { var sum = 0; for (index in 0 until mains) sum += load[index].get(); return sum }
 
     override fun fetch(messageId: String, urgent: Boolean): Fetch {
         val outer = Fetch(messageId)
-        outer.onCancel = { current.remove(outer)?.second?.cancel() }
-        ask(outer, 0, urgent)
+        // Room checked, provider picked and counted in one step: two threads checking at once both saw room and the
+        // limit was passed (a test saw 5 at once under a limit of 3). An urgent article (what the player waits on)
+        // never waits for room: the cap is for read-ahead.
+        val first = synchronized(load) {
+            if (mains > 1 && !urgent && (waiting.isNotEmpty() || mainLoad() >= limit())) { waiting.addLast(outer to urgent); -1 }
+            else pickMain(urgent).also { load[it].incrementAndGet() }
+        }
+        if (first < 0) {
+            outer.onCancel = { synchronized(load) { waiting.removeAll { it.first === outer } }; current.remove(outer)?.let { it.inner.cancel(); it.release() } }
+            return outer
+        }
+        dispatch(outer, urgent, first)
         return outer
     }
 
-    private fun ask(outer: Fetch, index: Int, urgent: Boolean) {
-        if (outer.cancelled) return
+    /** Sends [outer] to main provider [first], already picked and counted in [load]. */
+    private fun dispatch(outer: Fetch, urgent: Boolean, first: Int) {
+        val messageId = outer.messageId
+        shares[first].incrementAndGet()
+        if (mains > 1) firstAsked[messageId] = first
+        outer.onCancel = { current.remove(outer)?.let { it.inner.cancel(); it.release() }; if (mains > 1) firstAsked.remove(messageId, first) }
+        ask(outer, order(first), 0, urgent, counted = true, first = first)
+    }
+
+    /** Sends waiting read-ahead articles while there's room under [limit]. */
+    private fun drain() {
+        if (mains == 1) return
+        while (true) {
+            var picked = -1
+            val next = synchronized(load) {
+                while (waiting.isNotEmpty() && waiting.first().first.cancelled) waiting.removeFirst()
+                if (waiting.isNotEmpty() && mainLoad() < limit()) waiting.removeFirst().also { picked = pickMain(it.second); load[picked].incrementAndGet() } else null
+            } ?: return
+            dispatch(next.first, next.second, picked)
+        }
+    }
+
+    /**
+     * Asks the provider at [position] of [order]; when it hasn't the article, the next. [first] is the main provider a
+     * first copy was asked of (its [firstAsked] entry goes when the fetch ends), -1 for a second copy.
+     */
+    private fun ask(outer: Fetch, order: IntArray, position: Int, urgent: Boolean, counted: Boolean = false, first: Int = -1) {
+        val index = order[position]
+        if (!counted) load[index].incrementAndGet()
         val pool = pools[index]
-        val inner = pool.fetch(outer.messageId, urgent)
+        val attempt = Attempt(index, pool.fetch(outer.messageId, urgent))
+        val inner = attempt.inner
         inner.onProgress = { it.partial?.let { layout -> outer.progressFrom(layout, it.partialReady) } }
-        current[outer] = pool to inner
+        current[outer] = attempt
+        // Cancelled while this was being set up: the cancel may have missed this attempt.
+        if (outer.cancelled) { current.remove(outer); inner.cancel(); attempt.release(); return }
         inner.listen { ended ->
+            attempt.release()
             val segment = ended.result
+            fun end() { current.remove(outer, attempt); if (first >= 0 && mains > 1) firstAsked.remove(outer.messageId, first) }
             when {
-                segment != null -> { current.remove(outer); if (index > 0) { rescued.incrementAndGet(); pool.statRescued.incrementAndGet(); outer.fromBackupProvider = true }; outer.complete(segment) }
-                index + 1 < pools.size && !outer.cancelled -> ask(outer, index + 1, urgent = true)
-                else -> { current.remove(outer); outer.fail(ended.error ?: IOException(L10n.tr(R.string.t_the_article_couldn_t_be_fetched, "The article couldn't be fetched."))) }
+                segment != null -> {
+                    end()
+                    if (position > 0) { rescued.incrementAndGet(); pool.statRescued.incrementAndGet(); outer.fromBackupProvider = true }
+                    outer.complete(segment)
+                }
+                position + 1 < order.size && !outer.cancelled -> ask(outer, order, position + 1, urgent = true, first = first)
+                else -> { end(); outer.fail(ended.error ?: IOException(L10n.tr(R.string.t_the_article_couldn_t_be_fetched, "The article couldn't be fetched."))) }
             }
         }
     }
 
-    override fun hurry(fetch: Fetch) { current[fetch]?.let { (pool, inner) -> pool.hurry(inner) } }
-    override fun close() { pools.forEach { it.close() } }
+    override fun hurry(fetch: Fetch) {
+        // Still waiting for room under the limit while the player now waits on it: sent at once, as urgent.
+        val held = mains > 1 && synchronized(load) { waiting.removeAll { it.first === fetch } }
+        if (held) { fetch.urgent = true; dispatch(fetch, urgent = true, synchronized(load) { pickMain(true).also { load[it].incrementAndGet() } }); return }
+        current[fetch]?.let { pools[it.index].hurry(it.inner) }
+    }
+    override fun close() { synchronized(load) { waiting.clear() }; pools.forEach { it.close() } }
 
-    /** Asked of the first backup provider (then any after it); the main provider is still fetching the first copy. */
+    /**
+     * A second copy of an article the player is waiting on, from every provider but the one its first copy was asked
+     * of (other main providers first, then the backups); that one is still fetching the first copy.
+     */
     override fun fetchBackup(messageId: String): Fetch {
         if (pools.size < 2) return fetch(messageId, urgent = true)
         val outer = Fetch(messageId)
-        outer.onCancel = { current.remove(outer)?.second?.cancel() }
-        ask(outer, 1, urgent = true)
+        outer.onCancel = { current.remove(outer)?.let { it.inner.cancel(); it.release() } }
+        val skip = firstAsked[messageId] ?: 0
+        // The other main providers, quickest with a free connection first, then the backups in order.
+        val others = (0 until mains).filter { it != skip }
+            .sortedWith(compareByDescending<Int> { pools[it].freeForUrgent > 0 }.thenByDescending { speedShare(it) }) + (mains until pools.size).filter { it != skip }
+        ask(outer, others.toIntArray(), 0, urgent = true)
         return outer
     }
 
     /**
-     * Signs in [count] connections to the main provider now (see [NntpPool.prestart]), and a couple to the first
-     * backup provider, so a backup request for a slow article doesn't wait for a sign-in.
+     * Signs in [count] connections to the first main provider now (see [NntpPool.prestart]) and each other main
+     * provider's own number, and a couple to the first backup provider, so a backup request for a slow article doesn't
+     * wait for a sign-in. With one main provider and no backup, the second copy comes from the same one.
      */
     fun prestart(count: Int) {
         pools[0].prestart(count)
-        if (pools.size > 1) pools[1].prestart(minOf(BACKUP_PRESTART, pools[1].connections))
+        for (index in 1 until mains) pools[index].prestart(pools[index].connections)
+        if (pools.size > mains) pools[mains].prestart(minOf(BACKUP_PRESTART, pools[mains].connections))
     }
-    private companion object { const val BACKUP_PRESTART = 2 }
-    /** When the main provider's first connection was signed in, 0 until then. */
-    val firstConnectedAt: Long get() = pools[0].firstConnectedAt
+    private companion object {
+        const val BACKUP_PRESTART = 2
+        /** Automatic [limit]: what the line brings in about this long, so the article asked last still comes soon. */
+        const val AUTO_TARGET_MS = 2_000L
+        /** A typical article (700 KB) for turning the line's speed into a number of articles. */
+        const val ARTICLE_BYTES = 716_800L
+        /** The smallest share a slow main provider keeps, so its speed is still measured and it's used again once it recovers. */
+        const val MIN_SPEED_SHARE = 0.15
+    }
+    /** When the first main provider connection was signed in, 0 until then. */
+    val firstConnectedAt: Long get() = mainPools.map { it.firstConnectedAt }.filter { it > 0 }.minOrNull() ?: 0L
 }
 
 /**

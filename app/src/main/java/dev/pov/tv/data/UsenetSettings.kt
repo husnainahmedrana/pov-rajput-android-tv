@@ -62,6 +62,14 @@ class NewsProviders(private val get: (String) -> String, private val put: (Strin
         const val DEFAULT_WARM = 2
         val WARM_CHOICES = listOf(0, 2, 4)
         fun warm(get: (String) -> String) = get(WARM_KEY).toIntOrNull()?.takeIf { it in WARM_CHOICES } ?: DEFAULT_WARM
+        /**
+         * With several main providers: the most articles downloading at once across them, 0 = automatic (fitted to the
+         * line, see [dev.pov.tv.usenet.ProviderChain]). Three providers' 60 connections crowded a 100 Mbit/s line: the
+         * article a seek waited on took 4–5 s instead of 1.2 s with one provider's 20 (2026-12-13).
+         */
+        const val TOTAL_KEY = "usenet.total"
+        val TOTAL_CHOICES = listOf(0, 10, 20, 30, 40, 60, 80)
+        fun total(get: (String) -> String) = get(TOTAL_KEY).toIntOrNull()?.takeIf { it in TOTAL_CHOICES } ?: 0
         const val MAX_PIPELINE_DEPTH = dev.pov.tv.usenet.NntpPool.MAX_DEPTH
 
         /** Well-known providers' secure servers. Every field stays editable after picking one. */

@@ -42,6 +42,8 @@ class UsenetStreamTest {
         val accepted = AtomicInteger()
         private val live = AtomicInteger()
         @Volatile var open = true
+        /** Articles being sent right now across every fake server, and the most at once: for the chain's limit. */
+        val sendingHere = AtomicInteger()
 
         /** Posts [file] as articles of [partSizes] and returns its NZB entry. */
         fun post(file: ByteArray, partSizes: List<Int>, name: String, subject: String = "\"$name\" yEnc"): NzbFile {
@@ -87,10 +89,13 @@ class UsenetStreamTest {
                             else {
                                 served.incrementAndGet(); servedKeys += key; line("222 0 <$key>")
                                 val body = encode(article)
-                                if (pauseMidArticleMs > 0) {
-                                    out.write(body, 0, body.size / 2); out.flush(); Thread.sleep(pauseMidArticleMs)
-                                    out.write(body, body.size / 2, body.size - body.size / 2)
-                                } else out.write(body)
+                                sendingHere.incrementAndGet()
+                                try {
+                                    if (pauseMidArticleMs > 0) {
+                                        out.write(body, 0, body.size / 2); out.flush(); Thread.sleep(pauseMidArticleMs)
+                                        out.write(body, body.size / 2, body.size - body.size / 2)
+                                    } else out.write(body)
+                                } finally { sendingHere.decrementAndGet() }
                             }
                         }
                         else -> line("500 What?")
@@ -276,6 +281,37 @@ class UsenetStreamTest {
         assertTrue(opened.kind, opened.kind.startsWith("RAR in RAR"))
         assertArrayEquals(video.copyOfRange(900_000, 900_700), readAll(opened.source, 900_000, 700))
         assertReadsLike(video, opened.source, 8)
+    }
+
+    @Test fun `RAR volumes inside a split 7z play instead of the sample beside them`() {
+        val directory = java.nio.file.Files.createTempDirectory("pov-rar-in-7z").toFile()
+        try {
+            val video = mkv(1_300_000, 73)
+            val sample = mkv(60_000, 74)
+            val inner = rar5(video, "Stolen.2023.1080p.mkv", perVolume = 200_000)
+            val archive = java.io.File(directory, "outer.7z")
+            org.apache.commons.compress.archivers.sevenz.SevenZOutputFile(archive).use { out ->
+                out.setContentCompression(org.apache.commons.compress.archivers.sevenz.SevenZMethod.COPY)
+                fun put(name: String, bytes: ByteArray) {
+                    val entry = org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry(); entry.name = name
+                    out.putArchiveEntry(entry); out.write(bytes); out.closeArchiveEntry()
+                }
+                put("Stolen/stolen.nfo", Random(6).nextBytes(500))
+                put("Stolen/Sample/stolen-sample.mkv", sample)
+                inner.forEachIndexed { index, bytes -> put("Stolen/stolen.part%02d.rar".format(index + 1), bytes) }
+            }
+            val packed = archive.readBytes()
+            val server = server()
+            val parts = packed.asList().chunked(400_000).map { it.toByteArray() }
+            val nzb = Nzb(parts.mapIndexed { i, part -> server.post(part, even(part.size, 40_000), "x9bd.7z.%03d".format(i + 1)) }, null)
+            val logs = java.util.Collections.synchronizedList(ArrayList<String>())
+            val opened = UsenetMedia.open(pool(server, 4), nzb, directory, { logs += it })
+            assertEquals(logs.joinToString("\n"), "Stolen.2023.1080p.mkv", opened.name)
+            assertTrue(opened.kind, opened.kind.startsWith("RAR in 7z"))
+            assertEquals(video.size.toLong(), opened.source.size)
+            assertArrayEquals(video.copyOfRange(700_000, 700_900), readAll(opened.source, 700_000, 900))
+            assertReadsLike(video, opened.source, 8)
+        } finally { directory.deleteRecursively() }
     }
 
     @Test fun `a 7z inside a RAR set plays through the outer volumes`() {
@@ -567,6 +603,126 @@ BODY evil</segment>
         // With no provider holding an article, the read fails with that reason.
         val alone = dev.pov.tv.usenet.ProviderChain(listOf(pool(main, 2), pool(server(missing = setOf("f1-p3@test")).also { it.post(file, even(file.size, 40_000), "a.mkv") }, 2)))
         try { readAll(UsenetStream(alone, posted.segments), 80_000, 50_000); fail("expected a missing article") } catch (_: MissingArticleException) {}
+    }
+
+    @Test fun `several main providers share the articles and fill each other's holes`() {
+        val file = Random(83).nextBytes(1_200_000)
+        val first = server(missing = setOf("f1-p4@test"))
+        val second = server(missing = setOf("f1-p7@test"))
+        val backup = server()
+        val posted = first.post(file, even(file.size, 40_000), "a.mkv")
+        second.post(file, even(file.size, 40_000), "a.mkv")
+        backup.post(file, even(file.size, 40_000), "a.mkv")
+        val chain = dev.pov.tv.usenet.ProviderChain(listOf(pool(first, 3), pool(second, 3), pool(backup, 2)), mains = 2)
+        assertEquals(6, chain.connections)
+        val stream = UsenetStream(chain, posted.segments, windowBytes = 400_000)
+        stream.prepare()
+        assertReadsLike(file, stream, 12)
+        val shares = chain.shares.map { it.get() }
+        assertTrue("shares $shares", shares.all { it >= 5 })
+        // Each main provider's hole was filled by the other one, so the backup wasn't needed for them.
+        assertTrue("rescued ${chain.rescued.get()}", chain.rescued.get() >= 1)
+        // Marked all backup, the first is still treated as main.
+        assertEquals(1, dev.pov.tv.usenet.ProviderChain(listOf(pool(backup, 1)), mains = 0).mains)
+    }
+
+    @Test fun `several main providers keep to the total limit for read-ahead`() {
+        val file = Random(93).nextBytes(1_600_000)
+        val servers = List(3) { server().also { it.pauseMidArticleMs = 60 } }
+        val posted = servers.map { it.post(file, even(file.size, 40_000), "a.mkv") }.first()
+        val chain = dev.pov.tv.usenet.ProviderChain(servers.map { pool(it, 4) }, mains = 3, totalLimit = 3)
+        assertEquals(3, chain.limit())
+        // The most articles these three servers send at once, sampled while the fetches run.
+        val busiest = AtomicInteger(); val sampling = java.util.concurrent.atomic.AtomicBoolean(true)
+        val sampler = Thread { while (sampling.get()) { busiest.accumulateAndGet(servers.sumOf { it.sendingHere.get() }, ::maxOf); Thread.sleep(2) } }.apply { start() }
+        val fetches = posted.segments.map { chain.fetch(it.messageId) }
+        // await wakes on progress too: wait until the whole article is there.
+        fun whole(fetch: dev.pov.tv.usenet.Fetch): Int {
+            val end = System.nanoTime() + 20_000_000_000L
+            while (fetch.result == null) { fetch.await(500); assertTrue("article never came", System.nanoTime() < end) }
+            return fetch.result!!.size
+        }
+        fetches.forEach { fetch -> assertEquals(40_000, whole(fetch)) }
+        sampling.set(false); sampler.join()
+        // Read-ahead only: never more than the limit at once, though the three providers have 12 connections.
+        assertTrue("busiest ${busiest.get()}", busiest.get() in 1..3)
+        // Automatic: never below the biggest single provider, never above all together.
+        val auto = dev.pov.tv.usenet.ProviderChain(servers.map { pool(it, 4) }, mains = 3)
+        assertTrue("auto ${auto.limit()}", auto.limit() in 4..12)
+        // A held article the player waits on is sent at once.
+        val held = chain.fetch(posted.segments[0].messageId)
+        chain.hurry(held)
+        assertEquals(40_000, whole(held))
+    }
+
+    @Test fun `a main provider that slows down is given fewer articles`() {
+        val file = Random(85).nextBytes(2_400_000)
+        val quick = server()
+        val slow = server().also { it.pauseMidArticleMs = 150 }
+        val posted = quick.post(file, even(file.size, 120_000), "a.mkv")
+        slow.post(file, even(file.size, 120_000), "a.mkv")
+        val chain = dev.pov.tv.usenet.ProviderChain(listOf(pool(quick, 3), pool(slow, 3)), mains = 2)
+        val stream = UsenetStream(chain, posted.segments, windowBytes = 400_000)
+        stream.prepare()
+        assertReadsLike(file, stream, 12)
+        val (toQuick, toSlow) = chain.shares.map { it.get() }
+        assertTrue("quick $toQuick, slow $toSlow", toQuick > toSlow)
+    }
+
+    @Test fun `reading from two places in turn keeps the read-ahead at both instead of seeking each time`() {
+        // An MP4 whose video and audio lie far apart: the player reads a bit here, a bit there, moving on at both.
+        val file = Random(87).nextBytes(4_000_000)
+        val server = server()
+        val posted = server.post(file, even(file.size, 40_000), "a.mp4")
+        val logs = java.util.Collections.synchronizedList(ArrayList<String>())
+        val stream = UsenetStream(pool(server, 4), posted.segments, windowBytes = 400_000, log = { logs += it })
+        stream.prepare()
+        var video = 400_000L; var audio = 2_400_000L
+        repeat(12) {
+            assertArrayEquals(file.copyOfRange(video.toInt(), video.toInt() + 60_000), readAll(stream, video, 60_000)); video += 60_000
+            assertArrayEquals(file.copyOfRange(audio.toInt(), audio.toInt() + 20_000), readAll(stream, audio, 20_000)); audio += 20_000
+        }
+        assertTrue(logs.joinToString("\n"), logs.any { it.contains("two places in turn") })
+        // Only the first visits to the two places are jumps; every switch after that isn't.
+        assertTrue(logs.joinToString("\n"), logs.count { it.startsWith("jump to article") } <= 2)
+    }
+
+    @Test fun `a short step back is not a seek and finds what was just read`() {
+        // The MP4 of 2026-12-12: audio ~15 articles before the video, read 21715 → 21700 → 21715 → 21703.
+        val file = Random(89).nextBytes(4_000_000)
+        val server = server()
+        val posted = server.post(file, even(file.size, 40_000), "a.mp4")
+        val logs = java.util.Collections.synchronizedList(ArrayList<String>())
+        val stream = UsenetStream(pool(server, 30), posted.segments, windowBytes = 1_200_000, log = { logs += it })   // window 30, 15 behind
+        stream.prepare()
+        // Both move on together: the audio for a moment sits a fixed ~10 articles before its video.
+        var video = 2_000_000L
+        repeat(10) {
+            assertArrayEquals(file.copyOfRange(video.toInt(), video.toInt() + 50_000), readAll(stream, video, 50_000))
+            val audio = video - 10 * 40_000L
+            assertArrayEquals(file.copyOfRange(audio.toInt(), audio.toInt() + 10_000), readAll(stream, audio, 10_000))
+            video += 50_000
+        }
+        assertTrue(logs.joinToString("\n"), logs.count { it.startsWith("jump to article") } <= 1)
+    }
+
+    @Test fun `open files share one memory budget and still read correctly`() {
+        val before = dev.pov.tv.usenet.ArticleMemory.budget
+        dev.pov.tv.usenet.ArticleMemory.budget = 12 * 40_000L
+        try {
+            val one = Random(91).nextBytes(2_000_000); val two = Random(92).nextBytes(2_000_000)
+            val server = server()
+            val first = server.post(one, even(one.size, 40_000), "a.part01.rar")
+            val second = server.post(two, even(two.size, 40_000), "a.part02.rar")
+            val logs = java.util.Collections.synchronizedList(ArrayList<String>())
+            val a = UsenetStream(pool(server, 8), first.segments, windowBytes = 400_000, pinEnds = false, log = { logs += it })
+            val b = UsenetStream(pool(server, 8), second.segments, windowBytes = 400_000, pinEnds = false, log = { logs += it })
+            a.prepare(); b.prepare()
+            assertArrayEquals(one.copyOfRange(0, 600_000), readAll(a, 0, 600_000))       // a holds its whole window
+            assertArrayEquals(two.copyOfRange(0, 600_000), readAll(b, 0, 600_000))       // b gets what's left
+            assertTrue(logs.joinToString("\n"), logs.any { it.startsWith("memory budget: read-ahead cut") })
+            a.close(); b.close()
+        } finally { dev.pov.tv.usenet.ArticleMemory.budget = before }
     }
 
     @Test fun `a video split into numbered parts plays straight through them`() {

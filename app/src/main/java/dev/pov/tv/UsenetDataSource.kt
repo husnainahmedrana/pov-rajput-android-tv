@@ -250,7 +250,7 @@ internal object UsenetPlayback {
                 val chain = ProviderChain(providers.mapIndexed { index, provider ->
                     NntpPool(NntpServer(provider.host, provider.port, provider.tls, provider.user, provider.password), provider.connections, provider.pipelineDepth,
                         log = { UsenetLog.i("${provider.name}: $it") }, keepOpen = if (index == 0) minOf(warm, provider.connections) else 0)
-                })
+                }, mains = providers.count { !it.backup }, totalLimit = NewsProviders.total { store.get(it) })
                 val names = providers.map { it.name }
                 var grabbed = false
                 try {
@@ -284,7 +284,7 @@ internal object UsenetPlayback {
                             if (guard.attached) UsenetSessions.giveUp(key, error.message.orEmpty(), releaseFault = true)
                         }
                     }.also { Thread(it, "usenet-health").apply { isDaemon = true }.start() }
-                    PlaybackStatus.stage(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers[0].name))
+                    PlaybackStatus.stage(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers.take(chain.mains).joinToString(" + ") { it.name }))
                     dev.pov.tv.usenet.UsenetMedia.indexSaved = dev.pov.tv.usenet.IndexCache.saved(cache, key)
                     val opened = try { UsenetMedia.open(chain, nzb, cache, { UsenetLog.i(it) }, UsenetLinks.episode(address)) }
                         catch (error: Exception) {
@@ -304,8 +304,10 @@ internal object UsenetPlayback {
                     guard.failure?.let { opened.source.close(); throw it }
                     PlaybackStatus.stage(L10n.tr(R.string.t_status_first_data, "Downloading the start of the video"))
                     PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
-                    UsenetLog.i("Streaming from ${providers[0].name} · ${providers[0].connections} connections · pipeline ${providers[0].pipelineDepth} · ${opened.kind}" +
-                        if (providers.size > 1) " · ${providers.size - 1} backup" else "")
+                    val mainProviders = providers.take(chain.mains)
+                    UsenetLog.i("Streaming from ${mainProviders.joinToString(" + ") { "${it.name} (${it.connections})" }} · ${chain.connections} connections · pipeline ${providers[0].pipelineDepth} · ${opened.kind}" +
+                        (if (chain.mains > 1) " · shared across ${chain.mains} main providers, ${chain.limitText()}" else "") +
+                        if (providers.size > chain.mains) " · ${providers.size - chain.mains} backup" else "")
                     outcome(dev.pov.tv.usenet.UsenetStats.Outcome.PLAYED)
                     UsenetSessions.Session(key, chain, guard, finish = { recordProviders(names, chain.pools) })
                 } catch (error: Exception) {

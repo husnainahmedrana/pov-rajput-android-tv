@@ -326,9 +326,8 @@ class MainActivity : Activity() {
         if (DeviceLayout.tv) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         else { window.statusBarColor = 0xFF141414.toInt(); window.navigationBarColor = PHONE_BAR_COLOR }
         store = SecureStore(this)
-        // Same account on several devices: settings another device changed last load now, before anything reads them,
-        // so they are in use from the first screen without a restart.
-        if (savedInstanceState == null && !publicPreview && !sourcePreview) syncAtStart()
+        // Same account on several devices: settings another device changed last are checked in the background once
+        // the app is up (checkNewerBackup from onResume), so a slow or far server never holds up the start.
         runCatching { PosterServices.reload(store) }; runCatching { loadPosterQuality() }
         // Debrid API calls of the services ticked under MediaFlow Proxy go through the viewer's server.
         MediaFlowProxy.install(store)
@@ -405,32 +404,8 @@ class MainActivity : Activity() {
 
     private var backupCheckedAt = 0L
     private var backupAskedFor = 0L
-    /** When the app last came to the front, and whether a key or tap came since (a reload then would interrupt). */
-    private var resumedAt = 0L
-    private var touchedSinceResume = false
-
-    /**
-     * Cold start, signed in with automatic backup on: reads the account's backup (at most [START_SYNC_MS], so an
-     * offline or slow start isn't held up) and, when another device changed its settings last, loads them in place.
-     */
-    private fun syncAtStart() {
-        val account = cloud
-        if (!account.signedIn || !account.autoBackup) return
-        val began = android.os.SystemClock.elapsedRealtime()
-        val task = java.util.concurrent.FutureTask { account.fetch() }
-        Thread(task, "pov-sync-start").start()
-        val remote = try { task.get(START_SYNC_MS, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) { null }
-        var loaded = false
-        if (remote != null) {
-            backupCheckedAt = android.os.SystemClock.elapsedRealtime()
-            if (runCatching { account.remoteWins(remote) }.getOrDefault(false)) {
-                loaded = runCatching { account.load(remote) }.isSuccess
-                if (loaded) store.put(ACCOUNT_NOTICE, getString(R.string.bk_synced))
-            }
-        }
-        android.util.Log.i("PovSync", "start sync ${android.os.SystemClock.elapsedRealtime() - began} ms, " +
-            (if (remote == null) "no answer" else if (loaded) "loaded newer settings" else "up to date"))
-    }
+    /** When a key or tap last came: Home isn't redrawn under the viewer's hands for synced settings. */
+    private var lastInputAt = 0L
 
     /**
      * Same account on several devices: when another one saved newer settings, offer to load them here. Checked on
@@ -455,15 +430,47 @@ class MainActivity : Activity() {
                     // Automatic sync, the last change wins. This device changed something later: its own backup
                     // replaces the other one when it goes to the background.
                     if (!wins) return@runOnUiThread
-                    // Just back in the app, nothing pressed yet: load now. Otherwise the next return (or start) loads them.
-                    if (!touchedSinceResume && android.os.SystemClock.elapsedRealtime() - resumedAt < RESUME_SYNC_MS) {
-                        backupAskedFor = remote.updated; accountDialogs.loadNewer(remote)
-                    } else backupCheckedAt = 0L
+                    // Loaded in the background and taken into use in place: the app never reopens for it.
+                    backupAskedFor = remote.updated; syncInPlace(remote)
                     return@runOnUiThread
                 }
                 backupAskedFor = remote.updated
                 accountDialogs.newerBackup(remote, changedHere)
             }
+        }
+    }
+
+    /**
+     * Another device's newer settings: loaded on the backup thread (so they never race a backup), then taken into use
+     * without reopening the app: the set-up [onCreate] does from settings runs again, so every search, link list and
+     * playback from now on uses them. Home is redrawn only when the viewer is on it and hasn't pressed anything for a
+     * while; elsewhere a page shows them when next opened, and a theme change from the next start.
+     */
+    private fun syncInPlace(remote: CloudAccount.Remote) {
+        val account = cloud
+        backupRunner.execute {
+            val loaded = try { if (account.remoteWins(remote)) { account.load(remote); true } else false } catch (_: Exception) { false }
+            if (loaded) runOnUiThread { reloadSettings() }
+        }
+    }
+
+    private fun reloadSettings() {
+        if (isDestroyed || isFinishing) return
+        runCatching { PosterServices.reload(store) }; runCatching { loadPosterQuality() }
+        runCatching { MediaFlowProxy.install(store) }
+        metadataSource = MetadataSource.fromJson(store.get(MetadataSource.KEY))?.takeIf { store.get(METADATA_ON) != "false" }
+        torbox = TorBoxApi(store)
+        trackerChoice = Trackers.selected(store)
+        resolver = SourceResolver(store, torbox)
+        runCatching { iptv.refreshHosts() }
+        applyMetadataLanguage()
+        android.util.Log.i("PovSync", "loaded newer settings in place")
+        toast(getString(R.string.bk_synced))
+        val quiet = android.os.SystemClock.elapsedRealtime() - lastInputAt > RELOAD_QUIET_MS
+        when {
+            !resumed || InAppPlaybackSession.hasActive() || launchingPlayer -> Unit
+            isHome && quiet -> home()
+            destination == "settings" -> refreshSettings()
         }
     }
 
@@ -515,7 +522,6 @@ class MainActivity : Activity() {
             zapOpen?.invoke(next) ?: playChannel(owner, next)
         } else guideResume?.let { resume -> body.postDelayed({ resume() }, 600) }
         if (DeviceLayout.phone && trailerTilt.canDetectOrientation()) trailerTilt.enable()
-        resumedAt = android.os.SystemClock.elapsedRealtime(); touchedSinceResume = false
         ExternalPlayer.appVisible = true
         TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
         // Episodes and films finished in the player: ✓ at once, then the tracker's history is read again (twice, as
@@ -758,7 +764,7 @@ class MainActivity : Activity() {
         if (flix) body.post { if (!focusController.first()) wantsContentFocus = true }
     }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        touchedSinceResume = true
+        lastInputAt = android.os.SystemClock.elapsedRealtime()
         // The details page faded away for its trailer: a tap brings it back (and isn't passed on as a click).
         if (trailerFullscreen == null && detailsTrailerChrome.touch(event)) return true
         // A tap during the auto-play countdown stops it (the tapped link, if any, still opens).
@@ -771,7 +777,7 @@ class MainActivity : Activity() {
     @Volatile private var externalCancelled = false
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        touchedSinceResume = true
+        lastInputAt = android.os.SystemClock.elapsedRealtime()
         if (trailerFullscreen != null && (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)) {
             if (event.action == KeyEvent.ACTION_UP) exitTrailerFullscreen()
             return true
@@ -5991,12 +5997,11 @@ class MainActivity : Activity() {
         /** Shown once after a restore restarts the app. Never part of a backup (account.* is excluded). */
         const val ACCOUNT_NOTICE = "account.notice"
         /** Longest a cold start waits for the account's backup before going on with this device's settings. */
-        const val START_SYNC_MS = 1_500L
         /** Newer settings found this soon after coming back (and before a key press) load at once. */
-        const val RESUME_SYNC_MS = 4_000L
         /** A changed setting is backed up this long after the last change (changes in a row go together). */
         const val LIVE_BACKUP_MS = 3_000L
         /** Coming back to the app checks the account for newer settings at most this often. */
+        const val RELOAD_QUIET_MS = 8_000L
         const val RESUME_CHECK_MS = 30_000L
         /** The app's website. Until the site itself exists it forwards to the GitHub page. */
         const val WEBSITE = "https://nabrio.rajput.cc"
@@ -9765,6 +9770,15 @@ class MainActivity : Activity() {
             getString(R.string.t_signs_in_to_your_main_provider)) {
             val next = NewsProviders.WARM_CHOICES[(NewsProviders.WARM_CHOICES.indexOf(warm) + 1) % NewsProviders.WARM_CHOICES.size]
             store.put(NewsProviders.WARM_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_warm_connections))
+        }
+        // Only with more than one main provider: with one, its own connection number is the limit.
+        if (providers.count { it.enabled && !it.backup } > 1) {
+            val total = NewsProviders.total { store.get(it) }
+            settingsRow(providerCard, getString(R.string.t_total_connections), if (total == 0) getString(R.string.t_auto) else "$total",
+                getString(R.string.t_total_connections_hint)) {
+                val next = NewsProviders.TOTAL_CHOICES[(NewsProviders.TOTAL_CHOICES.indexOf(total) + 1) % NewsProviders.TOTAL_CHOICES.size]
+                store.put(NewsProviders.TOTAL_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_total_connections))
+            }
         }
         // The top link's NZB downloaded while the link list is on screen, so pressing play skips that step (1–2 s).
         val prefetch = UsenetPlayback.prefetchEnabled(store)

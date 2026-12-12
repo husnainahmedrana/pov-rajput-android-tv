@@ -1,19 +1,19 @@
-# Nabrio 0.4.35
+# Nabrio 0.4.36
 
-**P2P streaming: play torrents straight from other peers, no debrid needed.**
+**Faster, steadier Usenet streaming.**
 
 ## New
 
-- **P2P streaming (preview).** Torrents play straight from other peers when no debrid service has them. Off by default: turn it on in Settings → Sources → P2P streaming, after a warning. Other peers can see your IP address while you watch.
-- **Most seeders first.** With P2P on, torrent links are sorted by seeders, with live counts from the trackers (can be switched off).
-- **Peers and speed** show in the player while a P2P video plays.
-- **Start estimate.** A P2P video shows how long until it starts while it loads.
-- **Continue Watching** resumes P2P videos.
+- **Usenet providers share the load.** With more than one main news provider, articles are spread across all of them, so one slow provider no longer holds a video back.
+- **Total connections** setting (Settings → Usenet), shown when you have more than one main provider. Auto picks a sensible limit for your line.
+- **RAR inside 7z** releases now play the film instead of the sample beside it.
 
 ## Changed
 
-- **Phone player** buttons are icons only, with the chosen audio and subtitle language beside them. Long-press a button to see its name.
+- **Archives inside archives open faster** and use far less memory.
+- **Usenet seeks** are quicker in MP4 files.
+- **Settings sync** from another device applies in the background, without reopening the app.
 
 ## Fixed
 
-- **Damaged Usenet releases** now say the release is damaged instead of compressed.
+- **Crash when opening some large Usenet releases** that hold archives inside archives.

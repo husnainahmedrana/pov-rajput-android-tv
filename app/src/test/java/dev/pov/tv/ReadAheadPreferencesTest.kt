@@ -14,5 +14,9 @@ class ReadAheadPreferencesTest {
 
     @Test fun `a small heap never gets less than the player's normal video buffer`() {
         assertEquals(DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE, ReadAheadPreferences.budgetBytes(192 * mb, ReadAhead.LONG))
+        // Usenet: a quarter of the heap, below the player's 131 MB default; never under 24 MB.
+        assertEquals((384 * mb / 4).toInt(), ReadAheadPreferences.usenetBudgetBytes(384 * mb, 50))
+        assertEquals(50_000_000, ReadAheadPreferences.usenetBudgetBytes(384 * mb, 20))
+        assertEquals((24 * mb).toInt(), ReadAheadPreferences.usenetBudgetBytes(64 * mb, 50))
     }
 }

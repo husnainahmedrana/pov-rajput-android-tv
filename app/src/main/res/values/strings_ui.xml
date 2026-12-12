@@ -871,7 +871,7 @@
     <string name="t_pick_at_least_one_catalog">Pick at least one catalog</string>
     <string name="t_pick_the_link_again">Pick the link again.</string>
     <string name="t_pick_x_from_this_title_s">Pick %1$s from this title\'s links</string>
-    <string name="t_pick_yours_from_the_list_or">Pick yours from the list or enter any server by hand. A backup provider is asked only for articles the main one is missing.</string>
+    <string name="t_pick_yours_from_the_list_or">Pick yours from the list or enter any server by hand. Several main providers share the downloading; a backup provider is asked only for articles the main ones are missing.</string>
     <string name="t_pink">Pink</string>
     <string name="t_pipeline_default_x_1_x">Pipeline (default %1$s, 1–%2$s)</string>
     <string name="t_pipeline_x">Pipeline %1$s</string>
@@ -1593,6 +1593,9 @@
     <string name="t_war">War</string>
     <string name="t_war_politics">War &amp; Politics</string>
     <string name="t_warm_connections">Warm connections</string>
+    <string name="t_total_connections">Total connections</string>
+    <string name="t_auto">Auto</string>
+    <string name="t_total_connections_hint">With more than one main provider: how many articles download at once across all of them. Auto fits this to your line speed, so the quickest provider gets most of them and the line isn\'t crowded.</string>
     <string name="t_watched">Watched</string>
     <string name="t_we_ll_email_you_a_code">We\'ll email you a code to set a new password.</string>
     <string name="t_we_sent_a_6_digit_code">We sent a 6-digit code to %1$s. It works for 15 minutes. Check the spam folder if you don\'t see it.</string>

@@ -47,6 +47,11 @@ class UsenetStream(
     var partSize = 0L; private set
     private var window = 4
     private val slots = HashMap<Int, Fetch>()
+    /** What [slots] hold or wait for, in bytes, for [ArticleMemory]: read by other streams without this one's lock. */
+    @Volatile internal var heldBytes = 0L; private set
+    private fun noteHeld() { heldBytes = slots.size * partSize }
+    private var cappedLogged = false
+    init { ArticleMemory.register(this) }
     /** Articles asked for by [prefetch] (the player's seek index): read-ahead elsewhere doesn't cancel them until read. */
     private val pinned = LinkedHashSet<Int>()
     private val lock = Any()
@@ -64,6 +69,16 @@ class UsenetStream(
     /** Where the last far jump landed, and whether the line was fast then ([FAST_LINE]): the next few articles get early backup copies. */
     private var jumpedAt = -1
     private var jumpedFast = false
+    /**
+     * Places the player read from lately besides the current one (article, when it left it), at most [MAX_REGIONS],
+     * for [REGION_MS]. An MP4 whose video and audio lie far apart is read from two places in turn (35–50 MB apart on a
+     * 4K WEB-DL, 2026-12-12): each switch looked like a seek, cancelled the other place's read-ahead and asked a seek's
+     * first batch, so the start took 35 s and playback kept restarting downloads. A move back to one of them is a
+     * switch, not a seek: nothing there is let go, and the window is shared between the two places ([interleaved]).
+     */
+    private val regions = ArrayList<Pair<Int, Long>>()
+    /** The player has gone back to a recent place at least once: this file is read from two places in turn. */
+    private var interleaved = false
     /** Second copies of the articles right after the last jump, asked at once ([schedule]); [await] takes them. */
     private val early = HashMap<Int, Fetch>()
     /** Diagnostics: the last far jump (article, when), to log how soon the articles after it arrive. */
@@ -80,7 +95,9 @@ class UsenetStream(
     val prepared: Boolean get() = size >= 0
 
     /** Fetches the first article to learn the file's size and part size. */
-    fun prepare() = prepare(hedgeMs = 0)
+    // In an archive's header reads ([PeekReads.bare]) the first article isn't asked twice at once: 31 volumes opened
+    // side by side made that 62 articles, and the crowded line held each one 6 s (In Waves, 7065, 2026-12-13).
+    fun prepare() = prepare(hedgeMs = if (PeekReads.bare) HEDGE_MS else 0)
 
     /**
      * The first [count] bytes, from the first article alone (no read-ahead), asked on one connection with the usual
@@ -99,7 +116,12 @@ class UsenetStream(
         // and the connection that takes it is often one signed in ahead of time, whose first answer after sitting
         // idle comes 1.7–2.3 s late (fresh ones answer in 0.2 s); one extra article is cheap next to that.
         // Whole, checksum checked: a provider sending broken articles is found here, before anything plays.
-        val first = await(0, hedgeMs = hedgeMs).first
+        // An archive's header reads go on from the article's first bytes (its yEnc lines state the file and part size):
+        // from far away one connection brings ~1 Mbit/s, so a whole 700 KB article took ~6 s, and each volume waited
+        // that before its next header read (In Waves, 7066, 2026-12-13). The video's own opening still waits for the
+        // whole article, checksum checked, so a provider sending broken articles is found before anything plays.
+        val first = if (PeekReads.bare) await(0, hedgeMs = hedgeMs, position = 0, length = HEADER_BYTES).first
+            else await(0, hedgeMs = hedgeMs).first
         synchronized(lock) {
             if (prepared) return
             if (first.begin != 0L || first.fileSize <= 0 || first.size <= 0) throw IOException(L10n.tr(R.string.t_the_first_article_doesn_t_describe, "The first article doesn't describe the file."))
@@ -124,6 +146,11 @@ class UsenetStream(
         askPending()
     }
 
+    // The same window with several main providers sharing articles: twice it (7060) put ~90 articles on the line at
+    // once, every connection fell to ~0.9 Mbit/s and the articles the player needed next came no sooner than those far
+    // ahead: 2.8 Mbit/s reached it after a resume and the start took 41 s (2026-12-12).
+    /** How far back from where the player reads its articles are kept, and a step back still counts as near. */
+    private val behind: Int get() = maxOf(2, window / 2)
     private fun windowFor(part: Long) = minOf((pool.requestCapacity + 2).toLong(), windowBytes / part).toInt().coerceAtLeast(4)
 
     /** Asks for the first article without waiting for it, so several files can be prepared side by side. */
@@ -179,11 +206,28 @@ class UsenetStream(
         }
     }
 
+    /**
+     * Lets go of what has come; what is still arriving is let go once it has. Cancelled mid-article, a connection must
+     * sign in again (0.5–1.5 s from far away): after an archive's header reads, which leave dozens of articles half
+     * there, that held up the playback starting next. Waiting ones not yet sent are cancelled: they cost nothing.
+     */
+    fun releaseWhenDone() {
+        synchronized(lock) {
+            for ((key, fetch) in slots.toList()) {
+                if (fetch.done || fetch.cancelled) { slots.remove(key); continue }
+                fetch.listen { synchronized(lock) { if (slots[key] === fetch && key !in pinned) slots.remove(key); noteHeld() } }
+            }
+            early.values.forEach { it.cancel() }; early.clear(); firstPending = -1; regions.clear()
+            noteHeld()
+        }
+    }
+
     /** Lets go of everything downloaded or queued; the stream can still be read again later. */
     fun release() {
         synchronized(lock) {
             slots.values.forEach { it.cancel() }; slots.clear(); pinned.clear(); scheduled = -1
-            early.values.forEach { it.cancel() }; early.clear(); firstPending = -1
+            early.values.forEach { it.cancel() }; early.clear(); firstPending = -1; regions.clear()
+            noteHeld()
         }
     }
 
@@ -255,6 +299,7 @@ class UsenetStream(
 
     /** A peek at [index]: the next couple of articles too, leaving the player's read-ahead as it is. */
     private fun peekAhead(index: Int) {
+        if (PeekReads.bare) return
         synchronized(lock) {
             if (closed) return
             for (next in index + 1..minOf(last, index + START_WINDOW)) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId)
@@ -293,7 +338,25 @@ class UsenetStream(
             //    prefetched seek index or the file's opening peek is where playback goes on, so it gets the whole
             //    window at once (6 articles filled a 4K buffer at only 1–5 Mbit/s from a far provider);
             //  - the file's very first read (its header) is only a peek: START_WINDOW.
-            val near = scheduled >= 0 && index >= scheduled - 2 && index <= scheduled + window
+            // A step back of up to half the window is near too: an MP4 whose audio lies ~15 articles before its video
+            // is read 21715 → 21700 → 21715 → 21703, and each step back was a seek that dropped what had just come
+            // (2026-12-12). The articles just read are kept that far back ([schedule]'s keep) for it.
+            var near = scheduled >= 0 && index >= scheduled - behind && index <= scheduled + window
+            // A move to a place read from lately (an MP4's audio and video in turn) is a switch, not a seek.
+            val now = System.nanoTime()
+            regions.removeAll { now - it.second > REGION_MS * 1_000_000 }
+            val back = if (near || PeekReads.active) null else regions.firstOrNull { index >= it.first - 2 && index <= it.first + window }
+            if (!near && scheduled >= 0 && !PeekReads.active) {
+                // Where the player was: remembered unless it's one of the file's ends (headers, the seek index).
+                regions.removeAll { scheduled >= it.first - 2 && scheduled <= it.first + window }
+                if (scheduled > 1 && scheduled < last - 2) regions.add(scheduled to now)
+                while (regions.size > MAX_REGIONS) regions.removeAt(0)
+            }
+            if (back != null) {
+                regions.remove(back)
+                if (!interleaved) log("the player reads from two places in turn (articles ${back.first + 1} and ${scheduled + 1}): read-ahead kept at both")
+                interleaved = true; near = true
+            }
             if (scheduled >= 0 && index == scheduled + 1) widened = true
             else if (!near) { widened = false; readSinceJump = 0 }
             // Never on an article at a file's or volume's start (headers the opening reads, the player's first peek).
@@ -305,9 +368,10 @@ class UsenetStream(
             val ahead = when {
                 !near && index > 1 && !force -> {
                     firstPending = index; jumpedAt = index; jumpedFast = pool.lineRate() >= FAST_LINE
-                    jumpBatch(pool.lineRate(), pool.pingMs(), partSize, window, pool.connections)
+                    jumpBatch(pool.lineRate(), pool.pingMs(), partSize, window, pool.jumpConnections)
                 }
-                widened -> window
+                // Two places read in turn share the window, so the line carries no more at once than with one.
+                widened || back != null -> if (interleaved) maxOf(JUMP_WINDOW, window / 2) else window
                 else -> minOf(window, if (scheduled < 0 && index == 0) START_WINDOW else JUMP_WINDOW)
             }
             if (!near && index > 1) {
@@ -321,15 +385,27 @@ class UsenetStream(
                     " (${if (firstPending == index) "first batch, line ${pool.lineRate() * 8 / 1_000_000} Mbit/s, ping ${pool.pingMs()} ms" else if (widened) "full window" else "small"}) · ${pool.stats()}")
             }
             scheduled = index
-            val keep = (index - 1)..(index + window)
-            val stale = slots.keys.filter { it !in keep && it !in pinned && !(pinEnds && (it <= 1 || it >= last - 2)) }
+            val keep = (index - behind)..(index + window)
+            // The places read from lately keep what they have: in flight too once the file is known to be read from
+            // two places in turn, else only articles already here (they cost the line nothing).
+            // Half a window there: what that place's own read-ahead asks ([interleaved]), and the memory stays bounded.
+            fun inRegion(key: Int) = regions.any { key >= it.first - 1 && key <= it.first + maxOf(JUMP_WINDOW, window / 2) }
+            val stale = slots.keys.filter { key -> key !in keep && key !in pinned && !(pinEnds && (key <= 1 || key >= last - 2)) &&
+                !(inRegion(key) && (interleaved || slots[key]?.done == true)) }
             for (key in stale) slots.remove(key)?.cancel()
+            noteHeld()
+            // All streams share one memory budget ([ArticleMemory]): an archive's volumes each keep their own read-ahead,
+            // and 31 volumes of a RAR in RAR held ~1 GB and ran the app out of memory (In Waves, 2026-12-12).
+            val allowed = ArticleMemory.cap(this, ahead, partSize).also { capped ->
+                if (capped < ahead && !cappedLogged) { cappedLogged = true; log("memory budget: read-ahead cut to $capped articles here, other files hold ${ArticleMemory.others(this) / 1_048_576} MB") }
+            }
             if (firstPending == index) {
                 // Fix G: the first batch after a jump is what the player waits on next, so it goes on the priority lane
                 // ([NntpPool.take]: only a connection with nothing in flight takes it, never behind another article; in
                 // 6768 +2…+4 came 6 s after +1, queued behind downloads). Asked last to first: each goes to the front.
-                for (next in minOf(last, index + ahead) downTo index + 1) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId, urgent = true)
-            } else for (next in index + 1..minOf(last, index + ahead)) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId)
+                for (next in minOf(last, index + allowed) downTo index + 1) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId, urgent = true)
+            } else for (next in index + 1..minOf(last, index + allowed)) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId)
+            noteHeld()
         }
     }
 
@@ -402,7 +478,8 @@ class UsenetStream(
     }
 
     override fun close() {
-        synchronized(lock) { closed = true; slots.values.forEach { it.cancel() }; slots.clear(); pinned.clear(); pending.clear(); early.values.forEach { it.cancel() }; early.clear() }
+        synchronized(lock) { closed = true; slots.values.forEach { it.cancel() }; slots.clear(); pinned.clear(); pending.clear(); early.values.forEach { it.cancel() }; early.clear(); noteHeld() }
+        ArticleMemory.unregister(this)
     }
 
     // MAX_PINNED: the seek index's few articles plus the video's opening (UsenetMedia.START_BYTES: 8 MB, 22 articles
@@ -412,8 +489,13 @@ class UsenetStream(
         @Volatile var seekPending = false
         private const val AWAIT_MS = 60_000L; private const val STALL_MS = 12_000L; private const val HEDGE_MS = 3_500L
         private const val MAX_PINNED = 40; private const val START_WINDOW = 2
+        /** What of a volume's first article an archive's header reads wait for: the RAR marker and first header. */
+        private const val HEADER_BYTES = 4096
         /** Read at a spot after a jump before the whole read-ahead window goes out there. */
         private const val WIDEN_BYTES = 512L * 1024
+        /** How long a place the player left counts as recent ([regions]), and how many are kept. */
+        private const val REGION_MS = 20_000L
+        private const val MAX_REGIONS = 1
         /** Read-ahead after a jump until the player reads on (2 was slow to fill a 4K buffer, 26 wasted ~18 MB per hop). */
         private const val JUMP_WINDOW = 6
         /** Articles after a jump asked twice at once. */
@@ -456,6 +538,33 @@ class UsenetStream(
 }
 
 /**
+ * One memory budget for the articles every open stream holds or has asked for (AIOStreams' engine keeps one too, 256 MB).
+ * Each stream's read-ahead is cut to what's left of it, never below [MIN_AHEAD] articles so playback can't starve.
+ */
+internal object ArticleMemory {
+    /**
+     * A quarter of the app's heap, at most 128 MB (96 MB on the onn's 384): the player's buffer takes up to a third
+     * ([dev.pov.tv.ReadAheadPreferences.budgetBytes]) and a 4K MP4's sample tables ~100 MB more (heap 332 MB, 2026-12-13).
+     * One stream's window and what it keeps behind come to ~48 MB, so a single video is never cut.
+     */
+    @Volatile var budget: Long = minOf(128L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 4)
+    private const val MIN_AHEAD = 2
+    private val live = java.util.Collections.newSetFromMap(java.util.WeakHashMap<UsenetStream, Boolean>())
+
+    fun register(stream: UsenetStream) = synchronized(live) { live += stream }
+    fun unregister(stream: UsenetStream) = synchronized(live) { live -= stream }
+    fun others(stream: UsenetStream): Long = synchronized(live) { live.sumOf { if (it === stream) 0L else it.heldBytes } }
+
+    /** [ahead] articles of [part] bytes, cut to the budget left after the other streams' holdings. */
+    fun cap(stream: UsenetStream, ahead: Int, part: Long): Int {
+        if (part <= 0 || ahead <= MIN_AHEAD) return ahead
+        // This stream's own articles aren't counted: most of them are the very ones [ahead] asks for again.
+        val room = budget - others(stream)
+        return minOf(ahead, maxOf(MIN_AHEAD, (room / part).toInt()))
+    }
+}
+
+/**
  * Reads on this thread are only peeks (seek-preview keyframes): they fetch what they need and a couple of articles
  * after it, but never move or cancel the player's own read-ahead. Set by the data source for each read.
  */
@@ -464,6 +573,23 @@ object PeekReads {
     var active: Boolean
         get() = local.get() == true
         set(value) = local.set(value)
+    private val bareLocal = ThreadLocal<Boolean>()
+    /**
+     * Peeks that fetch only the article they read, not the couple after it: an archive's headers (~100 bytes each),
+     * where a server still sends the whole 700 KB article. With two more per header, opening a 31-volume RAR in RAR
+     * downloaded ~200 MB and took 35 s on a 100 Mbit/s line (7064, 2026-12-13). A header across two articles still
+     * reads the second when it gets there.
+     */
+    var bare: Boolean
+        get() = bareLocal.get() == true
+        set(value) = bareLocal.set(value)
+
+    /** Runs [block] with its reads as bare peeks (an archive's headers), then puts the thread back as it was. */
+    fun <T> headersOnly(block: () -> T): T {
+        val wasActive = active; val wasBare = bare
+        active = true; bare = true
+        try { return block() } finally { active = wasActive; bare = wasBare }
+    }
 }
 
 /** The availability check found articles of this release gone from every provider: choose another link. */

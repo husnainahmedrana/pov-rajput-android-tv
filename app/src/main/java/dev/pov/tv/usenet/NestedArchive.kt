@@ -52,13 +52,26 @@ internal object NestedArchive {
         }
     }
 
+    /**
+     * How many volumes' headers are read side by side. Each waits on 2–3 single articles one after another (~0.5–1.5 s
+     * each at 160–250 ms ping), so 8 at a time took a 31-volume set ~4 rounds; a server-side engine opened the same set
+     * in 6.6 s reading them all at once (2026-12-12).
+     */
+    private const val HEADER_READERS = 32
+
     /** Every file stored across [volumes], read from all their headers at once. */
     internal fun layout(volumes: List<UsenetStream>): List<Stored> {
-        val workers = java.util.concurrent.Executors.newFixedThreadPool(minOf(8, volumes.size).coerceAtLeast(1)) { work ->
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(minOf(HEADER_READERS, volumes.size).coerceAtLeast(1)) { work ->
             Thread(work, "nested-archive-headers").apply { isDaemon = true }
         }
         val listed = try {
-            volumes.map { volume -> workers.submit(java.util.concurrent.Callable { volume.prepare(); Rar.entries(volume, limit = 400) }) }.map { it.get() }
+            // Each volume's headers are a few small reads far apart (one per inner volume, ~200 MB apart): read as peeks,
+            // not seeks, and let go of once read. As seeks each asked 20–46 articles and kept them: 31 volumes held ~1 GB
+            // and the app ran out of memory, and the queue made the opening take ~60 s (In Waves, 2026-12-12).
+            volumes.map { volume -> workers.submit(java.util.concurrent.Callable {
+                try { PeekReads.headersOnly { volume.prepare(); Rar.entries(volume, limit = 400) } }
+                finally { volume.releaseWhenDone() }
+            }) }.map { it.get() }
         } catch (error: java.util.concurrent.ExecutionException) {
             throw (error.cause as? IOException) ?: IOException(error.cause?.message ?: "The set's headers can't be read.", error.cause)
         } catch (error: InterruptedException) {
@@ -95,7 +108,7 @@ internal object NestedArchive {
     }
 
     /** The inner archive among [files]: its biggest RAR set or 7z, opened through the outer pieces. */
-    internal fun openFiles(files: List<Stored>, log: (String) -> Unit, wanted: ((String) -> Boolean)?, cache: java.io.File?, password: String?): UsenetMedia.Opened {
+    internal fun openFiles(files: List<Stored>, log: (String) -> Unit, wanted: ((String) -> Boolean)?, cache: java.io.File?, password: String?, outer: String = "RAR"): UsenetMedia.Opened {
         val rarSet = files.mapNotNull { file -> UsenetMedia.rarOrder(file.name.substringAfterLast('/').substringAfterLast('\\'))?.let { Triple(it.first, it.second, file) } }
             .groupBy { it.first }.values.maxByOrNull { set -> set.sumOf { it.third.size } }?.sortedBy { it.second }?.map { it.third }.orEmpty()
         val sevenSet = files.filter { SEVEN_ZIP.containsMatchIn(it.name) }
@@ -107,15 +120,15 @@ internal object NestedArchive {
         if (inner.any { !it.stored }) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_compressed_so_it, "This set is compressed, so it can't be streamed."))
         if (inner === sevenSet) {
             val all = inner.flatMap { it.pieces }
-            log("nested archive: 7z in RAR · ${inner.size} part(s) · ${inner.sumOf { it.size }} bytes")
+            log("nested archive: 7z in $outer · ${inner.size} part(s) · ${inner.sumOf { it.size }} bytes")
             val opened = SevenZipMedia.open(VolumeSet(inner.sumOf { it.size }, all), cache, password, log, wanted)
-            return UsenetMedia.Opened(opened.source, opened.name, "7z in RAR · ${opened.kind}", opened.indexStart)
+            return UsenetMedia.Opened(opened.source, opened.name, "7z in $outer · ${opened.kind}", opened.indexStart)
         }
-        return openRar(inner, log, wanted)
+        return openRar(inner, log, wanted, outer)
     }
 
     /** The video in an inner RAR set ([volumes] in order), as pieces of the outer volumes. */
-    internal fun openRar(volumes: List<Stored>, log: (String) -> Unit, wanted: ((String) -> Boolean)?): UsenetMedia.Opened {
+    internal fun openRar(volumes: List<Stored>, log: (String) -> Unit, wanted: ((String) -> Boolean)?, outer: String = "RAR"): UsenetMedia.Opened {
         val sources = volumes.map { VolumeSet(it.size, it.pieces) }
         val entries = Rar.entries(sources[0])
         log("nested archive: inner RAR first volume holds " + entries.joinToString(" | ") { "${it.name} (${it.unpackedSize} bytes${if (it.stored) "" else ", compressed"})" })
@@ -155,14 +168,14 @@ internal object NestedArchive {
         }
         val pieces = inner.flatMap { (index, offset, length) -> slice(volumes[index].pieces, offset, length) }
         val set = VolumeSet(entry.unpackedSize, pieces)
-        log("nested archive: RAR in RAR · ${entry.name} · ${entry.unpackedSize} bytes in ${inner.size} inner of ${volumes.size} parts, ${pieces.size} pieces")
+        log("nested archive: RAR in $outer · ${entry.name} · ${entry.unpackedSize} bytes in ${inner.size} inner of ${volumes.size} parts, ${pieces.size} pieces")
         if (!isVideo(entry.name)) {
             val head = ByteArray(16)
             val count = set.read(0, head, 0, head.size)
             if (!UsenetMedia.looksLikeVideo(head.copyOf(maxOf(count, 0))))
                 throw UnsupportedSetException(L10n.tr(R.string.t_the_set_holds_no_video_x, "The set holds no video (%1\$s).", entry.name.takeLast(60)))
         }
-        return UsenetMedia.warmIndex(UsenetMedia.Opened(set, entry.name, "RAR in RAR · ${volumes.size} parts"), log)
+        return UsenetMedia.warmIndex(UsenetMedia.Opened(set, entry.name, "RAR in $outer · ${volumes.size} parts"), log)
     }
 
     /** The part of [pieces] (laid end to end) from [offset], [length] bytes long. */

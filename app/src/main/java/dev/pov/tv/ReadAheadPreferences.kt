@@ -34,13 +34,15 @@ internal class ReadAheadPreferences(context: Context) {
         val restartMs = if (usenet) USENET_START_MS else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
         if (read == ReadAhead.STANDARD) {
             if (!usenet) return builder.build()
-            return builder.setBufferDurationsMs(DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, startMs, restartMs).build()
+            return builder.setBufferDurationsMs(DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, startMs, restartMs)
+                .setTargetBufferBytes(usenetBudgetBytes(Runtime.getRuntime().maxMemory(), DefaultLoadControl.DEFAULT_MAX_BUFFER_MS / 1000))
+                .setPrioritizeTimeOverSizeThresholds(false).build()
         }
         val ms = read.seconds * 1000
         return builder
             // Equal min and max keep the buffer topped up instead of waiting for it to drain to 50 seconds.
             .setBufferDurationsMs(ms, ms, startMs, restartMs)
-            .setTargetBufferBytes(budgetBytes(Runtime.getRuntime().maxMemory(), read, if (usenet) 3 else 2))
+            .setTargetBufferBytes(if (usenet) usenetBudgetBytes(Runtime.getRuntime().maxMemory(), read.seconds) else budgetBytes(Runtime.getRuntime().maxMemory(), read))
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
     }
@@ -61,6 +63,15 @@ internal class ReadAheadPreferences(context: Context) {
          * Up to half the heap: about 190 MB on the onn 4K's 384 MB, enough for over a minute of a typical 1080p file.
          * A third ([share] 3) while Usenet streams in the app: its read-ahead, the next volume and the NZB need room too.
          */
+        /**
+         * The player's buffer while Usenet streams in the app: a quarter of the heap (96 MB on the onn 4K's 384 MB),
+         * about 25 s of a 4K WEB-DL. The general budget's floor (the player's default, 131 MB) is not kept here: with
+         * it a 4K MP4 (its sample tables ~100 MB) and the engine's read-ahead took the heap to 364 of 384 MB (2026-12-13).
+         */
+        internal fun usenetBudgetBytes(maxMemory: Long, seconds: Int): Int =
+            minOf(seconds * 2_500_000L, maxMemory / 4, Int.MAX_VALUE.toLong()).coerceAtLeast(USENET_MIN_BUFFER_BYTES).toInt()
+        private const val USENET_MIN_BUFFER_BYTES = 24L * 1024 * 1024
+
         internal fun budgetBytes(maxMemory: Long, read: ReadAhead, share: Int = 2): Int {
             val ceiling = maxMemory / share
             val wanted = read.seconds * 2_500_000L  // about 20 Mbit/s
