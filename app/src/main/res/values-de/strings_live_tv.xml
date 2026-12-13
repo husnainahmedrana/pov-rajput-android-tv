@@ -7,6 +7,7 @@
     <string name="live_all_channels">Alle Sender</string>
     <string name="live_no_channels">In dieser Kategorie gibt es gerade keine Sender.</string>
     <string name="live_more_channels">Mehr Sender</string>
+    <string name="live_more_failed">Weitere Sender konnten nicht geladen werden. Drücke „Mehr Sender“, um es erneut zu versuchen.</string>
     <string name="live_no_more_channels">Das sind alle Sender.</string>
     <string name="live_favourite">"★  Zu Favoriten hinzufügen"</string>
     <string name="live_unfavourite">Aus Favoriten entfernen</string>
@@ -103,6 +104,7 @@
     <string name="live_preview_follows_hint">Das Bild folgt jetzt dem gewählten Sender</string>
     <string name="live_preview_on_ok_hint">OK zeigt die Vorschau, erneut OK zum Ansehen</string>
     <string name="live_hide_channel">Sender ausblenden</string>
+    <string name="live_show_channel">Sender einblenden</string>
     <string name="live_channel_hidden">%1$s ausgeblendet</string>
     <string name="live_hidden_channels">Ausgeblendete Sender (%1$d)</string>
     <string name="live_hidden_channels_title">Ausgeblendete Sender · zum Einblenden wählen</string>

@@ -65,5 +65,33 @@ class EpisodePresentationTest {
         assertNull(EpisodePresentation.nextAfterWatched(episodes, listOf(1 to 2), now))
     }
 
+    @Test fun `a future-only season opens on its first episode instead of nothing`() {
+        val now = Instant.parse("2026-12-09T00:00:00Z")
+        val episodes = listOf(
+            EpisodeData(4, 2, "Episode 2", released = "2027-07-16"),
+            EpisodeData(4, 1, "Episode 1", released = "2027-07-09"),
+            EpisodeData(1, 1, "Episode 1", released = "2023-05-05"))
+        assertEquals(1, EpisodePresentation.openingEpisode(episodes, 4, now)?.episode)
+    }
+
+    @Test fun `a season with released episodes opens on the first released one`() {
+        val now = Instant.parse("2026-12-09T00:00:00Z")
+        val episodes = listOf(
+            EpisodeData(2, 1, "Episode 1", released = "2027-01-01"),
+            EpisodeData(2, 2, "Episode 2", released = "2026-06-01"),
+            EpisodeData(2, 3, "Episode 3", released = "2026-06-08"))
+        assertEquals(2, EpisodePresentation.openingEpisode(episodes, 2, now)?.episode)
+        val released = listOf(
+            EpisodeData(1, 2, "Episode 2", released = "2023-05-12"),
+            EpisodeData(1, 1, "Episode 1", released = "2023-05-05"))
+        assertEquals(1, EpisodePresentation.openingEpisode(released, 1, now)?.episode)
+    }
+
+    @Test fun `opening an absent season or no episodes gives nothing`() {
+        val now = Instant.parse("2026-12-09T00:00:00Z")
+        assertNull(EpisodePresentation.openingEpisode(listOf(episode(1)), 9, now))
+        assertNull(EpisodePresentation.openingEpisode(emptyList(), 1, now))
+    }
+
     private fun episode(season: Int, number: Int = 1) = EpisodeData(season, number, "Episode $number")
 }

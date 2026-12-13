@@ -229,6 +229,32 @@ class TorznabTest {
         assertEquals(1, calls)
     }
 
+    @Test fun `a failed caps request is not remembered, so the next search asks again and can use the IMDb id`() {
+        var capsCalls = 0
+        val capsOk = """<caps><searching><movie-search available="yes" supportedParams="q,imdbid"/><tv-search available="yes" supportedParams="q,imdbid,season,ep"/></searching></caps>"""
+        val movie = """<rss><channel><item><title>The.Matrix.1999.1080p</title><torznab:attr name="infohash" value="${"a".repeat(40)}"/></item></channel></rss>"""
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        val get: (String, String) -> String = { address, _ ->
+            asked += address
+            when {
+                "t=caps" in address -> { capsCalls++; if (capsCalls == 1) throw ApiException(503, "down") else capsOk }
+                else -> movie
+            }
+        }
+        val indexer = TorznabIndexers.create("CapsRetry", "http://prowlarr:9696/99/api", "k", TorznabIndexers.PROWLARR)
+        val client = Torznab(get)
+        // First caps fails (503): name-only search, as before.
+        assertEquals(listOf("a".repeat(40)), client.searchMain(indexer, matrix, 1999, "test").map { it.infoHash })
+        assertFalse(asked.any { "imdbid=" in it })
+        // The failure is not kept: the next search asks for caps again and uses the IMDb id.
+        assertEquals(listOf("a".repeat(40)), client.searchMain(indexer, matrix, 1999, "test").map { it.infoHash })
+        assertTrue(asked.any { "imdbid=" in it })
+        assertEquals(2, capsCalls)
+        // A successful caps answer is kept: a third search asks no more.
+        client.searchMain(indexer, matrix, 1999, "test")
+        assertEquals(2, capsCalls)
+    }
+
     @Test fun `Prowlarr marks private results on its indexer tag`() {
         val feed = """<rss><channel><item><title>Clayface.2026.1080p</title><guid>https://tl.example/download/1/a.torrent</guid>
             <prowlarrindexer id="45" type="private">TorrentLeech</prowlarrindexer>

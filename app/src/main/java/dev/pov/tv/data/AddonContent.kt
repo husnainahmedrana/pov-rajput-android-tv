@@ -33,7 +33,31 @@ internal class AddonContent(private val fetch: (String) -> JSONObject = { Net.js
             genre.isNotBlank() -> "genre=$genre"
             else -> ""
         }
-        return parseChannels(fetch(catalogUrl(addon.address, catalog.copy(extra = extra), if (search.isNotBlank()) 0 else skip)), catalog.type)
+        return parseChannels(fetch(catalogUrl(addon.address, catalog.copy(extra = extra), skip)), catalog.type)
+    }
+
+    /**
+     * Every channel matching [query]: the add-on's search pages are followed until a page adds nothing new (an
+     * add-on that ignores `skip` repeats its first page), so a broad search is never cut at the first page. A
+     * source whose search finds nothing falls back to its first page filtered by name, as before.
+     */
+    fun searchChannels(addon: CatalogAddon, catalog: AddonCatalog, query: String, maxPages: Int = 200, hiddenIds: Set<String> = emptySet()): List<LiveChannel> {
+        val found = mutableListOf<LiveChannel>()
+        val seen = mutableSetOf<String>()
+        var skip = 0
+        var pages = 0
+        while (pages < maxPages) {
+            val page = runCatching { channels(addon, catalog, skip = skip, search = query) }.getOrDefault(emptyList())
+            if (page.isEmpty()) break
+            pages++
+            skip += page.size
+            val fresh = page.filter { seen.add(it.id) }
+            found += fresh.filter { LiveSearch.matches(it.name, query) }
+            if (fresh.isEmpty()) break
+        }
+        return LiveSearch.searchHits(found, query, hiddenIds) {
+            runCatching { channels(addon, catalog) }.getOrDefault(emptyList())
+        }
     }
 
     fun meta(address: String, type: String, id: String): AddonMeta =
@@ -128,6 +152,28 @@ internal class AddonContent(private val fetch: (String) -> JSONObject = { Net.js
     }
 }
 
+/**
+ * Folds fetched catalog pages into the channels to show, skipping hidden ones. [fetched] is the raw server offset
+ * for the next page (every fetched channel counts, hidden or not); [exhausted] is set only by an empty page or a
+ * page with no new channels, never by a page whose new channels are all hidden — that is not the end of the list.
+ */
+internal class ChannelPager {
+    private val seen = mutableSetOf<String>()
+    var fetched = 0
+        private set
+    var exhausted = false
+        private set
+
+    /** The visible channels in [page] that no earlier page brought. */
+    fun accept(page: List<LiveChannel>, hidden: Set<String>): List<LiveChannel> {
+        fetched += page.size
+        val before = seen.size
+        val next = LivePaging.nextPage(Result.success(page), seen, hidden)
+        if (seen.size == before) exhausted = true
+        return (next as? ChannelPage.Page)?.channels.orEmpty()
+    }
+}
+
 /** Channel search: every word of the query somewhere in the name, ignoring case, accents and symbols. */
 internal object LiveSearch {
     /**
@@ -153,6 +199,37 @@ internal object LiveSearch {
         // "starsports" finds "Star Sports" too: the name's words are also tried run together.
         val joined = have.joinToString("")
         return wanted.all { word -> have.any { it.startsWith(word) || it.contains(word) && word.length >= 3 } || joined.contains(word) }
+    }
+
+    /**
+     * What a search shows for one source: the searched channels whose names match, hidden ones left out.
+     * Only when the search found no name matches (no search, or the query was ignored) is [catalog] asked,
+     * and its matches are held to the same.
+     */
+    fun searchHits(searched: List<LiveChannel>, query: String, hiddenIds: Set<String>, catalog: () -> List<LiveChannel>): List<LiveChannel> {
+        val matched = searched.filter { matches(it.name, query) }.ifEmpty { catalog().filter { matches(it.name, query) } }
+        return matched.filter { it.id !in hiddenIds }
+    }
+}
+
+/** What one fetched live page means for the channel grid: show it, the list is over, or ask again. */
+internal sealed interface ChannelPage {
+    /** The add-on could not be asked, or answered badly: the More button stays so the same page can be retried. */
+    object Failed : ChannelPage
+
+    /** The add-on answered and nothing new was on the page: the list is over. */
+    object Exhausted : ChannelPage
+
+    /** New channels to show. */
+    data class Page(val channels: List<LiveChannel>) : ChannelPage
+}
+
+/** Turns one fetched live page into what the grid should do with it, dropping channels already shown or hidden. */
+internal object LivePaging {
+    fun nextPage(fetched: Result<List<LiveChannel>>, seen: MutableSet<String>, hidden: Set<String>): ChannelPage {
+        val page = fetched.getOrNull() ?: return ChannelPage.Failed
+        val fresh = page.filter { seen.add(it.id) && it.id !in hidden }
+        return if (fresh.isEmpty()) ChannelPage.Exhausted else ChannelPage.Page(fresh)
     }
 }
 

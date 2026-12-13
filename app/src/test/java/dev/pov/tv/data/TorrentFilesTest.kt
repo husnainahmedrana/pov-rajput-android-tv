@@ -88,4 +88,85 @@ class TorrentFilesTest {
         assertNull(ProwlarrSync.serverOf(TorznabIndexer("t", "Comet", "https://comet.example/torznab/api", "")))
         assertNull(ProwlarrSync.serverOf(TorznabIndexer("p", "Odd", "http://prowlarr:9696/api", "k", kind = TorznabIndexers.PROWLARR)))
     }
+
+    @Test fun `a locally removed Prowlarr indexer is not added back by the next sync`() {
+        val server = "http://prowlarr:9696"
+        val kept = prowlarr(1, server = server)
+        val entry = ProwlarrSync.removedId(server, prowlarr(2, server = server).url, "k")
+        val live = listOf(prowlarr(1).copy(id = "fresh-1"), prowlarr(2).copy(id = "fresh-2"))
+        val (merged, added, removed) = ProwlarrSync.merge(listOf(kept), server, "k", live, setOf(entry))
+        assertEquals(0, added); assertEquals(0, removed); assertEquals(listOf(kept), merged)
+        // If a sync already racing the removal put it back, the next sync drops it again.
+        val (mergedAgain, addedAgain, removedAgain) =
+            ProwlarrSync.merge(listOf(kept, prowlarr(2, server = server)), server, "k", live, setOf(entry))
+        assertEquals(0, addedAgain); assertEquals(1, removedAgain); assertEquals(listOf(kept), mergedAgain)
+        // The same address under a different key is a different identity: not suppressed.
+        val otherKey = ProwlarrSync.merge(listOf(kept), server, "k", live,
+            setOf(ProwlarrSync.removedId(server, prowlarr(2, server = server).url, "other")))
+        assertEquals(1, otherKey.second)
+    }
+
+    @Test fun `a remembered removal keeps only digests, and adding the indexer again clears it`() {
+        // TorznabIndexers.save/load need Android's org.json (unavailable in unit tests), so the explicit
+        // re-add clearing is exercised through clearRemoved, the call TorznabIndexers.add makes for it.
+        val map = mutableMapOf<String, String>()
+        val get: (String) -> String = { map[it].orEmpty() }
+        val put: (String, String) -> Unit = { k, v -> map[k] = v }
+        val two = prowlarr(2, key = "topsecret")
+        ProwlarrSync.rememberRemoved(get, put, two)
+        val entry = ProwlarrSync.removedKeys(get).single()
+        assertFalse(entry.contains("topsecret")); assertFalse(entry.contains(two.url))
+        assertTrue(map.values.none { it.contains("topsecret") || it.contains(two.url) })
+        val parts = entry.split('\t'); assertEquals(3, parts.size)
+        assertTrue(parts[1].matches(Regex("[0-9a-f]{64}"))); assertTrue(parts[2].matches(Regex("[0-9a-f]{64}")))
+        ProwlarrSync.clearRemoved(get, put, listOf(two.copy(id = "again"))) // the viewer adds it again
+        assertTrue(ProwlarrSync.removedKeys(get).isEmpty())
+    }
+
+    @Test fun `only indexers taken from a Prowlarr server are remembered as removed`() {
+        val map = mutableMapOf<String, String>()
+        val get: (String) -> String = { map[it].orEmpty() }
+        val put: (String, String) -> Unit = { k, v -> map[k] = v }
+        ProwlarrSync.rememberRemoved(get, put,
+            TorznabIndexer("j", "Jackett", "http://jackett:9117/api/v2.0/indexers/all/results/torznab/api", "x", kind = TorznabIndexers.JACKETT))
+        assertTrue(ProwlarrSync.removedKeys(get).isEmpty())
+    }
+
+    @Test fun `a remembered removal is forgotten once Prowlarr no longer lists that indexer`() {
+        val server = "http://prowlarr:9696"
+        val gone = ProwlarrSync.removedId(server, prowlarr(2, server = server).url, "k")
+        val stillListed = ProwlarrSync.removedId(server, prowlarr(1, server = server).url, "k")
+        val otherServer = ProwlarrSync.removedId("http://other:9696", prowlarr(2, server = "http://other:9696").url, "k")
+        val keys = setOf(gone, stillListed, otherServer)
+        assertEquals(setOf(stillListed, otherServer), ProwlarrSync.pruneRemoved(keys, server, "k", listOf(prowlarr(1, server = server))))
+    }
+
+    @Test fun `pruning one key group does not forget another key's removal on the same server`() {
+        // Grade regression: one Prowlarr server saved under two keys (blank and "secret") syncs as two groups.
+        // Removing an indexer from the blank-key set must stick across syncs in either group order: the secret
+        // group's prune must not forget the blank-key removal while Prowlarr still lists that indexer.
+        val server = "http://prowlarr:9696"
+        fun saved(id: Int, key: String) = prowlarr(id, server = server, key = key).copy(id = "saved-$key-$id")
+        fun live(id: Int, key: String) = prowlarr(id, server = server, key = key).copy(id = "fresh-$key-$id")
+        val blankLive = listOf(live(1, ""), live(2, ""))
+        val secretLive = listOf(live(1, "secret"), live(2, "secret"))
+        for (groups in listOf(listOf("" to blankLive, "secret" to secretLive), listOf("secret" to secretLive, "" to blankLive))) {
+            var savedList = listOf(saved(1, ""), saved(1, "secret"), saved(2, "secret")) // blank-key 2 was removed
+            var remembered = setOf(ProwlarrSync.removedId(server, prowlarr(2, server = server, key = "").url, ""))
+            repeat(2) { // two sync cycles, sync() loop order per group: merge, then prune, remembered carried forward
+                for ((key, liveList) in groups) {
+                    val (merged, _, _) = ProwlarrSync.merge(savedList, server, key, liveList, remembered)
+                    savedList = merged
+                    remembered = ProwlarrSync.pruneRemoved(remembered, server, key, liveList)
+                }
+            }
+            assertTrue(savedList.none { it.url == prowlarr(2, server = server).url && it.apiKey.isEmpty() })
+            assertEquals(3, savedList.size)
+            assertEquals(1, remembered.size) // still listed by Prowlarr, so the blank-key removal is still remembered
+        }
+        // And this key's own prune still forgets it once this key's answer no longer lists it.
+        val entry = ProwlarrSync.removedId(server, prowlarr(2, server = server, key = "").url, "")
+        val secretEntry = ProwlarrSync.removedId(server, prowlarr(2, server = server, key = "secret").url, "secret")
+        assertEquals(setOf(secretEntry), ProwlarrSync.pruneRemoved(setOf(entry, secretEntry), server, "", listOf(live(1, ""))))
+    }
 }

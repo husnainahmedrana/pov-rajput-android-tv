@@ -146,9 +146,13 @@ internal class Iptv(
     /** The viewer's "Read size and quality from files" setting. */
     private val readFiles: () -> Boolean = { true },
     private val now: () -> Long = System::currentTimeMillis,
+    /** A source's groups, each time its channel list is downloaded or read from its kept file. */
+    private val onGroups: (IptvAccount, List<String>) -> Unit = { _, _ -> },
 ) {
-    private class Kept<T>(val at: Long, val value: T)
+    private class Kept<T>(val at: Long, val value: T, val fileAt: Long = 0L)
     private val channelCache = ConcurrentHashMap<String, Kept<List<IptvChannel>>>()
+    /** A download finishing while the kept file is read: cache and reported groups move together. */
+    private val channelLock = Any()
     private val episodeCache = ConcurrentHashMap<String, Kept<JSONObject>>()
     private val vodCache = ConcurrentHashMap<String, JSONObject>()
     /** The IPTV library per "account:type", grouped, with the list file's time it was read from. */
@@ -166,6 +170,8 @@ internal class Iptv(
     private val lookups = ConcurrentHashMap<String, java.util.Optional<IptvLookup>>()
     private val guides = ConcurrentHashMap<String, Kept<List<IptvProgramme>>>()
     private val playlistGuides = ConcurrentHashMap<String, Kept<Map<String, List<IptvProgramme>>>>()
+    /** One XMLTV download at a time per guide: the first channel to ask fetches it, the rest wait and share it. */
+    private val guideLocks = ConcurrentHashMap<String, Any>()
     @Volatile private var hosts: Set<String> = emptySet()
     /** The running check's counter (only on the thread doing the check): each list reports how many titles it has read. */
     private val counting = ThreadLocal<((String, Int) -> Unit)?>()
@@ -239,15 +245,31 @@ internal class Iptv(
     fun groups(account: IptvAccount): List<String> = groups(channels(account))
     private fun groups(channels: List<IptvChannel>) = channels.map { it.group }.filter(String::isNotBlank).distinct().take(MAX_GROUPS)
 
-    /** Every channel of a source, from the disk copy while it is fresh. */
+    /**
+     * Every channel of a source, from the disk copy while it is fresh. The remembered list is tied to that copy's
+     * time, so a background refresh landing on disk replaces what is remembered at once (as [shelf] does).
+     */
     fun channels(account: IptvAccount): List<IptvChannel> {
-        channelCache[account.id]?.takeIf { now() - it.at < CHANNELS_KEEP_MS }?.let { return it.value }
-        val array = kept("${account.id}-channels.json", CHANNELS_KEEP_MS) {
-            JSONArray().apply { downloadChannels(account).forEach { put(channelJson(it)) } }
+        val file = File(dir, "${account.id}-channels.json")
+        channelCache[account.id]?.takeIf {
+            now() - it.at < CHANNELS_KEEP_MS && file.lastModified() == it.fileAt
+        }?.let { return it.value }
+        val kept = keptFile("${account.id}-channels.json", CHANNELS_KEEP_MS) { out ->
+            val fresh = downloadChannels(account)
+            rememberChannels(account, fresh)
+            out.write(JSONArray().apply { fresh.forEach { put(channelJson(it)) } }.toString())
         }
+        val stamp = kept.lastModified()
+        val array = JSONArray(kept.readText())
         val list = (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::channelOf) }
-        channelCache[account.id] = Kept(now(), list)
+        rememberChannels(account, list, stamp)
         return list
+    }
+
+    /** The list just read or downloaded, remembered with its groups as one step. */
+    private fun rememberChannels(account: IptvAccount, list: List<IptvChannel>, stamp: Long = 0L) = synchronized(channelLock) {
+        channelCache[account.id] = Kept(now(), list, stamp)
+        onGroups(account, groups(list))
     }
 
     private fun downloadChannels(account: IptvAccount): List<IptvChannel> = if (!account.xtream) {
@@ -438,11 +460,6 @@ internal class Iptv(
         }
         fetch()
         return file
-    }
-
-    private fun kept(name: String, keepMs: Long = KEEP_MS, download: () -> JSONArray): JSONArray {
-        val file = keptFile(name, keepMs) { out -> out.write(download().toString()) }
-        return JSONArray(file.readText())
     }
 
     private val refreshing = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -713,6 +730,13 @@ internal class Iptv(
         guides["$accountId:$channelId"]?.value.orEmpty().filter { it.stop > now() }
 
     /**
+     * [channelId]'s guide as the player carries it, asked now when none is kept: for a player that opened before
+     * the guide landed, so its Now/Next appears when the answer arrives instead of never. "" when there is none.
+     */
+    fun guideJson(accountId: String, channelId: String): String =
+        IptvGuide.toJson(guideKept(accountId, channelId).ifEmpty { guide(accountId, channelId) })
+
+    /**
      * The current and next few programmes of a channel (empty when the source has no guide for it). Xtream asks the
      * provider for that one channel; a playlist reads the guide file it names (XMLTV), kept on disk like the lists.
      */
@@ -729,29 +753,36 @@ internal class Iptv(
     }
 
     private fun playlistGuide(account: IptvAccount): Map<String, List<IptvProgramme>> {
-        playlistGuides[account.id + "|" + account.guide]?.takeIf { now() - it.at < GUIDE_FILE_MS }?.let { return it.value }
-        val link = account.guide.trim().ifBlank { runCatching { File(dir, "${account.id}-guide-link.txt").readText().trim() }.getOrDefault("") }
-        if (!link.startsWith("http://", true) && !link.startsWith("https://", true)) return emptyMap()
-        val wanted = channels(account).mapNotNull { it.epg.takeIf(String::isNotBlank) }.toSet()
-        if (wanted.isEmpty()) return emptyMap()
-        // Named after the link too, so a changed guide link is read afresh.
-        val file = keptFile("${account.id}-guide-${Integer.toHexString(link.hashCode())}.tsv") { out ->
-            val from = now(); val until = from + KEEP_MS * 3
-            open(link, emptyMap()).use { input ->
-                IptvGuide.readXmltv(input, wanted) { channel, programme ->
-                    if (programme.stop > from && programme.start < until)
-                        out.write("${field(channel)}\t${programme.start}\t${programme.stop}\t${field(programme.title)}\t${field(programme.description)}\n")
+        val key = account.id + "|" + account.guide
+        playlistGuides[key]?.takeIf { now() - it.at < GUIDE_FILE_MS }?.let { return it.value }
+        // Many channels ask at once on the first Live TV load (one task per card), and each would otherwise
+        // see that kept copy above is missing and download the same full guide again. One caller per guide
+        // downloads while the rest wait, then find the kept copy checked again inside the lock.
+        return synchronized(guideLocks.getOrPut(key) { Any() }) {
+            playlistGuides[key]?.takeIf { now() - it.at < GUIDE_FILE_MS }?.let { return it.value }
+            val link = account.guide.trim().ifBlank { runCatching { File(dir, "${account.id}-guide-link.txt").readText().trim() }.getOrDefault("") }
+            if (!link.startsWith("http://", true) && !link.startsWith("https://", true)) return emptyMap()
+            val wanted = channels(account).mapNotNull { it.epg.takeIf(String::isNotBlank) }.toSet()
+            if (wanted.isEmpty()) return emptyMap()
+            // Named after the link too, so a changed guide link is read afresh.
+            val file = keptFile("${account.id}-guide-${Integer.toHexString(link.hashCode())}.tsv") { out ->
+                val from = now(); val until = from + KEEP_MS * 3
+                open(link, emptyMap()).use { input ->
+                    IptvGuide.readXmltv(input, wanted) { channel, programme ->
+                        if (programme.stop > from && programme.start < until)
+                            out.write("${field(channel)}\t${programme.start}\t${programme.stop}\t${field(programme.title)}\t${field(programme.description)}\n")
+                    }
                 }
             }
+            val map = HashMap<String, MutableList<IptvProgramme>>()
+            file.forEachLine { line ->
+                val parts = line.split('\t')
+                if (parts.size >= 4) map.getOrPut(parts[0]) { ArrayList() } += IptvProgramme(parts[3], parts[1].toLongOrNull() ?: return@forEachLine, parts[2].toLongOrNull() ?: return@forEachLine, parts.getOrNull(4).orEmpty())
+            }
+            map.values.forEach { it.sortBy(IptvProgramme::start) }
+            playlistGuides[key] = Kept(now(), map)
+            map
         }
-        val map = HashMap<String, MutableList<IptvProgramme>>()
-        file.forEachLine { line ->
-            val parts = line.split('\t')
-            if (parts.size >= 4) map.getOrPut(parts[0]) { ArrayList() } += IptvProgramme(parts[3], parts[1].toLongOrNull() ?: return@forEachLine, parts[2].toLongOrNull() ?: return@forEachLine, parts.getOrNull(4).orEmpty())
-        }
-        map.values.forEach { it.sortBy(IptvProgramme::start) }
-        playlistGuides[account.id + "|" + account.guide] = Kept(now(), map)
-        return map
     }
 
     // ---- Xtream ----

@@ -55,7 +55,12 @@ class TorznabIndexers(private val get: (String) -> String, private val put: (Str
     fun add(added: List<TorznabIndexer>): Int {
         val existing = load()
         val fresh = added.filter { new -> existing.none { it.url == new.url && it.apiKey == new.apiKey } }.distinctBy { it.url to it.apiKey }
-        if (fresh.isNotEmpty()) save(existing + fresh)
+        if (fresh.isNotEmpty()) {
+            // An explicit add is the viewer asking again: forget any earlier local removal of these first, so a
+            // sync merging between the save and the forget cannot see them as remembered and drop the re-add.
+            ProwlarrSync.clearRemoved(get, put, fresh)
+            save(existing + fresh)
+        }
         return fresh.size
     }
 
@@ -300,8 +305,7 @@ class Torznab(
         val text = try { get(address(indexer, "t=caps"), agent) } catch (_: Exception) { "" }
         // An indexer that won't describe itself is asked by name only (this run; it is asked again next time).
         Caps(supported(text, "movie-search"), supported(text, "tv-search")).also { caps ->
-            capsCache[indexer.id] = caps
-            if ("<caps" in text) saveCaps(indexer.id, caps)
+            if ("<caps" in text) { capsCache[indexer.id] = caps; saveCaps(indexer.id, caps) }
         }
     }
 
@@ -572,30 +576,94 @@ object TorznabSearch {
  * Keeps the Torznab indexers taken from a Prowlarr server in step with it: indexers switched on there since are added
  * (switched on, priority 1), ones deleted or switched off there are removed. The viewer's own switches, priorities and
  * names on the others stay as they are. Runs on the Torznab page, before searches every few hours, and on Refresh.
+ * An indexer the viewer removes here is remembered and not brought back by a later sync (Prowlarr still lists it);
+ * adding it again through Add forgets the removal. A remembered removal is dropped once Prowlarr itself no longer
+ * lists that indexer, so one deleted and recreated there can return on a later sync.
  */
 object ProwlarrSync {
     class Result(val added: Int, val removed: Int, val failed: Int)
 
     private const val LAST = "torznab.prowlarrSyncedAt"
+    private const val REMOVED = "torznab.prowlarrRemoved"
     private const val EVERY_MS = 6 * 60 * 60 * 1000L
     @Volatile private var running = false
 
     /** The Prowlarr server a saved indexer came from ("…/12/api" → "…"), or null when its address isn't one of those. */
     internal fun serverOf(indexer: TorznabIndexer): String? {
         if (indexer.kind != TorznabIndexers.PROWLARR) return null
-        val path = indexer.url.removeSuffix("/api")
+        return serverOfUrl(indexer.url)
+    }
+
+    private fun serverOfUrl(url: String): String? {
+        val path = url.removeSuffix("/api")
         val id = path.substringAfterLast('/')
         return path.substringBeforeLast('/').takeIf { id.isNotEmpty() && id.all(Char::isDigit) && it.contains("://") }
     }
 
-    /** [saved] with [server]'s (and [apiKey]'s) indexers matched to [live], Prowlarr's current list. */
-    internal fun merge(saved: List<TorznabIndexer>, server: String, apiKey: String, live: List<TorznabIndexer>): Triple<List<TorznabIndexer>, Int, Int> {
+    // Locally removed Prowlarr indexers, one digest entry per line: server, then SHA-256 of the address and of
+    // the API key (tab-separated; hex digests and validated addresses contain neither tabs nor newlines). No raw
+    // address or key is kept for matching; the digests are one-way. Malformed lines are ignored.
+    internal fun removedKeys(get: (String) -> String): Set<String> =
+        get(REMOVED).lines().filter { it.count { ch -> ch == '\t' } == 2 }.toSet()
+
+    private fun saveRemoved(put: (String, String) -> Unit, keys: Set<String>) =
+        put(REMOVED, keys.sorted().joinToString("\n"))
+
+    private fun digest(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /** The remembered-removal entry matching this address and key on this server (digests only, never raw values). */
+    internal fun removedId(server: String, url: String, apiKey: String): String =
+        "$server\t${digest(url)}\t${digest(apiKey)}"
+
+    /** Remembers that the viewer removed [indexer] here, so a later sync does not add it straight back. */
+    fun rememberRemoved(store: SecureStore, indexer: TorznabIndexer) =
+        rememberRemoved({ store.get(it) }, store::put, indexer)
+
+    internal fun rememberRemoved(get: (String) -> String, put: (String, String) -> Unit, indexer: TorznabIndexer) {
+        val server = serverOf(indexer) ?: return
+        synchronized(this) { saveRemoved(put, removedKeys(get) + removedId(server, indexer.url, indexer.apiKey)) }
+    }
+
+    /** Forgets earlier local removals of [indexers] (the viewer added them again). */
+    internal fun clearRemoved(get: (String) -> String, put: (String, String) -> Unit, indexers: List<TorznabIndexer>) {
+        if (indexers.isEmpty()) return
+        synchronized(this) {
+            val gone = indexers.mapNotNull { indexer ->
+                serverOfUrl(indexer.url)?.let { removedId(it, indexer.url, indexer.apiKey) }
+            }.toSet()
+            val keys = removedKeys(get)
+            if (keys.any { it in gone }) saveRemoved(put, keys - gone)
+        }
+    }
+
+    /**
+     * [keys] without this key's removals on this server that Prowlarr no longer lists ([live] was this key's
+     * non-empty answer). Removals remembered under another key on the same server are untouched: the same
+     * server saved under two keys syncs as two groups, and one group's answer says nothing about the other's.
+     */
+    internal fun pruneRemoved(keys: Set<String>, server: String, apiKey: String, live: List<TorznabIndexer>): Set<String> {
+        val liveIds = live.map { removedId(server, it.url, apiKey) }.toSet()
+        val suffix = "\t${digest(apiKey)}"
+        return keys.filterNot { it.startsWith("$server\t") && it.endsWith(suffix) && it !in liveIds }.toSet()
+    }
+
+    /**
+     * [saved] with [server]'s (and [apiKey]'s) indexers matched to [live], Prowlarr's current list. [removed] holds
+     * digest entries (see [removedId]) for indexers the viewer removed here: never added back, and dropped from
+     * [saved] if a racing sync put one back.
+     */
+    internal fun merge(saved: List<TorznabIndexer>, server: String, apiKey: String, live: List<TorznabIndexer>,
+                       removed: Set<String> = emptySet()): Triple<List<TorznabIndexer>, Int, Int> {
         val ours = saved.filter { serverOf(it) == server && it.apiKey == apiKey }
         val liveUrls = live.map { it.url }.toSet()
         // An empty answer is more likely a hiccup than every indexer deleted: nothing is removed on it.
-        val removed = if (live.isEmpty()) emptySet() else ours.filter { it.url !in liveUrls }.map { it.id }.toSet()
-        val added = live.filter { new -> ours.none { it.url == new.url } }.distinctBy { it.url }
-        return Triple(saved.filter { it.id !in removed } + added, added.size, removed.size)
+        val gone = if (live.isEmpty()) emptySet()
+            else ours.filter { it.url !in liveUrls || removedId(server, it.url, it.apiKey) in removed }.map { it.id }.toSet()
+        val added = live.filter { new -> ours.none { it.url == new.url } && removedId(server, new.url, new.apiKey) !in removed }
+            .distinctBy { it.url }
+        return Triple(saved.filter { it.id !in gone } + added, added.size, gone.size)
     }
 
     /** Asks every Prowlarr server behind the saved indexers for its list and saves the changes. A server that doesn't answer is left alone. */
@@ -609,13 +677,20 @@ object ProwlarrSync {
             try { Triple(server, key, Torznab().prowlarrIndexers(server, key, agent)) } catch (_: Exception) { failed++; null }
         }
         if (failed < servers.size) store.put(LAST, System.currentTimeMillis().toString())
-        // Merged into the list as saved now, not as it was before asking: a switch flipped meanwhile is kept.
+        // Merged into the list as saved now, not as it was before asking: a switch flipped, or an indexer removed,
+        // meanwhile is kept (remembered removals are likewise read now, not before asking).
         synchronized(this) {
             var saved = indexers.load()
+            var remembered = removedKeys { store.get(it) }
             var added = 0; var removed = 0
             for ((server, key, live) in answers) {
-                val (merged, plus, minus) = merge(saved, server, key, live)
+                val (merged, plus, minus) = merge(saved, server, key, live, remembered)
                 saved = merged; added += plus; removed += minus
+                if (live.isNotEmpty()) {
+                    // Prowlarr no longer lists it: forget the local removal, so one recreated there returns later.
+                    val kept = pruneRemoved(remembered, server, key, live)
+                    if (kept != remembered) { remembered = kept; saveRemoved(store::put, kept) }
+                }
             }
             if (added + removed > 0) indexers.save(saved)
             return Result(added, removed, failed)

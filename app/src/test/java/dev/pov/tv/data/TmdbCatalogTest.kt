@@ -104,4 +104,14 @@ class TmdbCatalogTest {
         assertEquals(listOf("Big", "Small"), all.movies.map { it.title }.distinct())
         assertEquals("2010", all.movies.first().year)
     }
+
+    @Test fun `now playing asks only its own endpoint and maps the IMDb id`() {
+        // One Home row retrying must not re-ask TMDB for every shelf.
+        val requests = mutableListOf<Pair<String, Map<String, String>>>()
+        val items = catalog("abc123", MemoryIds(), requests).nowPlaying()
+        assertEquals(listOf("Title 11"), items.map { it.title })
+        assertEquals("tt011000", items.single().imdbId)
+        assertEquals(1, requests.count { "/movie/now_playing?region=PK" in it.first })
+        assertTrue(requests.none { "/movie/popular" in it.first || "/tv/popular" in it.first || "/trending/" in it.first })
+    }
 }

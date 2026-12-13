@@ -44,16 +44,40 @@ internal class CatalogAddons(
     fun load(): List<CatalogAddon> = try {
         val saved = get(KEY)
         if (saved.isBlank()) emptyList() else JSONArray(saved).let { array ->
-            (0 until array.length()).map { index ->
-                val item = array.getJSONObject(index)
-                val catalogs = item.getJSONArray("catalogs")
-                CatalogAddon(item.getString("id"), item.getString("name"), item.getString("address"),
-                    (0 until catalogs.length()).map { catalogs.getJSONObject(it).let { c -> AddonCatalog(c.getString("type"), c.getString("id"), c.getString("name"), c.optString("extra"),
-                        genres = c.optJSONArray("genres")?.let { list -> (0 until list.length()).map(list::optString).filter(String::isNotBlank) }.orEmpty(),
-                        needsGenre = c.optBoolean("needsGenre")) } })
-            }
+            // One unreadable entry must not hide the rest: a later save writes back only what load returned,
+            // so dropping everything here would delete the saved add-ons for good.
+            (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::addon) }
         }
     } catch (_: Exception) { emptyList() }
+
+    private fun addon(item: JSONObject): CatalogAddon? = runCatching {
+        CatalogAddon(item.getString("id"), item.getString("name"), item.getString("address"),
+            item.optJSONArray("catalogs")?.let { catalogs ->
+                (0 until catalogs.length()).mapNotNull { catalogs.optJSONObject(it)?.let(::catalog) }
+            }.orEmpty())
+    }.getOrNull()
+
+    private fun catalog(c: JSONObject): AddonCatalog? = runCatching {
+        AddonCatalog(c.getString("type"), c.getString("id"), c.getString("name"), c.optString("extra"),
+            genres = c.optJSONArray("genres")?.let { list -> (0 until list.length()).map(list::optString).filter(String::isNotBlank) }.orEmpty(),
+            needsGenre = c.optBoolean("needsGenre"))
+    }.getOrNull()
+
+    /**
+     * The live catalog [catalogId] of add-on [addonId] with fresh [genres], saved only when they changed.
+     * A source's categories are read again whenever its channel list is downloaded (playlists rename groups
+     * in place), so the saved list must follow or the picker names groups no channel is in any more.
+     * Runs on download threads too: the load-compare-save is one step under a shared lock.
+     */
+    fun refreshLiveGenres(addonId: String, catalogId: String, genres: List<String>): Boolean = synchronized(GENRE_LOCK) {
+        val saved = load()
+        val updated = saved.map { addon ->
+            if (addon.id != addonId) addon else addon.copy(catalogs = addon.catalogs.map { catalog ->
+                if (catalog.id == catalogId && catalog.live) catalog.copy(genres = genres) else catalog
+            })
+        }
+        if (updated == saved) false else { save(updated); true }
+    }
 
     fun save(addons: List<CatalogAddon>) {
         require(addons.size <= MAX) { "You can add up to $MAX catalog add-ons." }
@@ -151,6 +175,8 @@ internal class CatalogAddons(
         private val IMDB = Regex("tt[0-9]{5,12}")
         private val IDS = java.util.concurrent.ConcurrentHashMap<String, String>()
         private const val MAX_LOOKUPS = 60
+        /** Serializes [refreshLiveGenres] across instances: add-ons are loaded and saved through fresh ones. */
+        private val GENRE_LOCK = Any()
         private const val LOOKUP_BUDGET_NS = 6_000_000_000L
 
         /** Row ids for Home: one per picked catalog (and filter value). */

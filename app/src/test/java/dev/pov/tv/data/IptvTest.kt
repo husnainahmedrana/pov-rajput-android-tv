@@ -10,6 +10,10 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -95,6 +99,29 @@ class IptvTest {
         assertEquals("http://tv.example:8080/live/me/secret/11.m3u8", stream.getString("url"))
         assertNull(iptv.handle("https://cnc.example/u/p/catalog/tv/live.json"))
         assertTrue(iptv.owns("http://tv.example:8080/movie/me/secret/1.mp4"))
+    }
+
+    @Test fun `live search pages past the first hundred matches`() {
+        val streams = (1..250).joinToString(",", "[", "]") { i ->
+            """{"stream_id":$i,"name":"Queue TV ${i.toString().padStart(3, '0')}","stream_icon":"","category_id":"1"}"""
+        }
+        val iptv = Iptv({ listOf(account) }, folder.root, open = { url, _ ->
+            when (Iptv.query(url.substringAfter('?'))["action"]) {
+                null -> """{"user_info":{"auth":1,"status":"Active","allowed_output_formats":["m3u8","ts"]}}""".byteInputStream()
+                "get_live_categories" -> """[{"category_id":"1","category_name":"News"}]""".byteInputStream()
+                "get_live_streams" -> streams.byteInputStream()
+                else -> "[]".byteInputStream()
+            }
+        }, titleOf = { _, _ -> null })
+        assertEquals(250, iptv.check(account).channels)
+        fun page(skip: Int) = iptv.handle("https://iptv.nabrio.invalid/acc1/catalog/tv/live/search=Queue&skip=$skip.json")!!.getJSONArray("metas")
+        assertEquals(100, page(0).length())
+        assertEquals("Queue TV 001", page(0).getJSONObject(0).getString("name"))
+        assertEquals(100, page(100).length())
+        assertEquals("Queue TV 101", page(100).getJSONObject(0).getString("name"))
+        assertEquals(50, page(200).length())
+        assertEquals("Queue TV 250", page(200).getJSONObject(49).getString("name"))
+        assertEquals(0, page(250).length())
     }
 
     @Test fun `copies of one title are one library title, by TMDB id or by name and year`() {
@@ -232,6 +259,38 @@ class IptvTest {
             Thread.sleep(200)
             assertEquals("$limit/$inUse", emptyList<String>(), reader.asked.toList())
         }
+    }
+
+    @Test fun `channels refreshed in the background replace the remembered list in the same run`() {
+        val clock = System.currentTimeMillis()
+        val playlist = IptvAccount("slow1", "SlowGuide", IptvAccount.M3U, "http://lists.example/slow.m3u8")
+        val downloads = AtomicInteger(0)
+        val release = CountDownLatch(1)
+        val iptv = Iptv({ listOf(playlist) }, folder.root, open = { _, _ ->
+            downloads.incrementAndGet()
+            // Hold the download until the test lets go, so the first read below cannot race it.
+            release.await(30, TimeUnit.SECONDS)
+            """
+            #EXTM3U
+            #EXTINF:-1 group-title="Queue",Queue B8 001
+            http://tv.example/q1.m3u8
+            """.trimIndent().byteInputStream()
+        }, now = { clock })
+        // The disk copy from the previous day still names the channel Queue TV 001.
+        val file = File(folder.root, "slow1-channels.json")
+        file.writeText("""[{"i":"m:1","n":"Queue TV 001","l":"","g":"Queue","e":"","u":[{"u":"http://tv.example/q1.m3u8","h":{}}]}]""")
+        file.setLastModified(clock - 25 * 60 * 60 * 1000L)
+        // First open: the old copy answers at once while the fresh list downloads behind it.
+        assertEquals(listOf("Queue TV 001"), iptv.channels(playlist).map { it.name })
+        release.countDown()
+        // Wait for the background download to land on disk.
+        val until = System.currentTimeMillis() + 10_000
+        while (!file.readText().contains("Queue B8 001") && System.currentTimeMillis() < until) Thread.sleep(20)
+        assertTrue(file.readText().contains("Queue B8 001"))
+        // Reopening in the same run shows the refreshed name, with no second download.
+        assertEquals(listOf("Queue B8 001"), iptv.channels(playlist).map { it.name })
+        assertEquals(listOf("Queue B8 001"), iptv.channels(playlist).map { it.name })
+        assertEquals(1, downloads.get())
     }
 
     @Test fun `nothing is read while something plays, or with the setting off`() {

@@ -1,6 +1,8 @@
 package dev.pov.tv
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Settings → Playback → Automatic fallback: when a link fails (or, with a start timeout, takes too long to show its
@@ -26,4 +28,32 @@ internal object PlaybackFallback {
 
     /** Links (TvChoiceKeys.source) that failed this app session. */
     val failed: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+    fun encodeBackups(links: List<BackupLink>): String =
+        JSONArray().apply { links.forEach { put(it.toJson()) } }.toString()
+
+    fun decodeBackups(json: String?): List<BackupLink> = if (json.isNullOrBlank()) emptyList() else runCatching {
+        val array = JSONArray(json)
+        (0 until array.length()).map { BackupLink.fromJson(array.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
+
+    /** The first spare link that is neither the one playing nor already found dead in this player. */
+    fun nextBackup(backups: List<BackupLink>, playingUrl: String, failedUrls: Set<String>): BackupLink? =
+        backups.firstOrNull { it.url.isNotBlank() && it.url != playingUrl && it.url !in failedUrls }
+}
+
+/** One spare link for the same live channel, handed to the player so a dead first link can fall back by itself. */
+internal data class BackupLink(val url: String, val headers: Map<String, String> = emptyMap(),
+                               val name: String = "", val sizeBytes: Long = 0L) {
+    fun toJson(): JSONObject = JSONObject().put("u", url).put("n", name).put("s", sizeBytes)
+        .put("h", JSONObject(headers))
+
+    companion object {
+        fun fromJson(json: JSONObject): BackupLink {
+            val headers = json.optJSONObject("h")
+            return BackupLink(json.optString("u"),
+                if (headers == null) emptyMap() else headers.keys().asSequence().associateWith { headers.optString(it) },
+                json.optString("n"), json.optLong("s"))
+        }
+    }
 }

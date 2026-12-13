@@ -24,9 +24,9 @@ class SourceResolver internal constructor(
     private val indexers: () -> List<IndexerSearch> = { emptyList() },
     /** The master switches (Settings → Sources): links of a kind switched off ([SourceKinds]) are dropped. */
     private val kindOn: (String) -> Boolean = { true },
-    /** The kinds of link an add-on gave last time (null: not known yet), and where a new answer's kinds are kept. */
-    private val seenKinds: (SourceProvider) -> Set<String>? = { null },
-    private val rememberKinds: (SourceProvider, Set<String>) -> Unit = { _, _ -> },
+    /** The kinds of link an add-on gave for a title/episode last time (null: not known yet for it), and where a new answer's kinds are kept. */
+    private val seenKinds: (SourceProvider, String) -> Set<String>? = { _, _ -> null },
+    private val rememberKinds: (SourceProvider, String, Set<String>) -> Unit = { _, _, _ -> },
     /** P2P streaming when the viewer turned it on (null when off): plays a torrent with the app's own engine. */
     private val p2p: () -> ((SourceItem, PlaybackIdentity) -> PreparedSource)? = { null }
 ) {
@@ -52,7 +52,13 @@ class SourceResolver internal constructor(
         indexers = { (if (SourceKinds.enabled(store, SourceKinds.USENET)) UsenetSearch.sources(store) else emptyList()) +
             (if (SourceKinds.enabled(store, SourceKinds.DEBRID)) TorznabSearch.sources(store) else emptyList()) },
         kindOn = { SourceKinds.enabled(store, it) },
-        seenKinds = { SourceKinds.seen(store, it.id) }, rememberKinds = { provider, kinds -> SourceKinds.remember(store, provider.id, kinds) },
+        seenKinds = { provider, identityId -> SourceKindsStore(store.applicationContext()).seen(provider.id, identityId) },
+        rememberKinds = { provider, identityId, kinds ->
+            SourceKindsStore(store.applicationContext()).remember(provider.id, identityId, kinds)
+            // The per-add-on memory this replaces lived in the encrypted store; drop its orphaned key once.
+            val legacy = SourceKinds.SEEN + provider.id
+            if (store.has(legacy)) store.remove(legacy)
+        },
         p2p = { if (P2p.enabled(store) && SourceKinds.enabled(store, SourceKinds.DEBRID)) { source, identity -> P2pEngine.prepare(source, identity, P2p.cacheMb(store)) } else null })
     fun sources(identity: PlaybackIdentity): List<SourceItem> = search(identity).items
 
@@ -79,12 +85,14 @@ class SourceResolver internal constructor(
         dev.pov.tv.PlayerPrewarm.run()
         val configured = (configuredProviders?.invoke()
             ?: listOf(SourceProvider("legacy", "Source 1", sourceEndpoint()))).filter { it.enabled }
-        // An add-on whose links were all of kinds now switched off (Settings → Sources → Link types) isn't asked at all;
-        // one not seen yet, or with a kind still on, is.
+        val id = if (identity.type == "series") "${identity.imdbId}:${identity.season}:${identity.episode}" else identity.imdbId
+        // An add-on whose links for this title were all of kinds now switched off (Settings → Sources → Link types)
+        // isn't asked at all; one not seen for this title yet, or with a kind still on, is. Another title's answer
+        // never skips it: the kinds it gives can differ by title.
         // IPTV sources are always asked: they follow the IPTV switch themselves (and once counted as direct, so an old
         // "direct" seen for them mustn't skip them).
         val providers = configured.filter { provider ->
-            IptvAccounts.idOf(provider.address) != null || (seenKinds(provider)?.takeIf { it.isNotEmpty() }?.any(kindOn) ?: true)
+            IptvAccounts.idOf(provider.address) != null || (seenKinds(provider, id)?.takeIf { it.isNotEmpty() }?.any(kindOn) ?: true)
         }
         // Searches that are not add-ons: Easynews' own search, then each Usenet indexer.
         val extras = listOfNotNull(easynews()?.let { api -> IndexerSearch("easynews", "Easynews", search = api::search) }) + indexers()
@@ -95,10 +103,9 @@ class SourceResolver internal constructor(
         }
         // Validate before starting any requests; an empty legacy endpoint has the same setup guidance.
         val endpoints = providers.map { SourceProviders.endpoint(it.address) }
-        val id = if (identity.type == "series") "${identity.imdbId}:${identity.season}:${identity.episode}" else identity.imdbId
         val names = providers.map { it.name } + extras.map { it.name }
         val executor = java.util.concurrent.Executors.newFixedThreadPool(maxOf(1, names.size))
-        val done = java.util.concurrent.ExecutorCompletionService<Pair<Int, List<SourceItem>?>>(executor)
+        val done = java.util.concurrent.ExecutorCompletionService<Triple<Int, List<SourceItem>?, Long?>>(executor)
         val failures = mutableListOf<String>()
         var successful = 0
         // Kept per add-on so the combined list stays in the configured add-on order, whatever order they answer in.
@@ -133,15 +140,16 @@ class SourceResolver internal constructor(
                     val info = AddonManifests.info(endpoints[index], publicJson)
                     if (info != null && !info.offers("stream") && info.offers("subtitles")) emptyList() else null
                 }
-                timing?.invoke(provider, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
-                index to items
+                // The answer's time travels back with it; only the waiting loop reports timing (see below), so an
+                // answer that arrives past its deadline is counted once, as late, and never also as a timing.
+                Triple(index, items, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
             } }
             fun launch(offset: Int) { val extra = extras[offset]; done.submit {
                 val items = try { extra.search(identity) }
                 catch (error: InterruptedException) { throw error }
                 catch (error: java.util.concurrent.CancellationException) { throw error }
                 catch (_: Exception) { null }
-                providers.size + offset to items
+                Triple(providers.size + offset, items, null)
             } }
             // Fallback searches (Usenet indexers, when the viewer chose "only when nothing else is found") wait.
             val held = extras.indices.filter { extras[it].fallback }.toMutableList()
@@ -164,12 +172,15 @@ class SourceResolver internal constructor(
                 if (pending.isEmpty()) continue                           // done, or time for the fallback searches
                 val nearest = pending.minOf { deadlines[it] }
                 val next = (if (nearest == Long.MAX_VALUE) done.take() else done.poll(nearest - elapsed, java.util.concurrent.TimeUnit.MILLISECONDS)) ?: continue
-                val (index, found) = try { next.get() }
+                val (index, found, answerMs) = try { next.get() }
                     catch (error: java.util.concurrent.ExecutionException) { throw (error.cause as? Exception ?: error) }
                 if (index !in pending) continue
                 pending -= index
-                // What kinds this add-on gives, kept so a later search can skip it while those kinds are off.
-                if (index < providers.size && !found.isNullOrEmpty()) runCatching { rememberKinds(providers[index], found.map(SourceKinds::of).toSet()) }
+                // Reported here, once, only for an answer taken before its deadline; expired add-ons are reported
+                // as late below instead. An answer arriving after its deadline lands on the continue above.
+                if (index < providers.size) timing?.invoke(providers[index], if (found == null) null else answerMs)
+                // What kinds this add-on gives for this title, kept so a later search for the same title can skip it while those kinds are off.
+                if (index < providers.size && !found.isNullOrEmpty()) runCatching { rememberKinds(providers[index], id, found.map(SourceKinds::of).toSet()) }
                 val items = found?.filter { kindOn(SourceKinds.of(it)) }
                 if (items == null) { failures += names[index]; continue }
                 successful++; answers[index] = items

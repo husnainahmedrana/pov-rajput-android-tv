@@ -7,6 +7,7 @@
     <string name="live_all_channels">Toutes les chaînes</string>
     <string name="live_no_channels">Aucune chaîne dans cette catégorie pour le moment.</string>
     <string name="live_more_channels">Plus de chaînes</string>
+    <string name="live_more_failed">Impossible de charger plus de chaînes. Appuyez sur « Plus de chaînes » pour réessayer.</string>
     <string name="live_no_more_channels">Ce sont toutes les chaînes.</string>
     <string name="live_favourite">"★  Ajouter aux favoris"</string>
     <string name="live_unfavourite">Retirer des favoris</string>
@@ -103,6 +104,7 @@
     <string name="live_preview_follows_hint">L\'image suit maintenant la chaîne sélectionnée</string>
     <string name="live_preview_on_ok_hint">OK pour l\'aperçu, OK à nouveau pour regarder</string>
     <string name="live_hide_channel">Masquer la chaîne</string>
+    <string name="live_show_channel">Afficher la chaîne</string>
     <string name="live_channel_hidden">%1$s masquée</string>
     <string name="live_hidden_channels">Chaînes masquées (%1$d)</string>
     <string name="live_hidden_channels_title">Chaînes masquées · choisissez-en une pour la réafficher</string>

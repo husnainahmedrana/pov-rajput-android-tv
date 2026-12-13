@@ -27,16 +27,14 @@ object SourceKinds {
     }
 
     /**
-     * The kinds of link an add-on gave in its last answer with links (null: none seen yet). Lets a search skip an add-on
-     * whose kinds are all switched off without asking it; it is asked again (and learnt anew) once a kind is back on.
+     * The kinds of link an add-on gave for one title/episode in its last answer with links are remembered per
+     * add-on and title, never per add-on alone, so one title's answer must not skip the add-on on a new title:
+     * an add-on's kinds vary by title — Usenet-only for one, debrid or direct for the next. That memory lives in
+     * [SourceKindsStore] (its own capped plain file), not in the encrypted account store. Lets a search skip an
+     * add-on on the same title whose kinds are all switched off without asking it; it is asked again (and learnt
+     * anew) once a kind is back on.
      */
-    fun seen(store: SecureStore, providerId: String): Set<String>? =
-        store.get(SEEN + providerId).split(',').filter { it in ALL }.toSet().takeIf { it.isNotEmpty() }
-    fun remember(store: SecureStore, providerId: String, kinds: Set<String>) {
-        val value = ALL.filter { it in kinds }.joinToString(",")
-        if (value.isNotEmpty() && store.get(SEEN + providerId) != value) store.put(SEEN + providerId, value)
-    }
-    /** Per-device cache of what each add-on gives; never backed up. */
+    /** Legacy encrypted-store prefix of the old per-add-on memory; its orphaned keys are dropped as each add-on answers. Never backed up. */
     const val SEEN = "sources.kinds_seen."
 
     /** Which kind [item] is. Usenet is checked first: an AIOStreams Usenet link can also name the debrid serving it. */

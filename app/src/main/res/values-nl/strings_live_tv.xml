@@ -7,6 +7,7 @@
     <string name="live_all_channels">Alle zenders</string>
     <string name="live_no_channels">Er zijn nu geen zenders in deze categorie.</string>
     <string name="live_more_channels">Meer zenders</string>
+    <string name="live_more_failed">Kon geen extra zenders laden. Druk op ‘Meer zenders’ om het opnieuw te proberen.</string>
     <string name="live_no_more_channels">Dat zijn alle zenders.</string>
     <string name="live_favourite">"★  Toevoegen aan Favorieten"</string>
     <string name="live_unfavourite">Verwijderen uit Favorieten</string>
@@ -103,6 +104,7 @@
     <string name="live_preview_follows_hint">Het beeld volgt nu de gekozen zender</string>
     <string name="live_preview_on_ok_hint">Druk op OK voor een voorbeeld, nogmaals OK om te kijken</string>
     <string name="live_hide_channel">Zender verbergen</string>
+    <string name="live_show_channel">Zender tonen</string>
     <string name="live_channel_hidden">%1$s verborgen</string>
     <string name="live_hidden_channels">Verborgen zenders (%1$d)</string>
     <string name="live_hidden_channels_title">Verborgen zenders · kies er een om te tonen</string>

@@ -17,13 +17,23 @@ internal class SourceProviders(private val get: (String) -> String, private val 
 
     fun load(): List<SourceProvider> {
         val saved = get(KEY)
-        if (saved.isNotBlank()) return try {
-            val array = JSONArray(saved)
-            (0 until array.length()).map { index ->
-                val item = array.getJSONObject(index)
-                SourceProvider(item.getString("id"), item.getString("name"), item.getString("address"), item.getBoolean("enabled"), item.optString("newsProvider"))
-            }.also(::validate)
-        } catch (_: Exception) { throw IllegalStateException(L10n.tr(R.string.t_saved_source_providers_could_not_be, "Saved source providers could not be read. Check source providers in Settings.")) }
+        if (saved.isNotBlank()) {
+            // One malformed saved provider must not hide the rest or block adding a new one: unreadable
+            // entries and later duplicates are dropped, and the next save writes only the valid entries.
+            val array = try { JSONArray(saved) } catch (_: Exception) { return emptyList() }
+            val providers = mutableListOf<SourceProvider>()
+            val ids = mutableSetOf<String>(); val addresses = mutableSetOf<String>()
+            for (index in 0 until array.length()) {
+                val provider = runCatching {
+                    val item = array.getJSONObject(index)
+                    SourceProvider(item.getString("id"), item.getString("name"), item.getString("address"), item.getBoolean("enabled"), item.optString("newsProvider"))
+                }.getOrNull() ?: continue
+                val address = runCatching { name(provider.name); endpoint(provider.address) }.getOrNull() ?: continue
+                if (provider.id.isBlank() || provider.id in ids || address in addresses) continue
+                ids += provider.id; addresses += address; providers += provider
+            }
+            return providers
+        }
         val legacy = get("sources.endpoint")
         return if (legacy.isBlank()) emptyList() else listOf(SourceProvider("legacy", "Source 1", legacy))
     }

@@ -51,7 +51,8 @@ internal class MpvPlayer(
     private var playWhenReady = false
     private var error: PlaybackException? = null
     private var trackParameters: TrackSelectionParameters = TrackSelectionParameters.DEFAULT
-    private var speed = 1f
+    // The shared engine keeps the last player's speed; this player's reset and choices go through here (see MpvPlaybackSpeed).
+    private val playbackSpeed = MpvPlaybackSpeed { mpv.setPropertyDouble("speed", it.toDouble()) }
     private var volume = 1f
 
     // Last values mpv reported (its thread), read when the state is built (main thread).
@@ -131,8 +132,10 @@ internal class MpvPlayer(
     }
 
     init {
-        // Per video: paused until asked, the viewer's sound and subtitle settings, and this player's listener.
+        // Per video: paused until asked, at 1x (the shared engine still has the last player's speed), the viewer's
+        // sound and subtitle settings, and this player's listener.
         mpv.setPropertyString("pause", "yes")
+        playbackSpeed.resetForNewPlayer()
         configureAudio()
         applySubtitleStyle()
         mpv.addObserver(observer)
@@ -302,7 +305,7 @@ internal class MpvPlayer(
             .setPlayerError(error)
             // Only while it plays or waits: the player library refuses "loading" when idle or ended (that crashed on exit).
             .setIsLoading((state == Player.STATE_BUFFERING || state == Player.STATE_READY) && (loading || loaded))
-            .setPlaybackParameters(PlaybackParameters(speed))
+            .setPlaybackParameters(PlaybackParameters(playbackSpeed.speed))
             .setTrackSelectionParameters(trackParameters)
             .setVolume(volume)
             .setVideoSize(if (width > 0 && height > 0) VideoSize(width, height) else VideoSize.UNKNOWN)
@@ -348,6 +351,7 @@ internal class MpvPlayer(
     private fun load() {
         val uri = item?.localConfiguration?.uri?.toString() ?: return
         mpv.setOptionString("start", if (startMs > 0) String.format(Locale.US, "+%.3f", startMs / 1000.0) else "none")
+        playbackSpeed.applyOnLoad()
         mpv.setPropertyBoolean("pause", !playWhenReady)
         mpv.command("loadfile", uri, "replace")
     }
@@ -379,8 +383,7 @@ internal class MpvPlayer(
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
-        speed = playbackParameters.speed
-        mpv.setPropertyDouble("speed", speed.toDouble())
+        playbackSpeed.set(playbackParameters.speed)
         return Futures.immediateVoidFuture()
     }
 
@@ -397,9 +400,14 @@ internal class MpvPlayer(
         trackSelectionParameters.preferredAudioLanguages.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("alang", it.joinToString(",")) }
         trackSelectionParameters.preferredTextLanguages.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("slang", it.joinToString(",")) }
         for ((property, type, mpvType) in listOf(Triple("aid", C.TRACK_TYPE_AUDIO, "audio"), Triple("sid", C.TRACK_TYPE_TEXT, "sub"))) {
-            if (type in trackSelectionParameters.disabledTrackTypes) { mpv.setPropertyString(property, "no"); continue }
-            val chosen = trackSelectionParameters.overrides.values.firstOrNull { it.type == type && mpvTracks[it.mediaTrackGroup]?.first == mpvType }
-            chosen?.let { override -> mpvTracks[override.mediaTrackGroup]?.second?.let { mpv.setPropertyInt(property, it) } }
+            // Automatic must write "auto" explicitly: after Off left "no" (or a chosen track id), writing nothing
+            // would leave mpv there while the menu says Automatic.
+            when (val value = MpvTrackSelection.valueFor(trackSelectionParameters, type, mpvType, mpvTracks)) {
+                MpvTrackSelection.Value.Disabled -> mpv.setPropertyString(property, "no")
+                MpvTrackSelection.Value.Automatic -> mpv.setPropertyString(property, "auto")
+                is MpvTrackSelection.Value.Track -> mpv.setPropertyInt(property, value.mpvId)
+                null -> Unit
+            }
         }
         return Futures.immediateVoidFuture()
     }
@@ -510,5 +518,31 @@ internal class MpvPlayer(
             else -> "text/x-mpv-$codec"
         }
         else -> null
+    }
+}
+
+/**
+ * What to write to mpv's aid/sid for one track type: "no" when disabled, "auto" for Automatic (no override), or the
+ * chosen mpv track id. Null when an override names a track mpv has not offered, so the current selection stays.
+ */
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+internal object MpvTrackSelection {
+    sealed interface Value {
+        object Disabled : Value
+        object Automatic : Value
+        data class Track(val mpvId: Int) : Value
+    }
+
+    fun valueFor(
+        parameters: TrackSelectionParameters,
+        type: Int,
+        mpvType: String,
+        mpvTracks: Map<TrackGroup, Pair<String, Int>>,
+    ): Value? {
+        if (type in parameters.disabledTrackTypes) return Value.Disabled
+        val typeOverrides = parameters.overrides.values.filter { it.type == type }
+        if (typeOverrides.isEmpty()) return Value.Automatic
+        val chosen = typeOverrides.firstOrNull { mpvTracks[it.mediaTrackGroup]?.first == mpvType } ?: return null
+        return mpvTracks[chosen.mediaTrackGroup]?.second?.let { Value.Track(it) }
     }
 }

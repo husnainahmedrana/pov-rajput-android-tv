@@ -5,7 +5,7 @@ import java.time.LocalDate
 import java.util.Locale
 
 /**
- * Live IMDb scores (rating and vote count) for a title, and for every episode of one season in a single request.
+ * Live IMDb scores (rating and vote count) for a title, and for every episode of one season (paging when one page is not enough).
  * Cinemeta's own episode "rating" is not IMDb's, and its title score can lag behind, so the details page asks here.
  * Any failure returns null: the page then keeps Cinemeta's title score and shows no episode scores.
  */
@@ -50,7 +50,24 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
     fun season(imdbId: String, season: Int): SeasonScores? {
         require(imdbId.matches(ID) && season > 0)
         return runCatching {
-            parseSeason(JSONObject(post(query(SEASON_QUERY, JSONObject().put("id", imdbId).put("season", season.toString())))), season)
+            // One page holds PAGE_SIZE episodes: long seasons run past it, so follow the cursor.
+            // A later page failing keeps the pages already read.
+            var cursor: String? = null
+            var merged: SeasonScores? = null
+            val seen = mutableSetOf<String>()
+            var pages = 0
+            while (pages < MAX_PAGES) {
+                pages++
+                val variables = JSONObject().put("id", imdbId).put("season", season.toString())
+                    .put("after", cursor ?: JSONObject.NULL)
+                val json = runCatching { JSONObject(post(query(SEASON_QUERY, variables))) }.getOrNull() ?: break
+                val page = parseSeason(json, season) ?: break
+                merged = if (merged == null) page else SeasonScores(
+                    merged!!.title ?: page.title, merged!!.episodes + page.episodes,
+                    merged!!.airDates + page.airDates)
+                cursor = nextCursor(json)?.takeIf { seen.add(it) } ?: break
+            }
+            merged
         }.getOrNull()
     }
 
@@ -60,9 +77,12 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
         private val ID = Regex("tt\\d{5,12}")
         private const val SCORE = "ratingsSummary { aggregateRating voteCount }"
         private const val TITLE_QUERY = "query(\$id: ID!) { title(id: \$id) { $SCORE } }"
-        private const val SEASON_QUERY = "query(\$id: ID!, \$season: String!) { title(id: \$id) { $SCORE " +
-            "episodes { episodes(first: 250, filter: {includeSeasons: [\$season]}) { edges { node { " +
-            "series { episodeNumber { episodeNumber seasonNumber } } releaseDate { day month year } $SCORE } } } } } }"
+        private const val PAGE_SIZE = 250
+        private const val MAX_PAGES = 20
+        private const val SEASON_QUERY = "query(\$id: ID!, \$season: String!, \$after: String) { title(id: \$id) { $SCORE " +
+            "episodes { episodes(first: $PAGE_SIZE, after: \$after, filter: {includeSeasons: [\$season]}) { edges { node { " +
+            "series { episodeNumber { episodeNumber seasonNumber } } releaseDate { day month year } $SCORE } } " +
+            "pageInfo { endCursor hasNextPage } } } } }"
 
         private fun query(text: String, variables: JSONObject) = JSONObject().put("query", text).put("variables", variables)
 
@@ -95,6 +115,14 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
                 date(node.optJSONObject("releaseDate"))?.let { airDates[episode] = it }
             }
             return SeasonScores(score(title.optJSONObject("ratingsSummary")), episodes, airDates)
+        }
+
+        /** Cursor for the next page, or null on the last page or when the answer has no page info. */
+        internal fun nextCursor(json: JSONObject): String? {
+            val pageInfo = json.optJSONObject("data")?.optJSONObject("title")?.optJSONObject("episodes")
+                ?.optJSONObject("episodes")?.optJSONObject("pageInfo") ?: return null
+            if (!pageInfo.optBoolean("hasNextPage", false)) return null
+            return pageInfo.optString("endCursor").takeIf { it.isNotEmpty() }
         }
 
         /** Only a full day, month and year counts: "2026" alone is a plan, not an air date. */

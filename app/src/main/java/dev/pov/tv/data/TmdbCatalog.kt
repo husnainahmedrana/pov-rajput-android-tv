@@ -69,7 +69,13 @@ class TmdbCatalog internal constructor(
         }
         val path = "/discover/${if (movie) "movie" else "tv"}?include_adult=false&page=${page.coerceIn(1, 500)}&$order" +
             (genreId?.let { "&with_genres=$it" } ?: "")
-        val entries = results(Shelf("", type, path))
+        return withImdbIds(results(Shelf("", type, path)))
+    }
+
+    /** Now Playing in Cinemas on its own: one Home row retrying asks only for itself, not every TMDB shelf. */
+    fun nowPlaying(): List<MediaItemData> = withImdbIds(results(Shelf("", "movie", "/movie/now_playing?region=$region")))
+
+    private fun withImdbIds(entries: List<Pair<String, MediaItemData>>): List<MediaItemData> {
         val pool = Executors.newFixedThreadPool(6)
         try {
             val missing = entries.map { it.first }.distinct().filter { ids.get(it) == null }

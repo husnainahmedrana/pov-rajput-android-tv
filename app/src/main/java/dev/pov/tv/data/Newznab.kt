@@ -79,7 +79,8 @@ class Newznab(
         if (local != null) releases = (releases + localSearch(identity, year, local, ::ask)).distinctBy { it.link }
         if (!series) return links(indexer, releases, newsProvider)
         // Whole-season packs: those this answer already has, and one season search per indexer (kept 2 hours, so the
-        // season's other episodes cost no more searches). An indexer that refuses a season-only search just gives none.
+        // season's other episodes cost no more searches). An indexer that refuses a season-only search just gives
+        // none this time; that failure is not kept, so the next search asks again.
         val packs = (releases + seasonSearch(indexer, identity, caps, agent, noteUsage)).filter { SeasonPacks.isPackFor(it.title, identity.season) }
             .distinctBy { it.link }
         // An id search can still return a whole season: keep only this episode.
@@ -113,15 +114,21 @@ class Newznab(
 
     private fun seasonSearch(indexer: NewznabIndexer, identity: PlaybackIdentity, caps: Caps, agent: String, noteUsage: (String) -> Unit): List<Release> {
         val imdb = identity.imdbId.removePrefix("tt")
-        val key = "${indexer.id}|${identity.imdbId}|${identity.title.lowercase(Locale.ROOT)}|${identity.season}"
+        val key = "${connectionKey(indexer)}|${identity.imdbId}|${identity.title.lowercase(Locale.ROOT)}|${identity.season}"
         seasonCache[key]?.takeIf { now() - it.first < SEASON_CACHE_MS }?.let { return it.second }
         readSeason(key)?.let { (at, releases) -> seasonCache[key] = at to releases; return releases }
+        // Null means no answer was had: the indexer refused or couldn't be reached, or no search was possible. The
+        // caller gets no packs this time, but nothing is kept, so the next search asks again. Only an answer the
+        // indexer actually gave, empty or not, is kept below.
         val found = try {
-            if ("imdbid" in caps.tv) parse(get(address(indexer, "t=tvsearch&imdbid=$imdb&season=${identity.season}&cat=5000"), agent)).also { noteUsage(it.usage) }.releases
-            else if (identity.title.isNotBlank()) parse(get(address(indexer, "t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}&cat=5000"), agent))
-                .also { noteUsage(it.usage) }.releases.filter { packNamed(it.title, identity) }
-            else emptyList()
-        } catch (_: Exception) { emptyList() }
+            when {
+                "imdbid" in caps.tv -> parse(get(address(indexer, "t=tvsearch&imdbid=$imdb&season=${identity.season}&cat=5000"), agent)).also { noteUsage(it.usage) }.releases
+                identity.title.isNotBlank() -> parse(get(address(indexer, "t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}&cat=5000"), agent))
+                    .also { noteUsage(it.usage) }.releases.filter { packNamed(it.title, identity) }
+                else -> null
+            }
+        } catch (error: Exception) { log("${indexer.name}: season search failed: ${error.message}"); null }
+        if (found == null) return emptyList()
         if (seasonCache.size > 50) seasonCache.clear()
         seasonCache[key] = now() to found
         writeSeason(key, found)
@@ -140,11 +147,15 @@ class Newznab(
         val at = json.getLong("at")
         if (now() - at >= SEASON_CACHE_MS) { file.delete(); return null }
         val array = json.getJSONArray("releases")
-        at to (0 until array.length()).map { index -> array.getJSONObject(index).let { item ->
+        val releases = (0 until array.length()).map { index -> array.getJSONObject(index).let { item ->
             Release(item.getString("title"), item.getString("link"), item.optLong("size", -1L).takeIf { it > 0 },
                 item.optLong("posted", -1L).takeIf { it > 0 }, item.optInt("grabs", -1).takeIf { it >= 0 },
                 item.optString("languages").split(',').filter { it.isNotBlank() }, item.optString("source"), item.optString("via"))
         } }
+        // Files written before failures stopped being kept hold a bare empty array with no "answered" mark: that
+        // empty may be a failure, so it is asked again rather than trusted. A kept empty answer carries the mark.
+        if (releases.isEmpty() && !json.optBoolean("answered", false)) { file.delete(); return null }
+        at to releases
     }.getOrNull()
 
     private fun writeSeason(key: String, releases: List<Release>) {
@@ -154,7 +165,8 @@ class Newznab(
             val array = org.json.JSONArray()
             releases.take(100).forEach { array.put(org.json.JSONObject().put("title", it.title).put("link", it.link).put("size", it.size ?: -1L)
                 .put("posted", it.postedAt ?: -1L).put("grabs", it.grabs ?: -1).put("languages", it.languages.joinToString(",")).put("source", it.source).put("via", it.via)) }
-            file.writeText(org.json.JSONObject().put("at", now()).put("releases", array).toString())
+            // "answered" marks a real answer (empty or not); a failed search never reaches this write.
+            file.writeText(org.json.JSONObject().put("at", now()).put("releases", array).put("answered", true).toString())
             // Old seasons go; the folder never holds more than the last 200.
             file.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(200)?.forEach { it.delete() }
         }
@@ -206,16 +218,20 @@ class Newznab(
         val text = get(address(indexer, "t=caps"), agent)
         error(text)?.let { throw ApiException(0, it) }
         if ("<caps" !in text) throw ApiException(0, L10n.tr(R.string.t_this_address_didn_t_answer_like, "This address didn't answer like a Newznab indexer."))
-        capsCache.remove(indexer.id)
+        capsCache.remove(connectionKey(indexer))
         val movie = supported(text, "movie-search"); val tv = supported(text, "tv-search")
         fun by(id: Boolean) = if (id) L10n.tr(R.string.t_by_imdb_id, "IMDb id") else L10n.tr(R.string.t_by_name, "name")
         return L10n.tr(R.string.t_connected_movies_by_x_shows_by_x, "Connected · movies by %1\$s · shows by %2\$s", by("imdbid" in movie), by("imdbid" in tv))
     }
 
-    private fun caps(indexer: NewznabIndexer, agent: String): Caps = capsCache.getOrPut(indexer.id) {
+    private fun caps(indexer: NewznabIndexer, agent: String): Caps {
+        capsCache[connectionKey(indexer)]?.let { return it }
         val text = try { get(address(indexer, "t=caps"), agent) } catch (_: Exception) { "" }
-        // An indexer that won't describe itself is asked by name only.
-        Caps(supported(text, "movie-search"), supported(text, "tv-search"))
+        // An indexer that won't describe itself is asked by name only this time. A failed answer is not kept,
+        // so the next search asks again instead of losing IMDb-id search until the app restarts.
+        val caps = Caps(supported(text, "movie-search"), supported(text, "tv-search"))
+        if ("<caps" in text) capsCache[connectionKey(indexer)] = caps
+        return caps
     }
 
     private fun supported(caps: String, tag: String): Set<String> {
@@ -294,6 +310,8 @@ class Newznab(
         const val MAX_LINKS = 400
         /** Logcat (tag PovUsenetSearch): each query an indexer was asked (never the API key) and how many results came back. */
         internal fun log(message: String) { runCatching { android.util.Log.i("PovUsenetSearch", message) } }
+        /** An indexer's caches key on its connection, not its id alone: editing its address or key keeps the id. */
+        internal fun connectionKey(indexer: NewznabIndexer) = "${indexer.id}|${indexer.url}|${indexer.apiKey}"
         private val capsCache = ConcurrentHashMap<String, Caps>()
         /** Season searches per indexer, show and season: (when, releases). */
         private val seasonCache = ConcurrentHashMap<String, Pair<Long, List<Release>>>()

@@ -12,7 +12,11 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** All account values are encrypted with a non-exportable Android Keystore AES key. */
 class SecureStore(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences("pov_accounts_encrypted", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val preferences = appContext.getSharedPreferences("pov_accounts_encrypted", Context.MODE_PRIVATE)
+
+    /** The application context, for plain per-device stores kept beside this encrypted store. */
+    fun applicationContext(): Context = appContext
 
     fun has(key: String): Boolean = get(key).isNotBlank()
 

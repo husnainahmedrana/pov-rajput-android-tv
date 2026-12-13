@@ -12,6 +12,16 @@ internal object EpisodePresentation {
         preferred?.takeIf { it in seasons(episodes) } ?: seasons(episodes).firstOrNull()
 
     /**
+     * The episode Play opens on within [season]: its first released episode, or — when the whole season is
+     * still ahead — its first episode, so a remembered future-only season keeps its Play and Streams buttons.
+     * Null only when the season has no episodes.
+     */
+    fun openingEpisode(episodes: List<EpisodeData>, season: Int, now: Instant = Instant.now()): EpisodeData? {
+        val inSeason = episodes.filter { it.season == season }.sortedBy { it.episode }
+        return inSeason.firstOrNull { !future(it.released, now) } ?: inSeason.firstOrNull()
+    }
+
+    /**
      * The episode to offer when nothing is half-watched: the first aired one after the furthest episode [watched]
      * (season to episode; finished on this device or marked watched on the tracker). Specials are left out. Null when
      * nothing was watched yet, or everything aired was.

@@ -129,4 +129,36 @@ class SessionVolumeBoostTest {
         h.process(processor); h.drainMain()
         assertEquals(VolumeBoostState.REQUESTED, h.boost.state)
     }
+
+    @Test fun `starting a replacement video with the default boost does not notify listeners during the restart`() {
+        val h = Harness(); val old = h.boost.createAudioProcessor(); h.prepare(old)
+        h.boost.setGain(12); h.process(old); h.drainMain()
+        assertEquals(VolumeBoostState.REQUESTED, h.boost.state)
+        // The restart at the start of InAppPlaybackSession.start(): close the old sink, create the new one and
+        // apply the default boost, all before the new player exists. Listeners must hear nothing in this window.
+        h.boost.withoutNotifications { h.boost.close() }
+        val before = h.notifications
+        val next = h.boost.withoutNotifications {
+            val processor = h.boost.createAudioProcessor()
+            h.boost.setGain(12)
+            processor
+        }
+        assertEquals(before, h.notifications)
+        assertEquals(VolumeBoostState.WAITING_FOR_AUDIO, h.boost.state)
+        assertEquals(12, h.boost.gainDb)
+        h.prepare(next); h.process(next); h.drainMain()
+        assertEquals(VolumeBoostState.REQUESTED, h.boost.state)
+        assertTrue(h.notifications > before)
+    }
+
+    @Test fun `notifications resume after a quiet block, even when it throws`() {
+        val h = Harness(); h.boost.createAudioProcessor()
+        try {
+            h.boost.withoutNotifications<Unit> { h.boost.setGain(6); throw IllegalStateException("stop") }
+        } catch (_: IllegalStateException) { }
+        assertEquals(VolumeBoostState.WAITING_FOR_AUDIO, h.boost.state)
+        val before = h.notifications
+        assertEquals(VolumeBoostState.OFF, h.boost.setGain(0))
+        assertEquals(before + 1, h.notifications)
+    }
 }

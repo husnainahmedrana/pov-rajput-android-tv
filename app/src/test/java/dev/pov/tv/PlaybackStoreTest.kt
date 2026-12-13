@@ -120,4 +120,40 @@ class PlaybackStoreTest {
         assertTrue(history.pending().isEmpty())
         assertEquals(90_000L, history.resume("movie"))
     }
+
+    @Test fun `shorter switched stream past its end does not erase the longer resumable point`() {
+        val store = PlaybackStore(context)
+        val silo = PlaybackIdentity("tt14688458", "series", "Silo", 2, 7)
+        val key = "media:tt14688458:2:7"
+        store.save(key, "Silo", silo, 77_000, 180_000)
+        // The reported pair after switching to the 20.032-second stream: position past its own duration.
+        store.save(key, "Silo", silo, 43_644, 20_032)
+        assertEquals(77_000, store.resume(key))
+        assertEquals(listOf(77_000L), store.continueWatching().map { it.position })
+    }
+
+    @Test fun `a save past the end of its own duration is not stored`() {
+        val store = PlaybackStore(context)
+        store.save("short", "Short", movie, 43_644, 20_032)
+        assertTrue(store.recent().isEmpty())
+        assertEquals(0, store.resume("short"))
+    }
+
+    @Test fun `finishing a shorter switched stream keeps the longer resumable point`() {
+        val store = PlaybackStore(context)
+        val silo = PlaybackIdentity("tt14688458", "series", "Silo", 2, 7)
+        val key = "media:tt14688458:2:7"
+        store.save(key, "Silo", silo, 77_000, 180_000)
+        store.save(key, "Silo", silo, 20_032, 20_032)
+        assertEquals(77_000, store.resume(key))
+        assertEquals(1, store.continueWatching().size)
+    }
+
+    @Test fun `finishing the same stream still removes it from continue watching`() {
+        val store = PlaybackStore(context)
+        store.save("movie", movie.title, movie, 60_000, 600_000)
+        store.save("movie", movie.title, movie, 600_000, 600_000)
+        assertTrue(store.continueWatching().isEmpty())
+        assertEquals(0, store.resume("movie"))
+    }
 }

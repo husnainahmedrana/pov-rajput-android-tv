@@ -27,6 +27,10 @@ import java.util.concurrent.atomic.AtomicLong
  * Only the loopback interface is bound, and each video gets a fresh random token, so other devices on the network and
  * other addresses can't read it. A new video replaces the old one; [stop] ends it.
  *
+ * An HLS playlist opened here lists its segments (and variant playlists) by relative name, and a player resolves
+ * those against this address (`/<token>/seg0.ts`): requests under the token folder are therefore read from the
+ * same folder upstream, through the same sources, so mpv can play a playlist with relative segment URLs.
+ *
  * Casting to a TV is the one exception: with [lanHost] (this phone's Wi-Fi address) the server listens on the home network
  * so the Cast device can read it. The address still carries the random token, and nothing else is served.
  */
@@ -85,8 +89,10 @@ internal class LocalStreamServer(
             val request = readHead(input) ?: return
             val (method, target) = request.line.split(' ').let { if (it.size >= 2) it[0] to it[1] else return }
             if (method != "GET" && method != "HEAD") { status(output, 405, "Method Not Allowed"); return }
-            if (target.substringBefore('?') != path) { status(output, 404, "Not Found"); return }
+            val targetPath = target.substringBefore('?')
+            if (targetPath != path && !targetPath.startsWith("/$token/")) { status(output, 404, "Not Found"); return }
             socket.soTimeout = 0
+            if (targetPath != path) { serveRelative(output, method, target, request.headers["range"]); return }
             val total = size()
             val range = parseRange(request.headers["range"], total)
             if (range == Range.UNSATISFIABLE) {
@@ -116,6 +122,81 @@ internal class LocalStreamServer(
             runCatching { socket.close() }
             lastActive.set(System.currentTimeMillis())
         }
+    }
+
+    /**
+     * A request under this video's folder, not the video itself: an HLS player resolved a relative playlist entry
+     * against the loopback address, so the name after the token (`seg0.ts`, `hls/variant.m3u8?sig=1`) is read
+     * against the original playlist upstream, through the same sources. The main video's size and playhead are
+     * untouched, so a segment can never be mistaken for the film.
+     */
+    private fun serveRelative(output: OutputStream, method: String, target: String, rangeHeader: String?) {
+        val relative = target.substringAfter("/$token/")
+        val resolved = resolveAgainst(upstream, relative) ?: run { status(output, 404, "Not Found"); return }
+        val type = contentType(relative.substringBefore('?').substringAfterLast('/'))
+        if (rangeHeader == null) {
+            // The usual segment fetch, whole: one opening, and the length it reports is the segment's.
+            val reader = source.createDataSource()
+            var sent = false
+            try {
+                val total = reader.open(DataSpec.Builder().setUri(resolved).setPosition(0).build())
+                writeHead(output, 200, "OK", type, total.takeIf { it >= 0 }, null); sent = true
+                if (method != "HEAD") copyStream(reader, C.LENGTH_UNSET.toLong(), output)
+                output.flush()
+            } catch (error: Exception) {
+                if (!sent) status(output, 502, "Bad Gateway") else if (!closed) log("segment request ended: ${error.message}")
+            } finally { runCatching { reader.close() } }
+            return
+        }
+        // A ranged fetch: learn the segment's length first, then answer the range from a second opening.
+        val total = try {
+            val probe = source.createDataSource()
+            try { probe.open(DataSpec.Builder().setUri(resolved).setPosition(0).build()) } finally { runCatching { probe.close() } }
+        } catch (error: Exception) {
+            if (!closed) log("segment request ended: ${error.message}")
+            status(output, 502, "Bad Gateway"); return
+        }
+        val range = parseRange(rangeHeader, total)
+        if (range == Range.UNSATISFIABLE) {
+            output.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$total\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").toByteArray())
+            output.flush(); return
+        }
+        val start = range?.start ?: 0L
+        val end = range?.end ?: (if (total >= 0) total - 1 else -1L)
+        val length = if (end >= 0) end - start + 1 else C.LENGTH_UNSET.toLong()
+        writeHead(output, if (range != null) 206 else 200, if (range != null) "Partial Content" else "OK", type,
+            length.takeIf { it >= 0 }, if (range != null && total >= 0) "$start-$end/$total" else null)
+        if (method == "HEAD") { output.flush(); return }
+        val reader = source.createDataSource()
+        try {
+            reader.open(DataSpec.Builder().setUri(resolved).setPosition(start).setLength(length).build())
+            copyStream(reader, length, output)
+            output.flush()
+        } finally { runCatching { reader.close() } }
+    }
+
+    private fun copyStream(reader: DataSource, length: Long, output: OutputStream) {
+        val buffer = ByteArray(256 * 1024)
+        var left = length
+        while (!closed && (length < 0 || left > 0)) {
+            val wanted = if (length < 0) buffer.size else minOf(buffer.size.toLong(), left).toInt()
+            val count = reader.read(buffer, 0, wanted)
+            if (count == C.RESULT_END_OF_INPUT) break
+            if (count <= 0) continue
+            output.write(buffer, 0, count)
+            if (length >= 0) left -= count
+        }
+    }
+
+    private fun writeHead(output: OutputStream, code: Int, text: String, type: String, length: Long?, contentRange: String?) {
+        val head = StringBuilder()
+        head.append("HTTP/1.1 $code $text\r\n")
+        head.append("Content-Type: ").append(type).append("\r\n")
+        head.append("Accept-Ranges: bytes\r\n")
+        if (length != null) head.append("Content-Length: ").append(length).append("\r\n")
+        if (contentRange != null) head.append("Content-Range: bytes ").append(contentRange).append("\r\n")
+        head.append("Connection: close\r\n\r\n")
+        output.write(head.toString().toByteArray())
     }
 
     /** The video's size, learnt from the first opening (an open from the start reports it) and kept. */
@@ -284,7 +365,29 @@ internal class LocalStreamServer(
             "avi" -> "video/x-msvideo"
             "webm" -> "video/webm"
             "mov" -> "video/quicktime"
+            "m3u8" -> "application/x-mpegurl"
+            "mpd" -> "application/dash+xml"
+            "m4s" -> "video/iso.segment"
+            "aac" -> "audio/aac"
+            "mp3" -> "audio/mpeg"
             else -> "video/*"
+        }
+
+        /**
+         * A relative playlist name (`seg0.ts`, `hls/variant.m3u8?sig=1`, `../shared/seg.ts`) resolved against
+         * [upstream], the original playlist: its folder is the base, its query and fragment do not carry over, and
+         * dot segments are folded. Null for an empty name or an absolute one (a scheme or another authority):
+         * only names under the playlist's own origin are ever read through the token folder.
+         */
+        fun resolveAgainst(upstream: Uri, relative: String): Uri? {
+            if (relative.isEmpty()) return null
+            val reference = try { java.net.URI.create(relative) } catch (_: Exception) { null } ?: return null
+            if (reference.scheme != null || reference.rawAuthority != null) return null
+            val base = try { java.net.URI.create(upstream.toString()) } catch (_: Exception) { null } ?: return null
+            val resolved = base.resolve(reference).normalize()
+            if (base.scheme != null && resolved.scheme != base.scheme) return null
+            if (base.authority != null && resolved.authority != base.authority) return null
+            return Uri.parse(resolved.toString())
         }
 
         /** A file name safe in a URL path: other players show it as the title and read the extension from it. */

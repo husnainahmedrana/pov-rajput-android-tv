@@ -39,6 +39,81 @@ class AioLibraryTest {
         assertEquals(0, library.entries(sources.single(), skip = 100).size)
     }
 
+    @Test fun `a failed manifest read is retried next time, a good one is still read once`() {
+        val retryBase = "https://aio-retry.example/stremio/u/c"
+        var down = true
+        var manifestReads = 0
+        val library = AioLibrary { url ->
+            if (url != "$retryBase/manifest.json") error(url)
+            manifestReads++
+            if (down) throw RuntimeException("HTTP 503")
+            """{"catalogs":[{"type":"library","id":"$catalog"}]}"""
+        }
+        val provider = SourceProvider("9", "Retry AIO", "$retryBase/manifest.json")
+        assertEquals(emptyList<AioLibrary.Source>(), library.sources(listOf(provider)))
+        assertEquals(emptyList<AioLibrary.Source>(), library.sources(listOf(provider)))
+        assertEquals(2, manifestReads)
+        down = false
+        val found = listOf(AioLibrary.Source("Retry AIO", retryBase, catalog))
+        assertEquals(found, library.sources(listOf(provider)))
+        assertEquals(found, library.sources(listOf(provider)))
+        assertEquals(3, manifestReads)
+    }
+
+    private val source = AioLibrary.Source("Meeky AIO", base, catalog)
+
+    /** One catalog page holding entries [firstId]..[firstId]+[count]-1, as AIOStreams would send it. */
+    private fun metas(firstId: Int, count: Int) = (firstId until firstId + count)
+        .joinToString(",", """{"metas":[""", "]}") { id -> """{"id":"entry-$id","name":"File $id"}""" }
+
+    private fun skipOf(url: String) = Regex("skip=(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    @Test fun `a page repeated for every later skip stops instead of looping on it`() {
+        var catalogCalls = 0
+        val page = metas(0, 50)
+        val library = AioLibrary { url ->
+            // The same first 50 files whatever the skip. The fake gives up after ten repeats so a
+            // regression fails on the call count instead of looping forever.
+            if ("/catalog/library/" in url) { catalogCalls++; if (catalogCalls > 10) """{"metas":[]}""" else page } else error(url)
+        }
+        val entries = library.firstEntries(source, shown = 100, pageSize = 100)
+        assertEquals(50, entries.size)
+        assertEquals(2, catalogCalls)
+    }
+
+    @Test fun `paging stops when the viewer has left`() {
+        var catalogCalls = 0
+        var left = false
+        val library = AioLibrary { url ->
+            if ("/catalog/library/" in url) {
+                catalogCalls++; left = true // Back pressed while the first page is in flight.
+                metas(skipOf(url), 50)
+            } else error(url)
+        }
+        val entries = library.firstEntries(source, shown = 200, pageSize = 100) { !left }
+        assertEquals(50, entries.size)
+        assertEquals(1, catalogCalls)
+    }
+
+    @Test fun `distinct pages are collected until shown, and a short page ends the library`() {
+        var catalogCalls = 0
+        val library = AioLibrary { url ->
+            if ("/catalog/library/" in url) { catalogCalls++; metas(skipOf(url), 50) } else error(url)
+        }
+        val entries = library.firstEntries(source, shown = 100, pageSize = 100)
+        assertEquals(100, entries.size)
+        assertEquals("entry-99", entries.last().id)
+        assertEquals(2, catalogCalls)
+
+        var shortCalls = 0
+        val short = AioLibrary { url ->
+            if ("/catalog/library/" in url) { shortCalls++; if (skipOf(url) == 0) metas(0, 50) else metas(50, 10) } else error(url)
+        }
+        val shortEntries = short.firstEntries(source, shown = 100, pageSize = 100)
+        assertEquals(60, shortEntries.size)
+        assertEquals(2, shortCalls)
+    }
+
     @Test fun `providers without a library catalog, or switched off, add nothing`() {
         val none = AioLibrary { """{"catalogs":[{"type":"movie","id":"top"}]}""" }
         assertEquals(emptyList<AioLibrary.Source>(), none.sources(listOf(SourceProvider("2", "Torrentio", "https://torrentio.example"))))

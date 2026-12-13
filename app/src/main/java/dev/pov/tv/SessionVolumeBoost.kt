@@ -30,6 +30,7 @@ internal class SessionVolumeBoost(
     private var routeState = PcmGainRoute.WAITING
     private var processedGainDb: Int? = null
     private var requestedRevision = 0L
+    private var mutedNotifications = 0
     val processedPcmFrames: Long get() = processor?.processedPcmFrames ?: 0L
 
     /** A fresh processor belongs to one sink; old audio-thread events cannot revive it. */
@@ -51,6 +52,20 @@ internal class SessionVolumeBoost(
             processor = it
             requestedRevision = it.setGainDb(gainDb)
             updateState()
+        }
+    }
+
+    /**
+     * Runs [block] with state changes applied but [onStateChanged] not called. Session (re)starts use this while
+     * no player is active yet: listeners treat "no player" as the session ending, so a boost change there must not
+     * look like one. The session refresh once the new player is ready covers the UI.
+     */
+    fun <T> withoutNotifications(block: () -> T): T {
+        mutedNotifications++
+        try {
+            return block()
+        } finally {
+            mutedNotifications--
         }
     }
 
@@ -86,7 +101,7 @@ internal class SessionVolumeBoost(
         }
         if (state != next) {
             state = next
-            onStateChanged()
+            if (mutedNotifications == 0) onStateChanged()
         }
     }
 

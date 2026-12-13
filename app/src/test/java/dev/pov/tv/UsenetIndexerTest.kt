@@ -55,6 +55,29 @@ class UsenetIndexerTest {
         assertEquals("Prowlarr/9.9", search.second)
     }
 
+    @Test fun `a failed caps request is not remembered, so the next search asks again and can use the IMDb id`() {
+        var capsCalls = 0
+        val recorder = Recorder { address ->
+            when {
+                "t=caps" in address -> { capsCalls++; if (capsCalls == 1) throw ApiException(503, "down") else caps }
+                else -> rss(item("Wildwood.2026.1080p.WEB-DL-GRP", 5_000_000_000))
+            }
+        }
+        val client = Newznab(recorder::get) { now }
+        val me = indexer.copy(id = "caps-retry")
+        val identity = PlaybackIdentity("tt1234567", "movie", "Wildwood")
+        // First caps fails (503): name-only search, as before.
+        assertEquals(listOf("Wildwood.2026.1080p.WEB-DL-GRP"), client.search(me, identity, 2026, "A/1").map { it.title })
+        assertFalse(recorder.asked.any { "imdbid=" in it.first })
+        // The failure is not kept: the next search asks for caps again and uses the IMDb id.
+        assertEquals(listOf("Wildwood.2026.1080p.WEB-DL-GRP"), client.search(me, identity, 2026, "A/1").map { it.title })
+        assertTrue(recorder.asked.any { "t=movie&imdbid=1234567" in it.first })
+        assertEquals(2, capsCalls)
+        // A successful caps answer is kept: a third search asks no more.
+        client.search(me, identity, 2026, "A/1")
+        assertEquals(2, capsCalls)
+    }
+
     @Test fun `password flags stay eligible because downloaded NZBs may supply passwords`() {
         val client = Newznab()
         for (flag in listOf(
@@ -91,6 +114,34 @@ class UsenetIndexerTest {
         assertTrue(pack.seasonPack); assertEquals(4_000_000_000L, pack.sizeBytes); assertEquals(40_000_000_000L, pack.packBytes)
         assertEquals(2 to 5, UsenetLinks.episode(pack.directUrl))
         assertEquals(null, UsenetLinks.episode(found[0].directUrl))
+    }
+
+    @Test fun `editing an indexer address searches the new address for season packs again`() {
+        // Editing an indexer keeps its id, so a season search cached under the id alone (the bug) serves the
+        // old address's pack and the new address is never asked for the season.
+        val before = indexer.copy(id = "season-edit", url = "https://a.example/api")
+        val after = before.copy(url = "https://a2.example/api")
+        val recorder = Recorder { address -> when {
+            "t=caps" in address -> caps
+            "season=1&cat=5000" in address -> if (address.startsWith("https://a2.example/"))
+                rss(item("Pride.and.Prejudice.S01.COMPLETE.Synthetic.NEW", 30_000_000_000, link = "https://a2.example/getnzb/new.nzb"))
+            else rss(item("Pride.and.Prejudice.S01.COMPLETE.Synthetic.OLD", 30_000_000_000, link = "https://a.example/getnzb/old.nzb"))
+            else -> rss(item("Pride.and.Prejudice.S01E01.1080p.WEB-GRP", 2_000_000_000))
+        } }
+        val identity = PlaybackIdentity("tt9990011", "series", "Pride and Prejudice", 1, 1)
+        fun packs(found: List<dev.pov.tv.data.SourceItem>) = found.filter { it.seasonPack }
+        val first = Newznab(recorder::get, { _, _, _ -> 10 }) { now }.search(before, identity, null, "A/1")
+        assertTrue(packs(first).any { it.title.endsWith("OLD") })
+        // A fresh client, as the app makes per search: only the shared cache can carry the old result over.
+        val second = Newznab(recorder::get, { _, _, _ -> 10 }) { now }.search(after, identity, null, "A/1")
+        assertTrue(recorder.asked.any { it.first.startsWith("https://a2.example/api?t=tvsearch&imdbid=9990011&season=1&cat=5000") })
+        assertEquals(1, recorder.asked.count { it.first.startsWith("https://a2.example/") && "t=caps" in it.first })
+        assertTrue(packs(second).any { it.title.endsWith("NEW") })
+        assertTrue(packs(second).none { it.title.endsWith("OLD") })
+        // An unchanged address still reuses the cached season search instead of asking again.
+        val seasonSearches = recorder.asked.count { "season=1&cat=5000" in it.first }
+        Newznab(recorder::get, { _, _, _ -> 10 }) { now }.search(after, identity, null, "A/1")
+        assertEquals(seasonSearches, recorder.asked.count { "season=1&cat=5000" in it.first })
     }
 
     @Test fun `a name search for a movie keeps only that title and year`() {
@@ -261,5 +312,116 @@ class UsenetIndexerTest {
         val plain = Newznab().parse("""<rss><channel><item><title>Clayface.2026.1080p.WEB</title>
             <enclosure url="https://api.nzbgeek.info/get?x=1" length="2000"/></item></channel></rss>""").releases.single()
         assertEquals("", plain.source); assertEquals("", plain.via)
+    }
+
+    @Test fun `a failed season search is retried next time instead of cached as an empty answer`() {
+        var seasonAttempts = 0
+        val recorder = Recorder { address -> when {
+            "t=caps" in address -> caps
+            "&ep=" !in address -> {
+                seasonAttempts++
+                if (seasonAttempts == 1) throw java.io.IOException("season boom")
+                rss(item("The.Show.S02.1080p.WEB.h264-GRP", 40_000_000_000, link = "https://api.example.com/getnzb/pack.nzb"))
+            }
+            else -> rss(item("The.Show.S02E05.1080p.WEB.h264-GRP", 3_000_000_000, link = "https://api.example.com/getnzb/ep.nzb"))
+        } }
+        val identity = PlaybackIdentity("tt7654321", "series", "The Show", 2, 5)
+        val client = Newznab(recorder::get, { _, _, _ -> 10 }) { now }
+        val first = client.search(indexer.copy(id = "season-retry"), identity, null, "A/1")
+        // The episode itself still comes back; only the pack is missing this time.
+        assertEquals(listOf("The.Show.S02E05.1080p.WEB.h264-GRP"), first.map { it.title })
+        val second = client.search(indexer.copy(id = "season-retry"), identity, null, "A/1")
+        assertEquals(2, seasonAttempts)
+        assertEquals(listOf("The.Show.S02E05.1080p.WEB.h264-GRP", "The.Show.S02.1080p.WEB.h264-GRP"), second.map { it.title })
+    }
+
+    @Test fun `a failed season search writes no cache file, and a successful empty answer is kept`() {
+        val dir = java.io.File(System.getProperty("java.io.tmpdir"), "season-search-test-" + System.nanoTime()).apply { mkdirs() }
+        val previous = Newznab.diskDir
+        Newznab.diskDir = dir
+        try {
+            var seasonAttempts = 0
+            val recorder = Recorder { address -> when {
+                "t=caps" in address -> caps
+                "&ep=" !in address -> {
+                    seasonAttempts++
+                    if (seasonAttempts == 1) throw java.io.IOException("season boom")
+                    rss("")  // answered, but no releases at all
+                }
+                else -> rss(item("The.Show.S02E05.1080p.WEB.h264-GRP", 3_000_000_000, link = "https://api.example.com/getnzb/ep2.nzb"))
+            } }
+            val identity = PlaybackIdentity("tt7654322", "series", "The Show", 2, 5)
+            val client = Newznab(recorder::get, { _, _, _ -> 10 }) { now }
+            client.search(indexer.copy(id = "season-disk"), identity, null, "A/1")
+            assertTrue("failed season search left a cache file", dir.listFiles().orEmpty().isEmpty())
+            client.search(indexer.copy(id = "season-disk"), identity, null, "A/1")
+            assertEquals(2, seasonAttempts)
+            assertEquals(1, dir.listFiles().orEmpty().size)
+            // The successful empty answer is cached: no third season search.
+            client.search(indexer.copy(id = "season-disk"), identity, null, "A/1")
+            assertEquals(2, seasonAttempts)
+        } finally {
+            Newznab.diskDir = previous
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun `a season cache file written as a bare empty answer is asked again`() {
+        val dir = java.io.File(System.getProperty("java.io.tmpdir"), "season-search-legacy-" + System.nanoTime()).apply { mkdirs() }
+        val previous = Newznab.diskDir
+        Newznab.diskDir = dir
+        try {
+            val legacyIndexer = indexer.copy(id = "season-legacy")
+            val identity = PlaybackIdentity("tt7654323", "series", "The Show", 2, 5)
+            val key = "${legacyIndexer.id}|${identity.imdbId}|${identity.title.lowercase(java.util.Locale.ROOT)}|${identity.season}"
+            val name = java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+            // The old shape: a failed search saved as an empty releases array, with no answered mark.
+            java.io.File(dir, "$name.json").writeText(org.json.JSONObject().put("at", now).put("releases", org.json.JSONArray()).toString())
+            var seasonAttempts = 0
+            val recorder = Recorder { address -> when {
+                "t=caps" in address -> caps
+                "&ep=" !in address -> { seasonAttempts++; rss(item("The.Show.S02.1080p.WEB.h264-GRP", 40_000_000_000, link = "https://api.example.com/getnzb/pack3.nzb")) }
+                else -> rss(item("The.Show.S02E05.1080p.WEB.h264-GRP", 3_000_000_000, link = "https://api.example.com/getnzb/ep3.nzb"))
+            } }
+            val found = Newznab(recorder::get, { _, _, _ -> 10 }) { now }.search(legacyIndexer, identity, null, "A/1")
+            assertEquals(1, seasonAttempts)
+            assertEquals(listOf("The.Show.S02E05.1080p.WEB.h264-GRP", "The.Show.S02.1080p.WEB.h264-GRP"), found.map { it.title })
+        } finally {
+            Newznab.diskDir = previous
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun `two indexers on one host charge a grab to the one the link came from`() {
+        val saved = HashMap<String, String>()
+        val config = NewznabIndexers({ saved[it].orEmpty() }, { key, value -> saved[key] = value })
+        val a = NewznabIndexer("a", "FixtureA", "https://fixture.example/a/api", "KEYA", dailyGrabLimit = 1)
+        val b = NewznabIndexer("b", "FixtureB", "https://fixture.example/b/api", "KEYB", dailyGrabLimit = 1)
+        config.save(listOf(a, b))
+        // Grab links sit beside the api endpoint, in the same folder as the indexer that sent them.
+        assertEquals("b", config.forLink("https://fixture.example/b/getnzb/abc.nzb&i=1&r=KEYB")?.id)
+        assertEquals("a", config.forLink("https://fixture.example/a/getnzb/abc.nzb&i=1&r=KEYA")?.id)
+        assertEquals("b", config.forLink("https://fixture.example/b/getnzb/abc.nzb")?.id)
+        assertEquals("b", config.forLink("https://fixture.example/b/api?t=getnzb&id=abc")?.id)
+        // A link at the host root still belongs to its indexer by the key it carries.
+        assertEquals("a", config.forLink("https://fixture.example/getnzb/abc.nzb&r=KEYA")?.id)
+        assertEquals(null, config.forLink("https://elsewhere.example/b/getnzb/abc.nzb"))
+        // The reported bug: a prefetch grab for FixtureB's link was charged to FixtureA.
+        val fromB = checkNotNull(config.forLink("https://fixture.example/b/getnzb/abc.nzb&i=1&r=KEYB"))
+        config.noteGrab(fromB.id)
+        assertEquals(0, config.grabsToday("a"))
+        assertEquals(1, config.grabsToday("b"))
+        assertTrue(config.grabsExhausted(b))
+        assertFalse(config.grabsExhausted(a))
+    }
+
+    @Test fun `indexers on one host at different ports are told apart by scheme and port`() {
+        val saved = HashMap<String, String>()
+        val config = NewznabIndexers({ saved[it].orEmpty() }, { key, value -> saved[key] = value })
+        val secure = NewznabIndexer("secure", "Secure", "https://fixture.example/api", "KEYA")
+        val local = NewznabIndexer("local", "Local", "http://fixture.example:8080/api", "KEYB")
+        config.save(listOf(secure, local))
+        assertEquals("local", config.forLink("http://fixture.example:8080/getnzb/abc.nzb")?.id)
+        assertEquals("secure", config.forLink("https://fixture.example/getnzb/abc.nzb")?.id)
     }
 }

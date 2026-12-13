@@ -15,6 +15,8 @@ import java.util.concurrent.TimeUnit
 class SourceProvidersTest {
     private val identity = PlaybackIdentity("tt1234567", "movie", "Example")
     private fun config(values: MutableMap<String, String>) = SourceProviders({ values[it].orEmpty() }, { values.putAll(it) })
+    private fun savedProvider(id: String, name: String, address: String, enabled: Boolean = true) =
+        JSONObject().put("id", id).put("name", name).put("address", address).put("enabled", enabled)
     private val cloud = object : SourceTorBox {
         override fun cached(hashes: List<String>): Set<String> = error("Unexpected cache request")
         override fun addMagnet(hash: String): Long = error("Unexpected transfer")
@@ -45,6 +47,47 @@ class SourceProvidersTest {
     @Test fun `manifest base normalization and private configuration survive persistence`() {
         val config = config(mutableMapOf()); config.save(listOf(alpha))
         assertEquals("https://alpha.example/configured-private-path", config.load().single().address)
+    }
+    @Test fun `one malformed saved provider does not hide the valid providers or block adding another`() {
+        val stored = SourceProvider("a", "Alpha", "https://alpha.example/configured-private-path")
+        val values = mutableMapOf(SourceProviders.KEY to JSONArray(listOf(
+            savedProvider(stored.id, stored.name, stored.address),
+            savedProvider("bad", "", "not-a-url"),
+            JSONObject().put("id", "broken").put("name", "Broken"),
+            "not a provider",
+        )).toString())
+        val config = config(values)
+        assertEquals(listOf(stored), config.load())
+        config.save(config.load() + beta)
+        assertEquals(listOf(stored, beta), config.load())
+    }
+    @Test fun `duplicate saved provider ids and addresses keep only the first entry`() {
+        val betaStored = SourceProvider("b", "Beta", "https://beta.example/distinct")
+        val values = mutableMapOf(SourceProviders.KEY to JSONArray(listOf(
+            savedProvider("a", "Alpha", alpha.address),
+            savedProvider("a", "Copy", betaStored.address),
+            savedProvider(betaStored.id, betaStored.name, betaStored.address),
+            savedProvider("c", "Copy", alpha.address.removeSuffix("/manifest.json")),
+            savedProvider("", "Blank", "https://gamma.example"),
+        )).toString())
+        assertEquals(listOf(alpha, betaStored), config(values).load())
+    }
+    @Test fun `unreadable saved providers read as none so a valid provider can still be saved`() {
+        val values = mutableMapOf(SourceProviders.KEY to "not json"); val config = config(values)
+        assertTrue(config.load().isEmpty())
+        config.save(listOf(alpha))
+        assertEquals(alpha.copy(address = alpha.address.removeSuffix("/manifest.json")), config.load().single())
+    }
+    @Test fun `search uses the valid saved providers when another saved provider is malformed`() {
+        val stored = SourceProvider("a", "Alpha", "https://alpha.example/configured-private-path")
+        val values = mutableMapOf(SourceProviders.KEY to JSONArray(listOf(
+            savedProvider(stored.id, stored.name, stored.address),
+            savedProvider("bad", "", "not-a-url"),
+        )).toString())
+        val calls = mutableListOf<String>()
+        val sources = resolver(config(values).load()) { url -> calls += url; payload(direct("https://video.example/play")) }.sources(identity)
+        assertEquals(listOf("https://alpha.example/configured-private-path/stream/movie/tt1234567.json"), calls)
+        assertEquals("Alpha", sources.single().provider)
     }
     @Test fun `invalid addresses names duplicate endpoints and limits are rejected before saving`() {
         val values = mutableMapOf<String, String>(); val config = config(values)

@@ -1,5 +1,6 @@
 package dev.pov.tv.data
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -75,12 +76,89 @@ class AddonContentTest {
         val content = AddonContent { url -> asked += url; JSONObject("""{"metas":[]}""") }
         val addon = CatalogAddon("a", "CNC", "https://cnc.example/u/p", emptyList())
         content.channels(addon, AddonCatalog("tv", "jio", "Jio"), genre = "News", skip = 60, search = "star sports")
-        assertEquals("https://cnc.example/u/p/catalog/tv/jio/search=star%20sports.json", asked.single())
+        assertEquals("https://cnc.example/u/p/catalog/tv/jio/search=star%20sports&skip=60.json", asked.single())
         assertTrue(LiveSearch.matches("Star Sports 1 HD", "star sports"))
         assertTrue(LiveSearch.matches("Star Sports 1 HD", "starsports"))
         assertTrue(LiveSearch.matches("Zee Café", "cafe"))
         assertTrue(!LiveSearch.matches("Sony Ten 1", "star"))
         assertTrue(!LiveSearch.matches("Anything", "  "))
+    }
+
+    @Test fun `channel search follows every page instead of stopping at the first hundred`() {
+        val asked = mutableListOf<String>()
+        val all = (1..250).map { "Queue TV " + it.toString().padStart(3, '0') }
+        val content = AddonContent { url ->
+            asked += url
+            val skip = Regex("skip=(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val metas = JSONArray()
+            all.drop(skip).take(100).forEachIndexed { index, name ->
+                metas.put(JSONObject().put("id", "q:${skip + index + 1}").put("name", name))
+            }
+            JSONObject().put("metas", metas)
+        }
+        val addon = CatalogAddon("a", "Q", "https://q.example", emptyList())
+        val found = content.searchChannels(addon, AddonCatalog("tv", "live", "QueueFixture"), "Queue")
+        assertEquals(250, found.size)
+        assertEquals("Queue TV 001", found.first().name)
+        assertEquals("Queue TV 061", found[60].name)
+        assertEquals("Queue TV 250", found.last().name)
+        assertEquals(listOf(
+            "https://q.example/catalog/tv/live/search=Queue.json",
+            "https://q.example/catalog/tv/live/search=Queue&skip=100.json",
+            "https://q.example/catalog/tv/live/search=Queue&skip=200.json",
+            "https://q.example/catalog/tv/live/search=Queue&skip=250.json"), asked)
+
+        // Filtering hidden matches must not change the offset the provider receives.
+        val offsets = asked.toList()
+        asked.clear()
+        val visible = content.searchChannels(addon, AddonCatalog("tv", "live", "QueueFixture"), "Queue",
+            hiddenIds = setOf(found.first().id, found[100].id, found.last().id))
+        assertEquals(247, visible.size)
+        assertEquals("Queue TV 002", visible.first().name)
+        assertEquals("Queue TV 102", visible[99].name)
+        assertEquals("Queue TV 249", visible.last().name)
+        assertEquals(offsets, asked)
+    }
+
+    @Test fun `channel search stops when an add-on repeats its first page`() {
+        var calls = 0
+        val content = AddonContent { _ ->
+            calls++
+            JSONObject("""{"metas":[{"id":"q:1","name":"Queue TV 1"},{"id":"q:2","name":"Other TV"}]}""")
+        }
+        val addon = CatalogAddon("a", "Q", "https://q.example", emptyList())
+        val found = content.searchChannels(addon, AddonCatalog("tv", "live", "QueueFixture"), "Queue")
+        assertEquals(listOf("Queue TV 1"), found.map { it.name })
+        assertEquals(2, calls)
+    }
+
+    @Test fun `channel search falls back to the first page filtered by name`() {
+        val asked = mutableListOf<String>()
+        val content = AddonContent { url ->
+            asked += url
+            if (url.contains("search=")) JSONObject("""{"metas":[]}""")
+            else JSONObject("""{"metas":[{"id":"q:1","name":"Queue TV 1"},{"id":"q:2","name":"Other TV"}]}""")
+        }
+        val addon = CatalogAddon("a", "Q", "https://q.example", emptyList())
+        val found = content.searchChannels(addon, AddonCatalog("tv", "live", "QueueFixture"), "Queue")
+        assertEquals(listOf("Queue TV 1"), found.map { it.name })
+        assertEquals(listOf(
+            "https://q.example/catalog/tv/live/search=Queue.json",
+            "https://q.example/catalog/tv/live.json"), asked)
+    }
+
+    @Test fun `search results leave out hidden channels`() {
+        val one = LiveChannel("q:1", "tv", "Queue TV 001", "")
+        val two = LiveChannel("q:2", "tv", "Queue TV 002", "")
+        // Hiding the only match (holds OK on its card) takes it off the results, count included.
+        assertEquals(emptyList<LiveChannel>(), LiveSearch.searchHits(listOf(one, two), "Queue TV 001", setOf(one.id)) { error("catalog not asked") })
+        assertEquals(listOf(one), LiveSearch.searchHits(listOf(one, two), "Queue TV 001", emptySet()) { error("catalog not asked") })
+        // No searched matches: the catalog page is matched by name, hidden ones still left out.
+        assertEquals(listOf(two), LiveSearch.searchHits(listOf(one), "Queue TV 002", setOf(one.id)) { listOf(one, two) })
+        // Searched matches that are all hidden stay hidden: the catalog is not asked for replacements.
+        var asked = false
+        assertEquals(emptyList<LiveChannel>(), LiveSearch.searchHits(listOf(one), "Queue TV 001", setOf(one.id)) { asked = true; listOf(two) })
+        assertTrue(!asked)
     }
 
     @Test fun `add-on titles match an IMDb title only on name and year`() {

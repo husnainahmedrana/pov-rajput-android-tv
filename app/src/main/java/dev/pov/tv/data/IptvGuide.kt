@@ -1,5 +1,6 @@
 package dev.pov.tv.data
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -18,12 +19,51 @@ internal object IptvGuide {
 
     /**
      * Whether a kept guide can still be shown: it was asked within the hour and still holds what is on now and next.
-     * A channel without a guide is asked again after half an hour.
+     * One programme on now still needs its next looked for, but a single programme still to come is all a channel
+     * may offer, so that is kept too. A channel without a guide is asked again after half an hour.
      */
     fun fresh(list: List<IptvProgramme>, at: Long, now: Long): Boolean {
         if (list.isEmpty()) return now - at < HOUR / 2
-        return now - at < HOUR && list.count { it.stop > now } >= 2
+        if (now - at >= HOUR) return false
+        val ahead = list.filter { it.stop > now }
+        return ahead.size >= 2 || (ahead.size == 1 && ahead[0].start > now)
     }
+
+    /** The programme on at [now]: started, and not yet stopped (a programme starting now wins over one ending now). */
+    fun onNow(list: List<IptvProgramme>, now: Long): IptvProgramme? =
+        list.firstOrNull { it.start <= now && it.stop > now }
+
+    /** How far through [programme] [now] is, as a share for a progress bar (a sliver at the very start). */
+    fun progress(programme: IptvProgramme, now: Long): Float =
+        if (programme.stop <= programme.start) 1f
+        else ((now - programme.start).toFloat() / (programme.stop - programme.start)).coerceIn(0.02f, 1f)
+
+    /** Longest a channel card waits before it looks at its guide again, so its progress bar keeps moving. */
+    private const val REFRESH_MAX_MS = 30_000L
+    private const val REFRESH_MIN_MS = 1_000L
+
+    /**
+     * When a channel card should look at its guide again: when the programme on now ends (or the next one
+     * starts, across a gap), and at most [REFRESH_MAX_MS] from now so progress advances between programmes.
+     * With nothing ahead left, the card asks for a fresh guide on this cadence instead.
+     */
+    fun nextRefresh(list: List<IptvProgramme>, now: Long): Long {
+        val until = onNow(list, now)?.let { it.stop - now }
+            ?: list.firstOrNull { it.start > now }?.let { it.start - now }
+            ?: REFRESH_MAX_MS
+        return until.coerceIn(REFRESH_MIN_MS, REFRESH_MAX_MS)
+    }
+
+    /** A channel's programmes as the player carries them: a JSON array of title/start/stop ("t"/"s"/"e"); "" for none. */
+    fun toJson(list: List<IptvProgramme>): String = if (list.isEmpty()) "" else JSONArray().apply {
+        list.forEach { put(JSONObject().put("t", it.title).put("s", it.start).put("e", it.stop)) }
+    }.toString()
+
+    /** The player's programmes back from [toJson]'s JSON (blank or unreadable means none). */
+    fun fromJson(epg: String): List<Triple<String, Long, Long>> = runCatching {
+        val array = JSONArray(epg.ifBlank { "[]" })
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }.map { Triple(it.optString("t"), it.optLong("s"), it.optLong("e")) }
+    }.getOrDefault(emptyList())
 
     /** Xtream "get_short_epg": titles come base64-encoded, times as epoch seconds. */
     fun shortEpg(json: JSONObject): List<IptvProgramme> {

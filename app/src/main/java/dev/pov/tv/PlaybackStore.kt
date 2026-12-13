@@ -13,8 +13,13 @@ class PlaybackStore(context: Context, private val pendingKey: String = "pending"
     data class Pending(val identity: PlaybackIdentity, val percent: Double, val action: String, val revision: String, val accountRevision: String = "", val timestamp: String = "", val scrobbleRevision: String = "")
 
     fun save(key: String, title: String, identity: PlaybackIdentity?, position: Long, duration: Long) = synchronized(lock) {
-        if (position < 0 || duration <= 0) return@synchronized
-        val entries = recent().filterNot { it.key == key }.toMutableList()
+        // A position past the end of its own file (a seek into a shorter switched-in stream) is not a valid point.
+        if (position < 0 || duration <= 0 || position > duration) return@synchronized
+        val saved = recent()
+        // Finishing a shorter switched-in stream must not erase the longer file's saved point.
+        val existing = saved.firstOrNull { it.key == key }
+        if (existing != null && duration < existing.duration && existing.position < existing.duration * 0.95 && position >= duration * 0.95) return@synchronized
+        val entries = saved.filterNot { it.key == key }.toMutableList()
         entries.add(0, Recent(key, title, identity, position, duration))
         val json = JSONArray()
         entries.take(40).forEach {

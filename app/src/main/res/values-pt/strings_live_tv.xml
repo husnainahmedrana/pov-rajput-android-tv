@@ -7,6 +7,7 @@
     <string name="live_all_channels">Todos os canais</string>
     <string name="live_no_channels">De momento não há canais nesta categoria.</string>
     <string name="live_more_channels">Mais canais</string>
+    <string name="live_more_failed">Não foi possível carregar mais canais. Prima «Mais canais» para tentar de novo.</string>
     <string name="live_no_more_channels">Esses são todos os canais.</string>
     <string name="live_favourite">"★  Adicionar aos Favoritos"</string>
     <string name="live_unfavourite">Remover dos Favoritos</string>
@@ -103,6 +104,7 @@
     <string name="live_preview_follows_hint">A imagem segue agora o canal selecionado</string>
     <string name="live_preview_on_ok_hint">Prima OK para pré-visualizar e OK de novo para ver</string>
     <string name="live_hide_channel">Ocultar canal</string>
+    <string name="live_show_channel">Mostrar canal</string>
     <string name="live_channel_hidden">%1$s oculto</string>
     <string name="live_hidden_channels">Canais ocultos (%1$d)</string>
     <string name="live_hidden_channels_title">Canais ocultos · escolha um para voltar a mostrar</string>

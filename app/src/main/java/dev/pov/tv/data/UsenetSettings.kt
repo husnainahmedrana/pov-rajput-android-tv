@@ -176,10 +176,36 @@ class NewznabIndexers(private val get: (String) -> String, private val put: (Str
         return max.toInt() > 0 && used.toInt() >= max.toInt()
     }
 
-    /** The saved indexer a link (an NZB download address) belongs to, by its host. */
+    /**
+     * The saved indexer a link (an NZB download address) belongs to. Several indexers can share one host (/a/api
+     * beside /b/api, or the same address on another port), so the host alone charges a grab to the first of them.
+     * The key a link carries, its place at or beside the indexer's api address (grab links sit in the folder above
+     * it), and its scheme and port separate them; the first indexer on the host remains the fallback.
+     */
     fun forLink(address: String): NewznabIndexer? {
-        val host = runCatching { URI(address).host }.getOrNull()?.lowercase(Locale.ROOT) ?: return null
-        return runCatching { load() }.getOrDefault(emptyList()).firstOrNull { runCatching { URI(it.url).host }.getOrNull()?.lowercase(Locale.ROOT) == host }
+        val link = runCatching { URI(address) }.getOrNull() ?: return null
+        val host = link.host?.lowercase(Locale.ROOT) ?: return null
+        val linkKey = Regex("[?&](?:r|apikey)=([^&\\s#]+)", RegexOption.IGNORE_CASE).find(address)?.groupValues?.get(1)
+        val linkSegments = link.rawPath.orEmpty().split('/').filter { it.isNotEmpty() }
+        fun port(uri: URI): Int = if (uri.port > 0) uri.port else when (uri.scheme?.lowercase(Locale.ROOT)) { "https" -> 443; "http" -> 80; else -> -1 }
+        return runCatching { load() }.getOrDefault(emptyList())
+            .mapNotNull { indexer ->
+                val mine = runCatching { URI(indexer.url) }.getOrNull() ?: return@mapNotNull null
+                if (mine.host?.lowercase(Locale.ROOT) != host) return@mapNotNull null
+                val segments = mine.rawPath.orEmpty().split('/').filter { it.isNotEmpty() }
+                val common = segments.zip(linkSegments).takeWhile { (own, theirs) -> own == theirs }.size
+                val tier = when {
+                    segments.isNotEmpty() && common == segments.size -> 3   // at or under the api address itself
+                    segments.size > 1 && common == segments.size - 1 -> 2    // in its folder, where the grab links are
+                    segments.size <= 1 -> 1                                  // api at the host root: any path there fits
+                    else -> 0
+                }
+                val keyMatch = !indexer.apiKey.isBlank() && linkKey != null &&
+                    (linkKey == indexer.apiKey || runCatching { java.net.URLDecoder.decode(linkKey, "UTF-8") }.getOrNull() == indexer.apiKey)
+                val schemePort = mine.scheme.equals(link.scheme, true) && port(mine) == port(link)
+                indexer to (if (keyMatch) 10_000 else 0) + tier * 1_000 + common * 10 + if (schemePort) 1 else 0
+            }
+            .maxByOrNull { it.second }?.first
     }
 
     private fun today() = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()

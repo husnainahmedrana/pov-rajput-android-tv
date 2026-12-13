@@ -92,6 +92,33 @@ class ProgressiveSearchTest {
         assertTrue(error.message!!.contains("time limit"))
     }
 
+    @Test fun `an answer past its own limit counts only as late, once, never also as a timing`() {
+        // Add-on 1 answers at about 500 ms, past its own 150 ms limit, while add-on 2 holds the search
+        // open until about 1100 ms: the late answer arrives during the search and must not be timed.
+        val timings = Collections.synchronizedList(mutableListOf<Pair<String, Long?>>())
+        val result = resolver(providers.take(2)) { url ->
+            Thread.sleep(if ("addon1" in url) 500 else 1100)
+            links("${url.substringBefore("/stream")}/play")
+        }.search(identity, timeLimitMs = 3_000, timing = { provider, ms -> timings += provider.id to ms },
+            ownLimitMs = { id -> if (id == "p1") 150L else null })
+        assertEquals(1, result.items.size)
+        assertEquals(listOf("Add-on 1"), result.lateProviders)
+        assertEquals(listOf("p1" to null), timings.filter { it.first == "p1" })
+        assertEquals(1, timings.count { it.first == "p2" })
+        assertNotNull(timings.single { it.first == "p2" }.second)
+    }
+
+    @Test fun `an on-time answer reports its timing exactly once`() {
+        val timings = Collections.synchronizedList(mutableListOf<Pair<String, Long?>>())
+        val result = resolver(providers.take(1)) { url ->
+            links("${url.substringBefore("/stream")}/play")
+        }.search(identity, timing = { provider, ms -> timings += provider.id to ms })
+        assertEquals(1, result.items.size)
+        assertEquals(1, timings.size)
+        assertEquals("p1", timings[0].first)
+        assertNotNull(timings[0].second)
+    }
+
     @Test fun `an add-on's own time limit replaces the search limit, shorter or longer`() {
         val slow = CountDownLatch(1)
         val result = resolver(providers.take(3)) { url ->

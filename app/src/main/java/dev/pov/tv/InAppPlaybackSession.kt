@@ -86,7 +86,6 @@ object InAppPlaybackSession {
      * nobody had asked for; they are added when the viewer opens the subtitle menu instead ([addPendingSubtitles]).
      */
     private var pendingSubtitles: (() -> Unit)? = null
-    private var syncedSubtitle = ""
     const val WYZIE_KEY = "subtitles.wyzie_key"
     const val SUBDL_KEY = "subtitles.subdl_key"
     var debridService: String? = null
@@ -304,7 +303,7 @@ object InAppPlaybackSession {
         latinAudioChecked = saved != null
         externalSubtitlesChecked = false
         pendingSubtitles = null
-        if (saved == null) { addedSubtitles = emptyList(); syncedSubtitle = "" }
+        if (saved == null) addedSubtitles = emptyList()
         mediaName = intent.getStringExtra("media_name").orEmpty().take(4000)
         mediaSize = intent.getLongExtra("media_size", 0L).takeIf { it > 0 }
         identity = try { intent.getStringExtra("identity")?.let { PlaybackIdentity.fromJson(JSONObject(it)) } } catch (_: Exception) { null }
@@ -323,11 +322,18 @@ object InAppPlaybackSession {
         decodeForSpeed = false; encodedOutput = false; passthroughParked = false
         lastSyncAction = ""
         lastSyncAt = 0L
-        val gainProcessor = volumeBoost.createAudioProcessor()
+        // Creating the processor and applying the default boost change the boost state, but this start replaces the
+        // previous video (see stopInternal(notify = false) above) and the new player is not assigned yet: listeners
+        // such as the player screen finish themselves when no session is active. Stay quiet here; the refresh at the
+        // end of start() covers them.
         // Settings → Audio → Audio passthrough: formats the viewer chose to decode in the app (static on some sound bars).
         val passthroughMode = AudioPassthrough.mode(application!!)
-        // Volume boost by default (Settings → Audio & Subtitles); the player's Volume boost still changes it per video.
-        VolumeBoostPreferences(application!!).defaultDb.takeIf { it > 0 }?.let { volumeBoost.setGain(it) }
+        val gainProcessor = volumeBoost.withoutNotifications {
+            volumeBoost.createAudioProcessor().also {
+                // Volume boost by default (Settings → Audio & Subtitles); the player's Volume boost still changes it per video.
+                VolumeBoostPreferences(application!!).defaultDb.takeIf { it > 0 }?.let { db -> volumeBoost.setGain(db) }
+            }
+        }
         val renderers = object : DefaultRenderersFactory(application!!) {
             init {
                 setMediaCodecSelector(skipFailedDecoders)
@@ -706,7 +712,8 @@ object InAppPlaybackSession {
         handler.removeCallbacks(checkpoint)
         resumeAfterBackground = false
         networkRetryPending = false; quietRetries = 0; sourceRetries = 0; stuckRetries = 0
-        volumeBoost.close()
+        // The notify at the end of stopInternal (when asked) is the only refresh listeners get for a stop or restart.
+        volumeBoost.withoutNotifications { volumeBoost.close() }
         targetView?.get()?.let { it.player = null; it.keepScreenOn = false }
         targetView = null
         mediaSession?.release(); mediaSession = null
@@ -748,14 +755,17 @@ object InAppPlaybackSession {
             // A live channel keeps what made it one (LIVE, channel up/down, guide, logo, badge, staying alive on Back),
             // however many times it goes back to full screen.
             .also { value ->
-                startIntent?.extras?.let { saved ->
-                    val kept = android.os.Bundle(saved)
-                    kept.keySet().toList().forEach { if (it !in LIVE_EXTRAS) kept.remove(it) }
-                    value.putExtras(kept)
-                }
+                startIntent?.extras?.let { saved -> value.putExtras(liveExtrasCopy(saved)) }
             }
     }
-    private val LIVE_EXTRAS = setOf("live", "single_connection", "channel_logo", "epg", "source_name", "iptv", "keep_session")
+    private val LIVE_EXTRAS = setOf("live", "single_connection", "channel_logo", "epg", "epg_account", "epg_channel", "source_name", "iptv", "keep_session", "live_backups")
+
+    /** Only the extras that make a channel live, copied onto a rebuilt player intent (a reopen must keep the guide's channel too). */
+    internal fun liveExtrasCopy(saved: Bundle): Bundle {
+        val kept = Bundle(saved)
+        kept.keySet().toList().forEach { if (it !in LIVE_EXTRAS) kept.remove(it) }
+        return kept
+    }
 
     /**
      * A heavy video for the line (4K and the like): over [HEAVY_BITS_PER_SECOND] on average from its size and length,
@@ -1004,24 +1014,26 @@ object InAppPlaybackSession {
      * subtitle made for this exact file, once per subtitle, unless the viewer has moved the timing by hand.
      */
     private fun autoSyncSubtitles(exo: Player, tracks: Tracks) {
-        if (SubtitleSync.manual) return
         val chosen = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } } ?: return
-        val index = Regex("pov-sub:(\\d+)").find(chosen.id.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: return
-        val subtitle = addedSubtitles.getOrNull(index) ?: return
-        if (subtitle.url == syncedSubtitle) return
-        syncedSubtitle = subtitle.url
-        SubtitleSync.applyAuto(0, 1.0)                                    // another subtitle: start from its own timing
+            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } }
+        val subtitle = chosen?.id?.let { Regex("pov-sub:(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            ?.let { addedSubtitles.getOrNull(it) }
+        // The correction belongs to the one added subtitle it was worked out for: an embedded track (or none)
+        // clears it, and coming back to that subtitle applies its stored answer again (see SubtitleSync).
+        if (!SubtitleSync.autoTrackChanged(subtitle?.url)) return
+        val added = subtitle ?: return
         val app = application ?: return
         val attached = streamSubtitles.map { AutoSubtitleSync.Subtitle(it.url, it.language, true) }
-        AutoSubtitleSync.run(app, AutoSubtitleSync.Subtitle(subtitle.url, subtitle.language, subtitle.score == Int.MAX_VALUE), attached,
+        AutoSubtitleSync.run(app, AutoSubtitleSync.Subtitle(added.url, added.language, added.score == Int.MAX_VALUE), attached,
             identity, sourceUrl, sourceHeaders, mediaSize) { result ->
             handler.post {
-                if (result == null || !isCurrent(exo) || syncedSubtitle != subtitle.url || SubtitleSync.manual) return@post
-                SubtitleSync.applyAuto(result.offsetMs, result.factor)
-                android.util.Log.i("PovSubtitles", "auto sync: ${result.offsetMs} ms × ${result.factor} (${if (result.byWords) "words" else "timing"})")
-                if (kotlin.math.abs(result.offsetMs) >= 150 || result.factor != 1.0) android.widget.Toast.makeText(app,
-                    app.getString(R.string.t_subtitles_synced_automatically_x, SubtitleSync.label()), android.widget.Toast.LENGTH_SHORT).show()
+                if (!isCurrent(exo)) return@post
+                val applied = SubtitleSync.autoResult(added.url, result?.offsetMs ?: 0L, result?.factor ?: 1.0)
+                if (result != null && applied) {
+                    android.util.Log.i("PovSubtitles", "auto sync: ${result.offsetMs} ms × ${result.factor} (${if (result.byWords) "words" else "timing"})")
+                    if (kotlin.math.abs(result.offsetMs) >= 150 || result.factor != 1.0) android.widget.Toast.makeText(app,
+                        app.getString(R.string.t_subtitles_synced_automatically_x, SubtitleSync.label()), android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

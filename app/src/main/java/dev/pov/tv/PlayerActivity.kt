@@ -32,6 +32,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
+import dev.pov.tv.data.IptvGuide
 import dev.pov.tv.data.PlaybackIdentity
 import dev.pov.tv.data.SkipKind
 import kotlinx.coroutines.cancel
@@ -245,8 +246,12 @@ class PlayerActivity : Activity() {
         }
         buildSplash()
         openCurtain()
-        val reuse = InAppPlaybackSession.hasActive() &&
-            (intent.getBooleanExtra("reuse_session", false) || (savedInstanceState != null && InAppPlaybackSession.matches(intent)))
+        // A recreation (font scale, density, ...) keeps the live session: the session plays the picked link, while
+        // this intent may still name the first one. Only a fresh launch without the reuse extra starts anew.
+        val reuse = shouldReuseSession(
+            hasActive = InAppPlaybackSession.hasActive(),
+            reuseSession = intent.getBooleanExtra("reuse_session", false),
+            recreated = savedInstanceState != null)
         if (!reuse && savedInstanceState == null && BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("cached_playback", false) &&
             // A live channel has no timeline to preview; an IPTV account often allows one connection only, and the
             // preview decoder would be a second one.
@@ -473,6 +478,7 @@ class PlayerActivity : Activity() {
         view.removeCallbacks(skipTicker); view.post(skipTicker)
         view.removeCallbacks(seekrLookup); view.postDelayed(seekrLookup, 1_000)
         updateControls()
+        ensureLiveGuide()
         InAppPlaybackSession.error?.let { if (observedError !== it) showPlaybackFailure(it) }
         if (stillLoading()) { view.hideController(); view.useController = false } else { view.useController = true; controls.show() }
     }
@@ -830,6 +836,7 @@ class PlayerActivity : Activity() {
 
     /** Channel up/down: the next channel plays here, in place; the title, logo, badges and guide follow it. */
     private fun switchChannel(next: Intent) {
+        failedLiveUrls.clear()
         setIntent(next)
         activeDialog?.dismiss()
         observedError = null
@@ -841,6 +848,7 @@ class PlayerActivity : Activity() {
         loadChannelLogo()
         armStartTimeout()
         updateControls()
+        ensureLiveGuide()
     }
 
     /** A live channel: its own logo takes the title logo's place (top left, and on the loading screen). */
@@ -864,12 +872,40 @@ class PlayerActivity : Activity() {
     private var guideCache: Pair<String, List<Triple<String, Long, Long>>> = "" to emptyList()
     private fun guideFor(epg: String): List<Triple<String, Long, Long>> {
         if (guideCache.first == epg) return guideCache.second
-        val list = runCatching {
-            val array = org.json.JSONArray(epg.ifBlank { "[]" })
-            (0 until array.length()).mapNotNull { array.optJSONObject(it) }.map { Triple(it.optString("t"), it.optLong("s"), it.optLong("e")) }
-        }.getOrDefault(emptyList())
+        val list = IptvGuide.fromJson(epg)
         guideCache = epg to list
         return list
+    }
+
+    /** The late guide answer in flight (account to channel), and the ticket that tells answers apart after a zap. */
+    private var guideFetchFor: Pair<String, String>? = null
+    private var guideTicket = 0
+
+    /**
+     * A live channel opened before its guide landed (the handover carried none): ask Home for it now, and show
+     * Now/Next when it arrives. Nothing when there is no channel to ask about, or the answer is already here.
+     */
+    private fun ensureLiveGuide() {
+        if (!intent.getBooleanExtra("live", false) || !intent.getStringExtra("epg").isNullOrBlank()) return
+        val account = intent.getStringExtra("epg_account").orEmpty()
+        val channel = intent.getStringExtra("epg_channel").orEmpty()
+        if (account.isBlank() || channel.isBlank()) return
+        val asked = account to channel
+        if (guideFetchFor == asked) return
+        guideFetchFor = asked
+        val ticket = ++guideTicket
+        Thread {
+            val json = runCatching { PlayerShowInfo.liveGuide?.invoke(account, channel) }.getOrNull()
+            runOnUiThread {
+                if (guideFetchFor == asked) guideFetchFor = null
+                if (isDestroyed || isFinishing || ticket != guideTicket || json.isNullOrBlank()) return@runOnUiThread
+                // The channel may have zapped on while the answer was out: only this channel's guide belongs here.
+                if (intent.getStringExtra("epg_account").orEmpty() != account || intent.getStringExtra("epg_channel").orEmpty() != channel) return@runOnUiThread
+                if (!intent.getStringExtra("epg").isNullOrBlank()) return@runOnUiThread
+                intent.putExtra("epg", json)
+                updateControls()
+            }
+        }.apply { isDaemon = true; name = "live-guide" }.start()
     }
 
     /**
@@ -1051,6 +1087,8 @@ class PlayerActivity : Activity() {
         }
         // Settings → Playback → Automatic fallback: any other failure (network, server, timeout) goes to the next link too.
         if (fallback && playNextLink(error, DeadLink.FAILED)) return
+        // A live channel has no title identity or link search: its spare links arrived with the channel instead.
+        if (fallback && playNextLiveLink(DeadLink.FAILED)) return
         showSheet(getString(R.string.t_playback_stopped), getString(R.string.t_x_code_x, failureReason(error), error.errorCodeName),
             listOf(
                 PlayerSheetChoice(getString(R.string.t_retry)) { if (!stopped) { observedError = null; InAppPlaybackSession.retry(); armStartTimeout() } },
@@ -1074,6 +1112,7 @@ class PlayerActivity : Activity() {
         observedError = null
         streamStarting = true; p2pStart = null
         if (!InAppPlaybackSession.start(this, next)) { Toast.makeText(this, getString(R.string.t_mpv_couldnt_play), Toast.LENGTH_LONG).show(); return }
+        setIntent(next)
         InAppPlaybackSession.attachPlayerView(view)
         armStartTimeout()
         updateControls()
@@ -1107,6 +1146,7 @@ class PlayerActivity : Activity() {
         // A link tried from the link list goes back there, which moves on to the next cached link itself.
         if (cachedLinkAttempt) { showPlaybackFailure(error); return }
         observedError = error
+        if (playNextLiveLink(DeadLink.TIMEOUT)) return
         if (!playNextLink(error, DeadLink.TIMEOUT)) showPlaybackFailure(error)
     }
 
@@ -1185,6 +1225,40 @@ class PlayerActivity : Activity() {
         runSwitch(media, next, at, message) {
             switcher.prepare(next, media, rest)
         }
+        return true
+    }
+
+    /** Live spare links already found dead in this player (cleared when the channel switches). */
+    private val failedLiveUrls = mutableSetOf<String>()
+
+    /**
+     * Plays the channel's next spare link after the one that just failed, keeping every live extra of the
+     * channel. False for non-live playback, when no spare is left, or enough have been tried.
+     */
+    private fun playNextLiveLink(kind: DeadLink): Boolean {
+        if (stopped || switching || autoNextTries >= MAX_AUTO_NEXT) return false
+        if (!intent.getBooleanExtra("live", false)) return false
+        val playingUrl = InAppPlaybackSession.sourceUrl
+        val backups = PlaybackFallback.decodeBackups(intent.getStringExtra("live_backups"))
+        val next = PlaybackFallback.nextBackup(backups, playingUrl, failedLiveUrls) ?: return false
+        failedLiveUrls += playingUrl
+        autoNextTries++
+        val name = next.name.lineSequence().firstOrNull().orEmpty().take(60)
+        dev.pov.tv.UsenetLog.i("dead live link (${kind.name.lowercase()}); playing the next one by itself: $name")
+        val message = if (kind == DeadLink.TIMEOUT)
+            getString(R.string.t_start_timeout_trying_next, PlaybackFallback.timeoutSeconds(this).toString(), name)
+        else getString(R.string.t_stream_failed_trying_next, name)
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        val from = InAppPlaybackSession.startIntent ?: intent
+        val start = Intent(from).putExtra("url", next.url).putExtra("resume", 0L)
+            .putExtra("headers", org.json.JSONObject(next.headers).toString())
+            .putExtra("media_name", next.name).putExtra("media_size", next.sizeBytes)
+        observedError = null
+        streamStarting = true
+        if (!InAppPlaybackSession.start(this, start)) return false
+        InAppPlaybackSession.attachPlayerView(view)
+        armStartTimeout()
+        updateControls()
         return true
     }
 
@@ -1539,6 +1613,9 @@ class PlayerActivity : Activity() {
         if (!InAppPlaybackSession.start(this, intent)) {
             Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_LONG).show(); return
         }
+        // Keep the activity intent on the picked link (like a channel switch), so a recreation or a process
+        // restore continues it instead of the first link.
+        setIntent(intent)
         InAppPlaybackSession.attachPlayerView(view)
         armStartTimeout()
         updateControls()
@@ -2129,6 +2206,14 @@ class PlayerActivity : Activity() {
             return listOf(0.2, 0.4, 0.6, 0.8).map { share -> Math.round(lengthMs * share / step) * step }
                 .filter { it >= step && it <= lengthMs - 60_000L }.distinct()
         }
+
+        /**
+         * Whether a (re)created player keeps the shared session instead of starting its intent: the mini-player
+         * reopening ([reuseSession]), or any recreation while the session is live. A recreation must not compare
+         * intents: after an in-player switch the session plays the picked link, which the first intent does not name.
+         */
+        internal fun shouldReuseSession(hasActive: Boolean, reuseSession: Boolean, recreated: Boolean): Boolean =
+            hasActive && (reuseSession || recreated)
 
         /** "10m", "1h", "1h 25m". */
         internal fun jumpLabel(atMs: Long): String {

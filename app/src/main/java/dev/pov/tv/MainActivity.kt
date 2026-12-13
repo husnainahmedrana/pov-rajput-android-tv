@@ -29,6 +29,16 @@ import kotlin.math.roundToInt
 import java.util.Calendar
 import java.util.concurrent.Executors
 
+/**
+ * The category the TV Guide actually shows for [requested]: a hidden (or unknown) category is never shown.
+ * Falls back to All channels (""), or to the first shown category when the source asks for a category.
+ */
+internal fun guideShownGenre(requested: String, shown: List<String>, needsGenre: Boolean): String = when {
+    requested in shown -> requested
+    needsGenre -> shown.firstOrNull().orEmpty()
+    else -> ""
+}
+
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class MainActivity : Activity() {
     private lateinit var store: SecureStore
@@ -114,13 +124,27 @@ class MainActivity : Activity() {
         java.util.concurrent.PriorityBlockingQueue<Runnable>(), backgroundThreads)
     // Feature artwork never waits behind a page full of shelf thumbnails.
     private val featureImages = Executors.newFixedThreadPool(2, backgroundThreads)
+    private val neighbourImages = Executors.newFixedThreadPool(2, backgroundThreads)
+    @Volatile private var neighbourKeys = emptySet<String>()
     private val metadataWorker = Executors.newSingleThreadExecutor()
     /** IMDb scores have their own thread: a slow IMDb answer never holds up the cast or other details work. */
     private val imdbWorker = Executors.newSingleThreadExecutor()
     private val cloudArtwork = mutableMapOf<String, MediaItemData?>()
     private val artworkTrimmer by lazy { ArtworkTrimmer(window.decorView) }
+    private val heroArtShown = LruCache<String, Boolean>(24)
+    private val heroArtKept = LruCache<String, Bitmap>(HERO_ART_KEPT)
     private val bitmapCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt().coerceIn(18 * 1024 * 1024, 64 * 1024 * 1024)) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        override fun create(key: String): Bitmap? = heroArtKept.remove(key)
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            if (evicted) synchronized(heroArtShown) {
+                if (heroArtShown.get(key) != null) heroArtKept.put(key, oldValue)
+            }
+        }
+    }
+    private fun clearHeroArt() = synchronized(heroArtShown) {
+        heroArtShown.evictAll()
+        heroArtKept.evictAll()
     }
     private var authorization: DeviceAuthorizationDialog? = null
     private var apiKeyDialog: ApiKeyDialog? = null
@@ -135,7 +159,10 @@ class MainActivity : Activity() {
     private data class RetainedPage(val children: List<View>, val padding: IntArray, val home: Boolean, val generation: Int,
         val heroVisibility: Int, val heroHeight: Int, val heroArt: android.graphics.drawable.Drawable?, val heroAddress: String?, val revision: String,
         val sources: Boolean, val feature: Boolean, val heroKey: String?,
-        val visibleArtwork: Map<ImageView, android.graphics.drawable.Drawable>)
+        val visibleArtwork: Map<ImageView, android.graphics.drawable.Drawable>,
+        // The show page's focused-episode state, saved with the page and restored with it (PR #54).
+        val episodeTarget: PlaybackIdentity?, val focusedEpisode: EpisodeData?, val episodeActions: ViewGroup?,
+        val episodeDownTarget: View?, val episodeTabs: View?, val detailsPlayButton: TextView?)
     private data class NavigationSnapshot(val screen: () -> Unit, val focus: TvFocusSnapshot, val destination: String, val retained: RetainedPage?)
     private var pageSequence = 0
     private val pendingLoads = mutableMapOf<Int, Int>()
@@ -183,9 +210,14 @@ class MainActivity : Activity() {
     private var playingIptv = false
     /** The live channel's TV guide (JSON: t = title, s/e = start/stop ms) handed to the player with the next play. */
     private var playingGuide = ""
+    /** The channel behind [playingGuide] (IPTV account and channel id), so a player opened before the guide landed can ask for it. */
+    private var playingGuideAccount = ""
+    private var playingGuideChannel = ""
     /** The IPTV source's name for the player ("IPTV · uncrustable"). */
     private var playingSourceName = ""
     private val guidePool by lazy { java.util.concurrent.Executors.newFixedThreadPool(4) }
+    /** Channel cards re-read their guide on this when the programme on now ends, so a card left on screen moves on. */
+    private val cardGuideHandler = Handler(Looper.getMainLooper())
     /** MediaFlowProxy.Origin of the link being started (add-on, serving debrid, Usenet), for the proxy route. */
     private var playingOrigin = ""
     /** Subtitles the playing link's add-on sent with it, handed to the player. */
@@ -348,6 +380,8 @@ class MainActivity : Activity() {
         }
         applyMetadataLanguage()
         PlayerShowInfo.tmdb = { if (publicPreview) null else store.get(TMDB_KEY).takeIf { it.isNotBlank() }?.let { TmdbCatalog(this, it, tmdbRegion()) } }
+        // A live player that opened before its guide landed asks for it here and shows Now/Next when it arrives.
+        PlayerShowInfo.liveGuide = { account, channel -> iptv.guideJson(account, channel).takeIf { it.isNotBlank() } }
         // Usenet searches in the audio language: the language and the title in it (TMDB, with the viewer's key).
         val appContext = applicationContext; val secure = store
         dev.pov.tv.data.UsenetSearch.audioLanguage = { AudioPreferences(appContext).language }
@@ -602,12 +636,16 @@ class MainActivity : Activity() {
         // The player (or another app) is in front: keep only the pictures on screen, so playback has the memory.
         artworkTrimmer.stopped = true
         bitmapCache.evictAll()
+        clearHeroArt()
         super.onStop()
     }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         @Suppress("DEPRECATION")
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            bitmapCache.trimToSize(bitmapCache.maxSize() / 2)
+            clearHeroArt()
+        }
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -626,9 +664,12 @@ class MainActivity : Activity() {
         searchDialog?.dismiss(); authorization?.dismiss(); apiKeyDialog?.dismiss(); miniPlayer?.let(InAppPlaybackSession::detachPlayerView)
         InAppPlaybackSession.removeListener(playbackChanged)
         StreamChoices.searcher = null
-        PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null
-        rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null)
+        PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null; PlayerShowInfo.liveGuide = null
+        rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null); cardGuideHandler.removeCallbacksAndMessages(null)
+        guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
         worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        clearHeroArt()
+        neighbourImages.shutdownNow()
         super.onDestroy()
     }
     @Deprecated("Android TV Back handling") override fun onBackPressed() {
@@ -643,10 +684,12 @@ class MainActivity : Activity() {
         // rows are right there instead of one or more presses away in the menu.
         if (flix && DeviceLayout.tv && backStack.isEmpty()) {
             val inMenu = navigationViews.values.any { it.hasFocus() }
-            if (destination != "home") { openHomeContent(); return }
+            if (destination != "home") { if (onLinksPage) startOver.cancel(); openHomeContent(); return }
             if (!inMenu && openMenu()) return
         }
         if (backStack.isNotEmpty()) {
+            // Back off the link list without picking a link cancels Start over: the next ordinary Play resumes.
+            if (onLinksPage) startOver.cancel()
             val saved = backStack.removeLast(); current = saved.screen; destination = saved.destination
             pendingFocus = saved.focus
             // A page redrawn below sets this again when it is the link list.
@@ -888,9 +931,17 @@ class MainActivity : Activity() {
             if (direction != null && body.hasFocus() && (direction == View.FOCUS_DOWN || direction == View.FOCUS_UP)) {
                 if (!DeviceLayout.tv || isHome) return focusController.move(direction)
                 return focusController.move(direction) { focused, target ->
-                    // Keep the controller's row choice and restore the chip within that row.
+                    // Keep the controller's row choice and restore the chip (or the guide's time) within that row.
                     val targetTag = target.tag as? String
-                    if ((direction == View.FOCUS_DOWN && targetTag?.startsWith("season:") == true) ||
+                    val focusedTag = focused.tag as? String
+                    if (focusedTag?.startsWith("guide:") == true && targetTag?.startsWith("guide:") == true) {
+                        // Down or Up between channels keeps the selected time, not the row's first programme.
+                        val time = guideFocusTime.takeIf { it > 0 } ?: focusedTag?.substringAfterLast(':')?.toLongOrNull()
+                        val cells = target.parent as? ViewGroup
+                        val match = if (time == null || cells == null) null
+                            else guideCellAtTime((0 until cells.childCount).map(cells::getChildAt), time)
+                        match ?: target
+                    } else if ((direction == View.FOCUS_DOWN && targetTag?.startsWith("season:") == true) ||
                         (direction == View.FOCUS_UP && targetTag?.startsWith("addon-season:") == true)) {
                         val episodes = generateSequence(focused) { it.parent as? View }
                             .filterIsInstance<ShowSeasonEpisodes>().firstOrNull()
@@ -950,7 +1001,8 @@ class MainActivity : Activity() {
         // The flix layout keeps a full-screen living backdrop behind every row.
         shellRoot.addView(heroBackdrop, FrameLayout.LayoutParams(-1, if (flix) -1 else dp(325)))
         scroller = TvScrollView(this) { !(flix && featurePage) }.apply { isFillViewport = true; isVerticalScrollBarEnabled = false; clipChildren = false; clipToPadding = false }
-        body = CullingLinearLayout(this, resources.displayMetrics.heightPixels / 2).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
+        val shelves = CullingLinearLayout(this, resources.displayMetrics.heightPixels / 2).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
+        body = shelves
         scroller.addView(body)
         focusController = TvFocusController(body, scroller, ::placeFlixRow) {
             val rect = android.graphics.Rect()
@@ -961,12 +1013,22 @@ class MainActivity : Activity() {
             statusScrim?.alpha = (y / dp(40).toFloat()).coerceIn(0f, 1f)
             // On the phone the banner and its copy scroll away with the page.
             // The link list's art stays put behind the list.
-            if (flix && DeviceLayout.tv) featureHero()?.translationY = y.toFloat() else if (!sourcesPage) placePhoneBanner(y)
+            if (flix && DeviceLayout.tv) {
+                val hero = featureHero()
+                hero?.translationY = y.toFloat()
+                shelves.shelfClipTop = if (hero == null) Int.MIN_VALUE else y + featureCopyBottom()
+            } else if (!sourcesPage) placePhoneBanner(y)
             // The phone's trailer scrolls with the banner and stops by itself once it is off screen.
             if (DeviceLayout.tv) heroTrailer?.stop()
             body.removeCallbacks(trailerAfterScroll); body.postDelayed(trailerAfterScroll, 400)
             body.invalidate()
             checkAutoMore()
+        }
+        if (DeviceLayout.tv) shelves.viewTreeObserver.addOnPreDrawListener {
+            val hero = if (flix) featureHero() as? LayoutBoundaryFrame else null
+            hero?.flushPendingLayout()
+            shelves.shelfClipTop = if (hero == null) Int.MIN_VALUE else scroller.scrollY + featureCopyBottom()
+            true
         }
         val layout = theme.layout
         shellRoot.addView(scroller, FrameLayout.LayoutParams(-1, -1).apply {
@@ -1105,6 +1167,8 @@ class MainActivity : Activity() {
         if (target.key == "search" || target.key == "nowplaying") target.screen()
         else {
             if (target.key != "home") retainHome()
+            // Switching destination abandons the link list, so a pending Start over no longer applies.
+            startOver.cancel()
             destination = target.key; backStack.clear(); iptvOnly.clear(); current = target.screen; onLinksPage = false; updateCastButton(); current(); refreshNavigation()
             // The chosen page takes focus and the menu tucks away; pages still loading claim it when ready.
             if (flix && DeviceLayout.tv) body.post { if (!focusController.first()) wantsContentFocus = true }
@@ -1271,7 +1335,7 @@ class MainActivity : Activity() {
         isHome, generation, heroBackdrop.visibility, heroBackdrop.layoutParams.height, currentBackdrop(), backdropArt.tag as? String,
         pageRevision(), sourcesPage, featurePage, backdropArt.getTag(R.id.pov_backdrop_key) as? String,
         if (DeviceLayout.tv && !isHome && destination in BROWSE_KEYS && backStack.isEmpty()) artworkTrimmer.captureVisible(body)
-        else emptyMap())
+        else emptyMap(), episodeTarget, focusedEpisode, episodeActions, episodeDownTarget, episodeTabs, detailsPlayButton)
     private fun restorePage(cached: RetainedPage) {
         stopGuidePreview()
         homeTrailerFocus = null
@@ -1281,6 +1345,11 @@ class MainActivity : Activity() {
         backdropDestination = destination
         statusBubble?.end()
         generation = cached.generation; resolvingGeneration = null; isHome = cached.home; featurePage = cached.feature; flixScrollTarget = -1
+        // The retained page's own focused episode again: a page visited in between overwrote these shared fields.
+        episodeTarget = cached.episodeTarget; focusedEpisode = cached.focusedEpisode; episodeActions = cached.episodeActions
+        episodeDownTarget = cached.episodeDownTarget; episodeTabs = cached.episodeTabs; detailsPlayButton = cached.detailsPlayButton
+        (body as? CullingLinearLayout)?.shelfClipTop = Int.MIN_VALUE
+        neighbourKeys = emptySet()
         focusController.reset(); body.removeAllViews()
         body.animate().cancel(); body.alpha = 1f; body.translationY = 0f
         body.setPadding(cached.padding[0], cached.padding[1], cached.padding[2], cached.padding[3])
@@ -1358,6 +1427,8 @@ class MainActivity : Activity() {
         heroTrailer?.stop()
         statusBubble?.end()
         generation = ++pageSequence; resolvingGeneration = null; isHome = false; featurePage = false; pageTrailersOff = false; wantsContentFocus = true; flixScrollTarget = -1
+        (body as? CullingLinearLayout)?.shelfClipTop = Int.MIN_VALUE
+        neighbourKeys = emptySet()
         featureHandler.removeCallbacksAndMessages(null); featureShown = null
         // Nested screens can keep their title's art, but a new destination starts with a clean layer.
         if (flix && DeviceLayout.tv && backdropDestination != destination) resetBackdrop() else backdropRequest++
@@ -1434,12 +1505,7 @@ class MainActivity : Activity() {
                 if (shelf.items.isNotEmpty()) {
                     mediaRow(shelfTitle(shelf.title), shelf.items, seeAll = if (rowPageable(shelf.id)) ({ navigate { rowGrid(shelf) } }) else null)
                     if (topTenPending) { topTenPending = false; topOrder.forEach(::topTen) }
-                } else {
-                    body.addView(button("${shelfTitle(shelf.title)}  ›") { navigate { shelfGrid(shelfTitle(shelf.title), shelf.items) } }
-                        .apply { tag = "shelf:${shelf.title}" }, margin(-1, 40, top = 10, bottom = 7))
-                    body.addView(text(if (shelf.unavailable) getString(R.string.t_this_catalog_is_temporarily_unavailable) else getString(R.string.t_no_titles_returned_for_this_catalog), 13, muted))
-                    if (shelf.unavailable) body.addView(button(getString(R.string.t_retry_x, shelfTitle(shelf.title))) { home() }, margin(240, 38, bottom = 10))
-                }
+                } else unavailableShelf(id, shelf)
             }
             if (topTenPending) topOrder.forEach(::topTen)
             (topBefore.values.flatten() + waiting).forEach(::topTen)
@@ -1473,6 +1539,55 @@ class MainActivity : Activity() {
             if (ready != null) { render(ready); focusAfterRender(id) }
             else read(id, { homeShelves().also { if (!publicPreview) shelfCache.save(revision, it) } }) { shelves -> render(shelves) }
         }
+    }
+
+    /**
+     * One empty Home row in its own slot, where it sits on the page. Its Retry asks only that row's catalog
+     * again ([rowPage]) and fills the slot in place: Home is not rebuilt, so the scroll place and every other
+     * row stay as they were. A catalog that still fails keeps the slot and its Retry, ready to press again.
+     */
+    private fun unavailableShelf(id: Int, shelf: CatalogApi.HomeShelf) {
+        val slot = column()
+        body.addView(slot, margin(-1, -2))
+        slot.addView(text(shelfTitle(shelf.title), theme.layout.sectionTitleSizeSp, ink, true)
+            .apply { tag = "shelf:${shelf.title}" }, margin(-1, 40, top = 10, bottom = 7))
+        slot.addView(text(if (shelf.unavailable) getString(R.string.t_this_catalog_is_temporarily_unavailable) else getString(R.string.t_no_titles_returned_for_this_catalog), 13, muted))
+        if (!shelf.unavailable) return
+        val retryLabel = getString(R.string.t_retry_x, shelfTitle(shelf.title))
+        var retrying = false
+        lateinit var retry: TextView
+        retry = button(retryLabel) {
+            if (!retrying) {
+                retrying = true; retry.text = getString(R.string.t_loading_2)
+                read(id, { runCatching { rowPage(shelf.id, 1, 0) } }) { outcome ->
+                    retrying = false
+                    val items = outcome.getOrNull()
+                    if (items == null) { retry.text = retryLabel; return@read }
+                    slot.removeAllViews()
+                    if (items.isEmpty()) {
+                        slot.addView(text(shelfTitle(shelf.title), theme.layout.sectionTitleSizeSp, ink, true)
+                            .apply { tag = "shelf:${shelf.title}" }, margin(-1, 40, top = 10, bottom = 7))
+                        val empty = text(getString(R.string.t_no_titles_returned_for_this_catalog), 13, muted)
+                        slot.addView(empty)
+                        if (DeviceLayout.tv) {
+                            empty.isFocusable = true
+                            empty.requestFocus()
+                        }
+                        return@read
+                    }
+                    mediaRow(shelfTitle(shelf.title), items, slot,
+                        seeAll = if (rowPageable(shelf.id)) ({ navigate { rowGrid(shelf.copy(items = items, unavailable = false)) } }) else null)
+                    if (DeviceLayout.tv) body.post { firstShelfFocusable(slot)?.requestFocus() }
+                }
+            }
+        }
+        slot.addView(retry, margin(240, 38, bottom = 10))
+    }
+
+    private fun firstShelfFocusable(view: View): View? {
+        if (view.isFocusable && view.visibility == View.VISIBLE) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) firstShelfFocusable(view.getChildAt(index))?.let { return it }
+        return null
     }
 
     private val shelfCache by lazy { HomeShelfCache(java.io.File(filesDir, "home_shelves.json")) }
@@ -1597,6 +1712,7 @@ class MainActivity : Activity() {
                 val chosen = addon.catalogs.firstOrNull { CatalogAddons.rowId(addon, it) == id } ?: throw IllegalStateException(getString(R.string.t_this_catalog_was_removed))
                 catalogAddons.items(addon, chosen, skip)
             }
+            id == ROW_CINEMAS -> tmdb?.nowPlaying() ?: throw IllegalStateException(getString(R.string.t_this_catalog_is_temporarily_unavailable))
             else -> emptyList()
         }
     }
@@ -1622,29 +1738,47 @@ class MainActivity : Activity() {
      */
     private fun endlessMore(host: LinearLayout, next: () -> Unit) {
         val marker = View(this).apply { isFocusable = false; tag = "endless-more" }
-        marker.setOnClickListener { host.removeView(marker); next() }
+        // The marker stays (disabled) while its page loads, so a failed load leaves the grid end in place for
+        // Try again to retry the same page; the next successful page replaces it with a fresh marker.
+        marker.setOnClickListener {
+            if (!marker.isEnabled) return@setOnClickListener
+            marker.isEnabled = false
+            next()
+        }
+        for (index in host.childCount - 1 downTo 0) {
+            if (host.getChildAt(index).tag == "endless-more") host.removeViewAt(index)
+        }
         host.addView(marker, LinearLayout.LayoutParams(-1, dp(1)))
         autoMore(marker)
     }
 
     /** "See all" for a Home row: its whole catalog, a page at a time, loading on as it is scrolled. */
-    private fun rowGrid(shelf: CatalogApi.HomeShelf) {
-        current = { rowGrid(shelf) }; val id = page(shelfTitle(shelf.title))
+    private fun rowGrid(shelf: CatalogApi.HomeShelf, saved: RowGridPaging.Snapshot? = null) {
+        val paging = saved?.let(RowGridPaging::restored) ?: RowGridPaging()
+        current = { rowGrid(shelf, saved) }
+        val id = page(shelfTitle(shelf.title))
         val host = column(); body.addView(host)
-        val seen = mutableSetOf<String>()
+        // Rebuilds from Back go through `current`, so remember each loaded page there (as similarTitlesPage does):
+        // leaving while a later page loads drops the kept page, and the grid must not start again at page one.
+        fun remember() { val snapshot = paging.snapshot(); current = { rowGrid(shelf, snapshot) } }
         /** [pressed]: the button had focus (pressed, or reached before the page loaded), so focus moves on to the new titles. */
         fun more(page: Int, skip: Int, pressed: Boolean = false) {
-            read(id, { rowPage(shelf.id, page, skip) }) { items ->
-                val fresh = items.filter { seen.add(it.type + it.imdbId) }
-                if (page == 1 && fresh.isEmpty()) { mediaGrid(shelf.items, host = host); focusAfterRender(id); return@read }
+            read(id, { rowPage(shelf.id, page, skip) }, retrySameLoad = page > 1) { items ->
+                val fresh = paging.accept(page, skip, items)
+                if (page == 1 && fresh.isEmpty()) { mediaGrid(shelf.items, host = host); remember(); focusAfterRender(id); return@read }
                 val before = host.childCount
                 if (fresh.isNotEmpty()) mediaGrid(fresh, host = host)
+                remember()
                 if (page == 1) focusAfterRender(id)
                 else if (pressed) (host.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
                 if (fresh.isNotEmpty()) endlessMore(host) { more(page + 1, skip + items.size) }
             }
         }
-        more(1, 0)
+        if (saved != null) {
+            if (paging.items.isEmpty()) mediaGrid(shelf.items, host = host) else mediaGrid(paging.items, host = host)
+            focusAfterRender(id)
+            if (paging.hasMore) endlessMore(host) { more(paging.nextPage, paging.nextSkip) }
+        } else more(1, 0)
     }
 
     /** Settings → Home rows: order and switch off the rows after Top 10, and manage catalog add-ons. */
@@ -1882,7 +2016,9 @@ class MainActivity : Activity() {
     // ---- IPTV: M3U playlists and Xtream logins, as add-ons inside the app (data/Iptv.kt) ----
 
     private val iptv by lazy { Iptv({ IptvAccounts(store).load() }, java.io.File(cacheDir, "iptv"), switchedOn = { iptvOn() },
-        vodOn = { IptvAccounts.vodOn(store) }, prober = dev.pov.tv.data.IptvFileProbe, readFiles = { store.get(IptvAccounts.READ_FILES) != "false" }) }
+        vodOn = { IptvAccounts.vodOn(store) }, prober = dev.pov.tv.data.IptvFileProbe, readFiles = { store.get(IptvAccounts.READ_FILES) != "false" },
+        // A refreshed channel list renames its groups too: the saved Live TV categories follow it.
+        onGroups = { account, groups -> catalogAddons.refreshLiveGenres(account.id, Iptv.LIVE_CATALOG, groups) }) }
     /** The IPTV Live TV switch (films and shows have their own, [IptvAccounts.vodOn]). */
     private fun iptvOn() = IptvAccounts.liveOn(store)
 
@@ -2141,7 +2277,7 @@ class MainActivity : Activity() {
             toggleFavouriteCategory(addon, catalog, genre); changed()
         }
 
-    // ---- Hidden channels (hold OK → Hide channel), per source; brought back from the category picker ----
+    // ---- Hidden channels (hold OK → Hide channel), per source; brought back from the category picker, the Cards row, or the channel's own hold menu ----
     private fun hiddenChannels(addon: CatalogAddon): Set<String> =
         (livePrefs.getString("hidden-channels:${addon.id}", "") ?: "").split('\n').filter { it.isNotBlank() }.toSet()
     private fun hiddenChannelNames(addon: CatalogAddon): Map<String, String> = try {
@@ -2153,6 +2289,10 @@ class MainActivity : Activity() {
         livePrefs.edit().putString("hidden-channels:${addon.id}", (hiddenChannels(addon) + channel.id).joinToString("\n"))
             .putString("hidden-channel-names:${addon.id}", names.toString()).apply()
         toast(getString(R.string.live_channel_hidden, channel.name)); changed()
+    }
+    private fun showChannel(addon: CatalogAddon, channel: LiveChannel, changed: () -> Unit) {
+        livePrefs.edit().putString("hidden-channels:${addon.id}", (hiddenChannels(addon) - channel.id).joinToString("\n")).apply()
+        toast(getString(R.string.live_category_shown, channel.name)); changed()
     }
     private fun unhideChannels(addon: CatalogAddon, changed: () -> Unit) {
         val hidden = hiddenChannels(addon).toList(); if (hidden.isEmpty()) return
@@ -2181,7 +2321,9 @@ class MainActivity : Activity() {
         if (sources.isEmpty()) { body.addView(text(getString(R.string.live_none), 14, muted)); focusAfterRender(id); return }
         val saved = livePrefs.getString("source", "")
         // Favourite channels (from any source) are their own entry in the sources row: index LIVE_FAVOURITES shows them.
+        // Hidden channels stay in the stored favourites (unhiding brings them back) but are not shown here.
         val favourites = favouriteChannels().mapNotNull { favourite -> sources.firstOrNull { it.first.id == favourite.addonId }?.let { it.first to favourite.channel } }
+            .filter { (owner, channel) -> channel.id !in hiddenChannels(owner) }
         // Favourite categories whose source is still on: each with the source's index. Read again whenever Favourites
         // is shown, so a category added on this page is there without leaving Live TV.
         fun readFavouriteCats() = favouriteCategories().mapNotNull { favourite ->
@@ -2193,6 +2335,8 @@ class MainActivity : Activity() {
             source >= 0 -> source.coerceIn(0, sources.lastIndex)
             else -> sources.indexOfFirst { (addon, catalog) -> "${addon.id}:${catalog.id}" == saved }.coerceIn(0, sources.lastIndex)
         }
+        // The source to return to from Favourites: the saved one, else the first. Updated on entering Favourites.
+        var favouritesFrom = sources.indexOfFirst { (addon, catalog) -> "${addon.id}:${catalog.id}" == saved }.coerceIn(0, sources.lastIndex)
         // Opened from the menu: the category last watched in this source comes back.
         fun genreMemory(at: Int) = "genre:${sources[at].first.id}:${sources[at].second.id}"
         var chosen = genre ?: (if (index >= 0) livePrefs.getString(genreMemory(index), "").orEmpty() else "")
@@ -2240,7 +2384,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (id != generation || ask != load || isDestroyed) return@runOnUiThread
                     gridHost.removeAllViews()
-                    result.onSuccess { first -> fillChannelGrid(gridHost, addon, catalog, genre, first, id) }
+                    result.onSuccess { first -> fillChannelGrid(gridHost, addon, catalog, genre, first, id) { ask == load } }
                         .onFailure { error -> gridHost.addView(text(uiErrorMessage(error as? Exception ?: Exception(error)), 14, Color.rgb(255, 185, 170)), margin(-1, -2, top = 12)) }
                     focusAfterRender(id)
                 }
@@ -2389,6 +2533,11 @@ class MainActivity : Activity() {
             if (hiddenCount > 0) row.addView(button(getString(R.string.live_hidden_categories, hiddenCount)) {
                 unhideCategories(owner0, catalog) { livePage(index, chosen) }
             }.apply { tag = "live-hidden-genres" }, margin(-2, 36, right = 8))
+            // A short category list never shows the picker, so its hidden channels are brought back here.
+            val hiddenChannelCount = hiddenChannels(owner0).size
+            if (hiddenChannelCount > 0) row.addView(button(getString(R.string.live_hidden_channels, hiddenChannelCount)) {
+                unhideChannels(owner0) { livePage(index, chosen) }
+            }.apply { tag = "live-hidden-channels" }, margin(-2, 36, right = 8))
         }
         // The top row: one chip per source (an add-on with several lists is one chip; its lists are picked below).
         val groups = sources.indices.groupBy { sources[it].first.id }.values.toList()
@@ -2406,13 +2555,18 @@ class MainActivity : Activity() {
             }
         }
         favouritesChip = button(favouritesLabel()) {
-            if (index == LIVE_FAVOURITES) return@button
+            if (index == LIVE_FAVOURITES) {
+                // OK on the selected chip goes back to its source, so Favourites is never a dead end.
+                selectSource(favouritesFrom); return@button
+            }
+            favouritesFrom = index
             index = LIVE_FAVOURITES; chosen = ""
             livePrefs.edit().putString("source", "favourites").apply()
             refreshChips()
             showCategories(); loadGrid()
         }.apply { tag = "live-favourites" }.also { header.addView(it, margin(-2, 38)) }
-        if (sources.size > 1) groups.forEach { group ->
+        // One source needs its chip too once Favourites (always shown) holds anything: it is the way back.
+        if (sources.size > 1 || favourites.isNotEmpty() || favouriteCats.isNotEmpty()) groups.forEach { group ->
             val owner = sources[group[0]].first
             val chip = button(label(groupName(group), index in group)) {
                 if (index in group) return@button
@@ -2527,13 +2681,12 @@ class MainActivity : Activity() {
     }
 
     /** The channel grid, LIVE_PAGE cards at a time; the add-on is asked for its next page only once those run out. */
-    private fun fillChannelGrid(host: LinearLayout, addon: CatalogAddon, catalog: AddonCatalog, genre: String, first0: List<LiveChannel>, id: Int) {
+    private fun fillChannelGrid(host: LinearLayout, addon: CatalogAddon, catalog: AddonCatalog, genre: String, first0: List<LiveChannel>, id: Int, stillCurrent: () -> Boolean) {
         val hidden = hiddenChannels(addon)
-        val first = first0.filter { it.id !in hidden }
-        if (first.isEmpty()) { host.addView(text(getString(R.string.live_no_channels), 14, muted), margin(-1, -2, top = 16)); return }
-        val all = first.toMutableList(); val seen = first.map { it.id }.toMutableSet()
+        val pager = LiveChannelPager(hidden)
+        val all = pager.accept(first0).toMutableList()
         liveListing = { all.map { addon to it } }
-        var shown = 0; var exhausted = false; var auto = false
+        var shown = 0; var exhausted = pager.exhausted; var auto = false
         val more = button(getString(R.string.live_more_channels)) {}.apply { tag = "live-more" }
         fun showNext() {
             host.removeView(more)
@@ -2545,18 +2698,44 @@ class MainActivity : Activity() {
             shown = minOf(all.size, shown + LIVE_PAGE)
             if (shown < all.size || !exhausted) host.addView(more, margin(200, 42, top = 18))
         }
-        more.setOnClickListener {
-            if (shown < all.size) { showNext(); return@setOnClickListener }
+        // Asks for pages until one brings a visible channel or the list ends: a page of only hidden channels is
+        // not the end of the list, so it must not stop the grid (PR #53).
+        fun fetchMore(initial: Boolean, loading: View?) {
             more.isEnabled = false
             worker.execute {
-                val next = runCatching { addonContent.channels(addon, catalog, genre, all.size + hidden.size) }.getOrDefault(emptyList()).filter { seen.add(it.id) && it.id !in hidden }
+                var failed = false
+                val found = mutableListOf<LiveChannel>()
+                while (found.isEmpty() && !pager.exhausted) {
+                    val page = runCatching { addonContent.channels(addon, catalog, genre, pager.fetched) }.getOrNull()
+                    if (page == null) { failed = true; break }
+                    found += pager.accept(page)
+                }
                 runOnUiThread {
-                    if (id != generation || isDestroyed) return@runOnUiThread
+                    // Switching category, source or Favourites on this same page only bumps the load counter, not
+                    // the page generation, so a late page for the old category must not land in the new grid.
+                    if (id != generation || !stillCurrent() || isDestroyed) return@runOnUiThread
                     more.isEnabled = true
-                    if (next.isEmpty()) { exhausted = true; host.removeView(more); toast(getString(R.string.live_no_more_channels)) }
-                    else { all += next; showNext() }
+                    exhausted = pager.exhausted
+                    if (loading != null) host.removeView(loading)
+                    if (failed) {
+                        auto = false
+                        if (more.parent == null) host.addView(more, margin(200, 42, top = 18))
+                        if (initial && DeviceLayout.tv) more.requestFocus()
+                        toast(getString(R.string.live_more_failed))
+                    } else if (found.isEmpty()) {
+                        if (initial) host.addView(text(getString(R.string.live_no_channels), 14, muted), margin(-1, -2, top = 16))
+                        else { host.removeView(more); toast(getString(R.string.live_no_more_channels)) }
+                    } else {
+                        all += found
+                        showNext()
+                        if (initial && DeviceLayout.tv) (0 until host.childCount).map(host::getChildAt).firstOrNull { it.tag == "media-grid-row" }?.let { (it as? ViewGroup)?.getChildAt(0)?.requestFocus() }
+                    }
                 }
             }
+        }
+        more.setOnClickListener {
+            if (shown < all.size) { showNext(); return@setOnClickListener }
+            fetchMore(initial = false, loading = null)
         }
         // Endless scroll: reaching the last row of cards loads the next page by itself.
         val watch = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, focused ->
@@ -2571,7 +2750,13 @@ class MainActivity : Activity() {
             override fun onViewAttachedToWindow(view: View) = Unit
             override fun onViewDetachedFromWindow(view: View) { view.viewTreeObserver.removeOnGlobalFocusChangeListener(watch) }
         })
-        showNext()
+        if (all.isNotEmpty()) showNext()
+        else if (pager.exhausted) host.addView(text(getString(R.string.live_no_channels), 14, muted), margin(-1, -2, top = 16))
+        else {
+            val loading = text(getString(R.string.t_loading_2), 13, muted)
+            host.addView(loading, margin(-1, -2, top = 12))
+            fetchMore(initial = true, loading = loading)
+        }
     }
 
     /** Search channels: asks for a name (the TV keyboard's mic works here), offering the last few searches. */
@@ -2602,7 +2787,8 @@ class MainActivity : Activity() {
 
     /**
      * Channels matching [query] in every live source at once. Each source is asked through its own search (which can
-     * find channels not yet on screen); a source without search, or one that ignores it, is filtered by name instead.
+     * find channels not yet on screen), following every search page so the count is the true total; a source without
+     * search, or one that ignores it, is filtered by name instead.
      */
     private fun liveSearchPage(query: String) {
         current = { liveSearchPage(query) }
@@ -2615,19 +2801,28 @@ class MainActivity : Activity() {
             val pool = java.util.concurrent.Executors.newFixedThreadPool(sources.size.coerceIn(1, 6))
             try {
                 sources.map { (addon, catalog) -> pool.submit(java.util.concurrent.Callable {
-                    val searched = runCatching { addonContent.channels(addon, catalog, search = query) }.getOrDefault(emptyList())
-                    val found = searched.filter { LiveSearch.matches(it.name, query) }.ifEmpty {
-                        runCatching { addonContent.channels(addon, catalog) }.getOrDefault(emptyList()).filter { LiveSearch.matches(it.name, query) }
-                    }
-                    Triple(addon, catalog, found)
+                    Triple(addon, catalog, runCatching { addonContent.searchChannels(addon, catalog, query, hiddenIds = hiddenChannels(addon)) }.getOrDefault(emptyList()))
                 }) }.mapNotNull { runCatching { it.get(25, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() }
             } finally { pool.shutdownNow() }
         }) { groups ->
             val hits = groups.filter { it.third.isNotEmpty() }
             if (hits.isEmpty()) { body.addView(text(getString(R.string.live_search_none, query), 14, muted), margin(-1, -2, top = 12)); return@read }
             hits.forEach { (addon, catalog, found) ->
-                body.addView(text("${catalog.name}  ·  ${found.size}", theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 2))
-                channelGrid(body, addon, found.take(LIVE_PAGE))
+                val section = column()
+                body.addView(section, margin(-1, -2, top = 14, bottom = 2))
+                section.addView(text("${catalog.name}  ·  ${found.size}", theme.layout.sectionTitleSizeSp, ink, true))
+                var shown = 0
+                val more = button(getString(R.string.live_more_channels)) {}.apply { tag = "live-search-more" }
+                fun showNext() {
+                    section.removeView(more)
+                    val before = section.childCount
+                    channelGrid(section, addon, found.subList(shown, minOf(found.size, shown + LIVE_PAGE)))
+                    if (shown > 0) (section.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
+                    shown = minOf(found.size, shown + LIVE_PAGE)
+                    if (shown < found.size) section.addView(more, margin(200, 42, top = 18))
+                }
+                more.setOnClickListener { showNext() }
+                showNext()
             }
         }
     }
@@ -2682,24 +2877,55 @@ class MainActivity : Activity() {
                 addView(fill, LinearLayout.LayoutParams(0, -1, 0f)); addView(rest, LinearLayout.LayoutParams(0, -1, 1f)) }
             inner.addView(now, margin(-1, -2, top = 2))
             inner.addView(bar, margin(-1, 2, top = 3))
-            fun show(list: List<IptvProgramme>) {
-                val time = System.currentTimeMillis()
-                val on = list.firstOrNull { it.start <= time && it.stop > time } ?: return
-                val done = ((time - on.start).toFloat() / (on.stop - on.start)).coerceIn(0.02f, 1f)
-                now.text = on.title; now.visibility = View.VISIBLE
-                noteGuide(addon)
-                (fill.layoutParams as LinearLayout.LayoutParams).weight = done; (rest.layoutParams as LinearLayout.LayoutParams).weight = 1f - done
-                bar.visibility = View.VISIBLE; bar.requestLayout()
+            var held: List<IptvProgramme> = emptyList()
+            val request = generation
+            lateinit var tick: Runnable
+            fun schedule() {
+                cardGuideHandler.removeCallbacks(tick)
+                cardGuideHandler.postDelayed(tick, IptvGuide.nextRefresh(held, System.currentTimeMillis()))
             }
-            val kept = iptv.guideKept(addon.id, channel.id)
-            if (kept.isNotEmpty()) show(kept) else {
-                val request = generation
+            fun show(list: List<IptvProgramme>) {
+                held = list
+                val time = System.currentTimeMillis()
+                val on = IptvGuide.onNow(list, time)
+                if (on == null) {
+                    // Nothing on now (a gap, or the held guide ran out): never leave a finished programme up.
+                    if (now.visibility == View.VISIBLE) { now.text = ""; now.visibility = View.GONE; bar.visibility = View.GONE }
+                } else {
+                    val done = IptvGuide.progress(on, time)
+                    now.text = on.title; now.visibility = View.VISIBLE
+                    noteGuide(addon)
+                    (fill.layoutParams as LinearLayout.LayoutParams).weight = done; (rest.layoutParams as LinearLayout.LayoutParams).weight = 1f - done
+                    bar.visibility = View.VISIBLE; bar.requestLayout()
+                }
+                if (frame.isAttachedToWindow) schedule()
+            }
+            fun fetch() {
                 guidePool.execute {
                     if (request != generation) return@execute
                     val list = runCatching { iptv.guide(addon.id, channel.id) }.getOrDefault(emptyList())
                     if (list.isNotEmpty()) runOnUiThread { if (request == generation && !isDestroyed) show(list) }
                 }
             }
+            // Left on screen, a card looks again when its programme ends (and every so often before that, so the
+            // bar moves): the next programme takes over without the page being rebuilt.
+            tick = object : Runnable {
+                override fun run() {
+                    if (isDestroyed || request != generation || !frame.isAttachedToWindow) return
+                    val time = System.currentTimeMillis()
+                    if (IptvGuide.onNow(held, time) == null && held.none { it.stop > time }) {
+                        // The held guide has run out: clear the finished programme and ask again.
+                        show(emptyList()); fetch()
+                    } else show(held)
+                    schedule()
+                }
+            }
+            frame.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) { if (!isDestroyed && held.isNotEmpty()) show(held) }
+                override fun onViewDetachedFromWindow(view: View) { cardGuideHandler.removeCallbacks(tick) }
+            })
+            val kept = iptv.guideKept(addon.id, channel.id)
+            if (kept.isNotEmpty()) show(kept) else fetch()
         }
         frame.addView(inner, FrameLayout.LayoutParams(-1, -1))
         if (channel.logo.startsWith("https://") || channel.logo.startsWith("http://")) image(logo, channel.logo, cleanLogo = true) { ok -> if (!ok) stand.visibility = View.VISIBLE }
@@ -2715,6 +2941,7 @@ class MainActivity : Activity() {
         frame.setOnClickListener { playChannel(addon, channel) }
         frame.setOnLongClickListener {
             val saved = favouriteChannels()
+            val hidden = channel.id in hiddenChannels(addon)
             holdMenu(channel.name, listOf(
                 getString(if (favourite) R.string.live_unfavourite else R.string.live_favourite) to {
                     saveFavouriteChannels(if (favourite) saved.filterNot { it.addonId == addon.id && it.channel.id == channel.id } else listOf(FavouriteChannel(addon.id, channel)) + saved)
@@ -2722,7 +2949,10 @@ class MainActivity : Activity() {
                     if (destination == "live") current()
                 },
                 getString(R.string.t_streams) to { navigate { showSources(channelTarget(addon, channel), manual = true) } },
-                getString(R.string.live_hide_channel) to { hideChannel(addon, channel) { if (destination == "live") current() } }))
+                getString(if (hidden) R.string.live_show_channel else R.string.live_hide_channel) to {
+                    if (hidden) showChannel(addon, channel) { if (destination == "live") current() }
+                    else hideChannel(addon, channel) { if (destination == "live") current() }
+                }))
             true
         }
         return frame.pressable(radius)
@@ -2731,6 +2961,8 @@ class MainActivity : Activity() {
     // ---- TV Guide: channels down the side, programmes across time, the focused channel previewed top right ----
 
     private var guidePreview: GuidePreview? = null
+    /** While the TV Guide is open: wakes to refresh its programmes, window and now line as time passes. */
+    private var guideTick: Runnable? = null
     /** How far the TV Guide sits up into the page's top margin (dp). */
     private val GUIDE_RAISE = 30
     /** Restarts the guide's preview when the app comes back (the full-screen player had the connection). */
@@ -2756,16 +2988,22 @@ class MainActivity : Activity() {
     private var guideKeys: ((KeyEvent) -> Boolean)? = null
     private fun stopGuidePreview() {
         guidePreview?.stop(); guidePreview = null; guideResume = null; guideBack = null; guideHold = null; guideKeys = null
+        guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
         guideSessionDetach?.invoke(); guideSessionDetach = null
         // Leaving the guide with its channel still playing: the floating mini player takes it over, or (mini player
         // switched off) the channel stops, as Back from the player would have stopped it.
         val guideStream = guideSessionChannel.isNotEmpty() && InAppPlaybackSession.hasActive()
         guideOwnsSession = false
+        // Redrawing the same guide keeps its playing picture in place (the new page reattaches it in showSession):
+        // handing off here would move it to the mini player, or stop it when the mini player is off.
+        if (guideKeepSessionOnRedraw) return
         if (guideStream && !MiniPlayerPreferences(this).enabled) { guideSessionChannel = ""; InAppPlaybackSession.stop() }
         else if (guideStream && ::shellRoot.isInitialized) { guideSessionChannel = ""; updateMiniPlayer() }
     }
     /** Set while the TV Guide is open: holding Back watches the previewed channel full screen (false: nothing previewed). */
     private var guideHold: (() -> Boolean)? = null
+    /** True only while [liveGuidePage] redraws the same guide: [stopGuidePreview] then keeps the playing picture. */
+    private var guideKeepSessionOnRedraw = false
     /** The live channel the guide opened full screen: after Back it keeps playing in the guide's picture. */
     private var guideSessionChannel = ""
     private var pendingGuideChannel = ""
@@ -2783,23 +3021,25 @@ class MainActivity : Activity() {
         /** Null while the guide is being asked; empty when the channel has none. */
         var programmes: List<IptvProgramme>? = null
         var spans: List<Pair<Long, Long>> = emptyList()
+        /** When the programmes were last asked for (0: not yet); guards the open guide's re-asks. */
+        var fetchedAt = 0L
+        @Volatile var fetching = false
     }
 
     private fun liveGuidePage(source: Int, genre: String) {
         val sources = liveSources()
         if (source !in sources.indices) { livePage(); return }
         val (addon, catalog) = sources[source]
-        val chosen = when {
-            genre in catalog.genres -> genre
-            catalog.needsGenre -> catalog.genres.firstOrNull().orEmpty()
-            else -> ""
-        }
+        val chosen = guideShownGenre(genre, shownGenres(addon, catalog), catalog.needsGenre)
         current = { liveGuidePage(source, chosen) }
         destination = "live"; refreshNavigation()
         livePrefs.edit().putString("source", "${addon.id}:${catalog.id}").putString("genre:${addon.id}:${catalog.id}", chosen).apply()
+        val viewKey = "${addon.id}:${catalog.id}:$chosen"
+        // Redrawing this same guide (e.g. the preview-mode button) keeps its playing picture: page() stops the old
+        // preview, but the channel stays with the guide and the new picture takes it over when the rows arrive.
+        guideKeepSessionOnRedraw = viewKey == guideKey && guideSessionChannel.isNotEmpty() && InAppPlaybackSession.hasActive()
         val id = page("")
         val clock = android.text.format.DateFormat.getTimeFormat(this)
-        val viewKey = "${addon.id}:${catalog.id}:$chosen"
         if (viewKey != guideKey) { guideKey = viewKey; guideFocusRow = 0; guideFocusTime = 0L; guideWindowStart = 0L }
         val iptvSource = IptvAccounts.idOf(addon.address) != null
 
@@ -2885,7 +3125,7 @@ class MainActivity : Activity() {
             })
             previewLabel.visibility = if (state == GuidePreview.State.PLAYING) View.GONE else View.VISIBLE
         })
-        stopGuidePreview(); guidePreview = preview
+        stopGuidePreview(); guidePreview = preview; guideKeepSessionOnRedraw = false
         guideBack = { stopGuidePreview(); livePage(source, chosen) }
 
         // Time across (two hours at a time), channels down: the rows scroll beneath the fixed panel.
@@ -2894,9 +3134,9 @@ class MainActivity : Activity() {
         val windowMinutes = 120
         val halfHour = 30 * 60_000L
         val nowAtOpen = System.currentTimeMillis()
-        val earliest = nowAtOpen - nowAtOpen % halfHour
-        val latest = earliest + 24 * 60 * 60_000L
-        if (guideWindowStart < earliest || guideWindowStart > latest) guideWindowStart = earliest
+        var earliest = GuideClock.earliest(nowAtOpen)
+        var latest = GuideClock.latest(earliest)
+        guideWindowStart = GuideClock.slide(guideWindowStart, earliest, latest)
         val pxPerMinute = dp(timeline).toFloat() / windowMinutes
         val timeHeader = LinearLayout(this)
         body.addView(timeHeader, margin(-1, 18, bottom = 2))
@@ -3022,6 +3262,7 @@ class MainActivity : Activity() {
                 }
                 cell.setOnLongClickListener {
                     val favourite = favouriteChannels().any { it.addonId == addon.id && it.channel.id == row.channel.id }
+                    val hidden = row.channel.id in hiddenChannels(addon)
                     holdMenu(row.channel.name, listOf(
                         getString(R.string.live_watch_full) to { guideFocusRow = row.index; openFull(row.channel) },
                         getString(if (favourite) R.string.live_unfavourite else R.string.live_favourite) to {
@@ -3029,7 +3270,10 @@ class MainActivity : Activity() {
                             saveFavouriteChannels(if (favourite) saved.filterNot { it.addonId == addon.id && it.channel.id == row.channel.id } else listOf(FavouriteChannel(addon.id, row.channel)) + saved)
                             toast(getString(if (favourite) R.string.live_unfavourited else R.string.live_favourited, row.channel.name))
                         },
-                        getString(R.string.live_hide_channel) to { hideChannel(addon, row.channel) { liveGuidePage(source, chosen) } }))
+                        getString(if (hidden) R.string.live_show_channel else R.string.live_hide_channel) to {
+                            if (hidden) showChannel(addon, row.channel) { liveGuidePage(source, chosen) }
+                            else hideChannel(addon, row.channel) { if (row.channel.id == guideSessionChannel) endSession(); liveGuidePage(source, chosen) }
+                        }))
                     true
                 }
                 cell.setOnClickListener {
@@ -3053,6 +3297,60 @@ class MainActivity : Activity() {
             guideWindowStart = (guideWindowStart + minutes * 60_000L).coerceIn(earliest, latest)
             renderHeader(); rows.forEach { renderRow(it) }
             rows.getOrNull(guideFocusRow)?.let { focusCell(it, target) }
+        }
+
+        /** Newest asking wins per start time; what already showed stays, so a just-ended programme keeps its title. */
+        fun mergedProgrammes(old: List<IptvProgramme>?, fresh: List<IptvProgramme>): List<IptvProgramme> =
+            (fresh + old.orEmpty()).distinctBy { it.start }.sortedBy { it.start }
+
+        /** Asks one channel's guide again in the background, then redraws its row where focus was. */
+        fun fetchRow(row: GuideRow) {
+            if (!iptvSource || row.fetching) return
+            row.fetching = true
+            guidePool.execute {
+                if (id != generation) { row.fetching = false; return@execute }
+                val list = runCatching { iptv.guide(addon.id, row.channel.id) }.getOrDefault(emptyList())
+                runOnUiThread {
+                    row.fetching = false
+                    if (id != generation || isDestroyed) return@runOnUiThread
+                    val focused = row.cells.hasFocus()
+                    row.programmes = mergedProgrammes(row.programmes, list)
+                    row.fetchedAt = System.currentTimeMillis()
+                    renderRow(row, keepFocus = focused)
+                    if (list.isNotEmpty()) noteGuide(addon)
+                }
+            }
+        }
+
+        var lastRefresh = System.currentTimeMillis()
+
+        /**
+         * One refresh of the open guide: the window and the kept programmes follow the time, every row is
+         * redrawn (so the now line and the titles move), a stale channel is asked again, and focus comes
+         * back where it was — or on what is on now, when its programme has ended.
+         */
+        fun refreshGuide(now: Long) {
+            if (id != generation || isDestroyed) return
+            lastRefresh = now
+            earliest = GuideClock.earliest(now); latest = GuideClock.latest(earliest)
+            guideWindowStart = GuideClock.slide(guideWindowStart, earliest, latest)
+            if (iptvSource) rows.forEach { row ->
+                val programmes = row.programmes
+                if (programmes != null) {
+                    val kept = iptv.guideKept(addon.id, row.channel.id)
+                    if (kept.isNotEmpty()) row.programmes = mergedProgrammes(programmes, kept)
+                    if (GuideClock.needsFetch(row.programmes.orEmpty(), now, row.fetchedAt)) fetchRow(row)
+                }
+            }
+            val focusedRow = rows.getOrNull(guideFocusRow)?.takeIf { it.cells.hasFocus() }
+            if (guideFocusTime > 0L) guideFocusTime = GuideClock.followNow(guideFocusTime, now,
+                (focusedRow ?: rows.getOrNull(guideFocusRow))?.spans.orEmpty())
+            renderHeader()
+            rows.forEach { renderRow(it) }
+            if (focusedRow != null) focusCell(focusedRow, guideFocusTime)
+            else rows.getOrNull(guideFocusRow)?.let { row ->
+                showInfo(row, GuideClock.programmeAt(row.programmes.orEmpty(), guideFocusTime.takeIf { it > 0L } ?: now))
+            }
         }
 
         fun addRow(channel: LiveChannel) {
@@ -3080,40 +3378,28 @@ class MainActivity : Activity() {
             if (!iptvSource) row.programmes = emptyList()
             else iptv.guideKept(addon.id, channel.id).takeIf { it.isNotEmpty() }?.let { row.programmes = it }
             renderRow(row)
-            if (!iptvSource) return
-            guidePool.execute {
-                if (id != generation) return@execute
-                val list = runCatching { iptv.guide(addon.id, channel.id) }.getOrDefault(emptyList())
-                runOnUiThread {
-                    if (id != generation || isDestroyed) return@runOnUiThread
-                    val focused = row.cells.hasFocus()
-                    row.programmes = list
-                    renderRow(row, keepFocus = focused)
-                    if (list.isNotEmpty()) noteGuide(addon)
-                }
-            }
+            fetchRow(row)
         }
 
         renderHeader()
-        var skip = 0
+        val pager = ChannelPager()
         var loadMore: () -> Unit = {}
         val more = button(getString(R.string.live_more_channels)) { loadMore() }.apply { tag = "guide-more"; visibility = View.GONE }
         rowsHost.addView(more, margin(-2, 38, top = 10, bottom = 6))
         fun loadPage(first: Boolean) {
             more.visibility = View.GONE
-            read(id, { addonContent.channels(addon, catalog, chosen, skip) }) { list ->
-                val seen = rows.map { it.channel.id }.toSet()
-                val hiddenNow = hiddenChannels(addon)
-                val fresh = list.filter { it.id !in seen && it.id !in hiddenNow }
-                skip += list.size
+            read(id, { addonContent.channels(addon, catalog, chosen, pager.fetched) }) { list ->
+                val fresh = pager.accept(list, hiddenChannels(addon))
                 fresh.forEach(::addRow)
+                // A page with only hidden channels is not the end of the list: ask for the next page (PR #53).
+                if (fresh.isEmpty() && !pager.exhausted) { loadPage(false); return@read }
                 if (rows.isEmpty()) rowsHost.addView(text(getString(R.string.live_no_channels), 14, muted), 0, margin(-1, -2, top = 12))
                 more.visibility = if (fresh.isNotEmpty()) View.VISIBLE else View.GONE
                 if (first) rows.getOrNull(guideFocusRow).let { it ?: rows.firstOrNull() }?.let { row ->
                     rowsHost.post { focusCell(row, guideFocusTime.takeIf { it > 0 } ?: System.currentTimeMillis()) }
                     // Press-OK mode: the small picture carries on with the channel last watched, wherever focus goes.
                     if (!showSession() && onOk && !InAppPlaybackSession.hasActive()) rows.firstOrNull { it.channel.id == guideWatched }?.let { preview.select(it.channel.id) }
-                } else rows.getOrNull(rows.size - fresh.size)?.let { row -> rowsHost.post { focusCell(row, guideFocusTime) } }
+                } else { showSession(); rows.getOrNull(rows.size - fresh.size)?.let { row -> rowsHost.post { focusCell(row, guideFocusTime) } } }
             }
         }
         loadMore = { loadPage(false) }
@@ -3131,14 +3417,16 @@ class MainActivity : Activity() {
         }
         guideBack = back@{
             // Step by step: the channel in the picture, then the top of the list, then out to the source's cards.
+            // At the top row Back leaves (see guideBackTarget): going to the playing row from there would
+            // cycle between the top row and that row instead of progressing out.
+            if (id != generation) { stopGuidePreview(); livePage(source, chosen); return@back }
             val playing = rows.indexOfFirst { it.channel.id == playingNow() }
-            if (id == generation && playing >= 0 && !rows[playing].cells.hasFocus()) {
-                rows[playing].let { row -> focusCell(row, System.currentTimeMillis()) }; return@back
+            val focused = rows.indexOfFirst { it.cells.hasFocus() }
+            when (guideBackTarget(focused, playing, rows.size)) {
+                GuideBackTarget.PLAYING -> rows[playing].let { row -> focusCell(row, System.currentTimeMillis()) }
+                GuideBackTarget.TOP -> { scroll.scrollTo(0, 0); focusCell(rows[0], System.currentTimeMillis()) }
+                GuideBackTarget.EXIT -> { stopGuidePreview(); livePage(source, chosen) }
             }
-            if (id == generation && rows.isNotEmpty() && !rows[0].cells.hasFocus()) {
-                scroll.scrollTo(0, 0); focusCell(rows[0], System.currentTimeMillis()); return@back
-            }
-            stopGuidePreview(); livePage(source, chosen)
         }
         guideHold = hold@{
             if (id != generation) return@hold false
@@ -3151,6 +3439,22 @@ class MainActivity : Activity() {
         guideResume = {
             if (id == generation && !showSession()) rows.getOrNull(guideFocusRow)?.takeIf { it.cells.hasFocus() && !InAppPlaybackSession.hasActive() }?.let { preview.select(it.channel.id) }
         }
+        // While the guide stays open, time keeps moving: wake every five seconds and refresh when the
+        // minute turned, a programme ended on some row, or the window fell behind the half hour.
+        val tick = object : Runnable {
+            override fun run() {
+                if (guideTick !== this || id != generation || isDestroyed) return
+                body.postDelayed(this, 5_000L)
+                if (!resumed) return
+                val now = System.currentTimeMillis()
+                val due = GuideClock.slide(guideWindowStart, now) != guideWindowStart ||
+                    now / 60_000L != lastRefresh / 60_000L ||
+                    rows.any { GuideClock.currentChanged(it.programmes.orEmpty(), lastRefresh, now) }
+                if (due) refreshGuide(now)
+            }
+        }
+        guideTick = tick
+        body.postDelayed(tick, 5_000L)
         loadPage(true)
     }
 
@@ -3211,12 +3515,22 @@ class MainActivity : Activity() {
             val identity = channelTarget(owner, channel)
             val target = addonLinkTargets[identityKey(identity)] ?: run { ready(null); return@Next true }
             worker.execute {
-                val best = runCatching { addonLinks(identity, target).firstOrNull() }.getOrNull()
-                val intent = best?.let { liveZapIntent(it, target, liveGuideJson(target, fetch = true)) }
+                val links = runCatching { addonLinks(identity, target) }.getOrNull().orEmpty()
+                val best = links.firstOrNull()
+                val intent = best?.let { liveZapIntent(it, target, liveGuideJson(target, fetch = true), links.drop(1)) }
                 runOnUiThread { ready(intent) }
             }
             true
         }
+    }
+
+    /** Notes the zap list for a live channel whose links were opened by hand (its Streams list): the listing on
+     *  screen is still the one the channel was picked from, before that list's page replaces it. A channel that
+     *  is not in that listing notes nothing (the last snapshot stands, and [playAddonLink] refuses it). */
+    private fun noteZapForTarget(target: AddonLinkTarget) {
+        if (!target.live) return
+        val (addon, channel) = liveListing().firstOrNull { it.first.address == target.address && it.second.id == target.videoId } ?: return
+        noteZap(addon, channel)
     }
 
     /** Plays the best link for an add-on video straight away (a notice while the add-on is asked). */
@@ -3230,39 +3544,53 @@ class MainActivity : Activity() {
                 if (isFinishing || isDestroyed || request != generation) return@runOnUiThread
                 val links = result.getOrElse { toast(uiErrorMessage(it as? Exception ?: Exception(it))); return@runOnUiThread }
                 val best = links.firstOrNull() ?: run { toast(getString(R.string.live_no_stream, identity.title)); return@runOnUiThread }
-                playAddonLink(best, target)
+                playAddonLink(best, target, links)
             }
         }
     }
 
-    private fun playAddonLink(source: SourceItem, target: AddonLinkTarget) {
+    private fun playAddonLink(source: SourceItem, target: AddonLinkTarget, backups: List<SourceItem> = emptyList()) {
+        // A live channel played without its own zap list noted keeps the previous source's list, and channel
+        // up/down would jump there: drop it instead, so the player offers no channel change for this channel.
+        if (target.live && zapChannels.none { it.first.address == target.address && it.second.id == target.videoId }) {
+            zapChannels = emptyList(); zapIndex = 0; LiveZap.enabled = false; LiveZap.next = null
+        }
         cancelAutoplayCountdown()
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
         playingAddon = source.addon; playingSubtitles = source.subtitles; playingIptv = source.providerId.startsWith("iptv-")
         playingSourceName = if (IptvAccounts.idOf(target.address) != null) target.addonName else ""
         playingGuide = liveGuideJson(target, fetch = false)
+        // The guide may not have landed yet: the player carries the channel too and asks for it when it arrives.
+        playingGuideAccount = IptvAccounts.idOf(target.address).orEmpty()
+        playingGuideChannel = if (playingGuideAccount.isNotEmpty()) target.videoId else ""
+        // A live channel's other links ride along: if this one is dead, the player tries the next by itself.
+        val spares = if (target.live) backups.filter { it.directUrl.isNotBlank() && it.directUrl != source.directUrl }
+            .map { BackupLink(it.directUrl, it.headers, it.title, it.sizeBytes ?: 0L) } else emptyList()
         play(source.directUrl, target.playerTitle, null, target.key, headers = source.headers, live = target.live,
-            logo = if (target.live) target.art else "")
+            logo = if (target.live) target.art else "", backups = spares)
     }
 
     /** A live IPTV channel's programmes for the player ("t"/"s"/"e"); [fetch] asks the provider when none are kept (not on the main thread). */
     private fun liveGuideJson(target: AddonLinkTarget, fetch: Boolean): String = if (!target.live) "" else IptvAccounts.idOf(target.address)?.let { account ->
-        val list = iptv.guideKept(account, target.videoId).ifEmpty { if (fetch) runCatching { iptv.guide(account, target.videoId) }.getOrDefault(emptyList()) else emptyList() }
-        org.json.JSONArray().apply { list.forEach { put(org.json.JSONObject().put("t", it.title).put("s", it.start).put("e", it.stop)) } }
-            .takeIf { it.length() > 0 }?.toString()
+        IptvGuide.toJson(iptv.guideKept(account, target.videoId).ifEmpty { if (fetch) runCatching { iptv.guide(account, target.videoId) }.getOrDefault(emptyList()) else emptyList() })
     }.orEmpty()
 
     /** The player's intent for a live channel switched to in the player (channel up/down): what [play] would give it. */
-    private fun liveZapIntent(source: SourceItem, target: AddonLinkTarget, guide: String): Intent =
-        Intent(this, PlayerActivity::class.java).putExtra("url", source.directUrl).putExtra("title", target.playerTitle)
+    private fun liveZapIntent(source: SourceItem, target: AddonLinkTarget, guide: String, backups: List<SourceItem> = emptyList()): Intent {
+        val account = IptvAccounts.idOf(target.address).orEmpty()
+        return Intent(this, PlayerActivity::class.java).putExtra("url", source.directUrl).putExtra("title", target.playerTitle)
             .putExtra("key", target.key).putExtra("resume", 0L).putExtra("headers", org.json.JSONObject(source.headers).toString())
             .putExtra("media_name", "${source.title} · ${source.detail}").putExtra("media_size", source.sizeBytes ?: 0L)
             .putExtra("source_addon", source.addon).putExtra("live", true).putExtra("single_connection", true)
             .putExtra("channel_logo", target.art).putExtra("epg", guide)
+            .putExtra("epg_account", account).putExtra("epg_channel", if (account.isNotEmpty()) target.videoId else "")
             .putExtra("source_name", if (IptvAccounts.idOf(target.address) != null) target.addonName else "")
             .putExtra("iptv", source.providerId.startsWith("iptv-") || Iptv.isIptvLink(source.directUrl))
+            .putExtra("live_backups", PlaybackFallback.encodeBackups(backups.filter { it.directUrl.isNotBlank() && it.directUrl != source.directUrl }
+                .map { BackupLink(it.directUrl, it.headers, it.title, it.sizeBytes ?: 0L) }))
             .putExtra("stream_subtitles", dev.pov.tv.data.StreamSubtitle.toJson(source.subtitles))
             .putExtra("keep_session", guideSessionChannel.isNotEmpty())
+    }
 
     /** The normal link list (logos, badges, sorting) for an add-on video: only that add-on's links. */
     private fun addonSources(identity: PlaybackIdentity, target: AddonLinkTarget) {
@@ -3409,7 +3737,9 @@ class MainActivity : Activity() {
                 actions.addView(button(getString(R.string.t_streams)) { streamsFor(videoId, name) }.apply { gravity = Gravity.CENTER }, margin(130, 40))
             } else {
                 // Play picks up the episode last left part-way, else the first one.
-                val next = episodes.firstOrNull { history.resume(addonVideoKey(shown, it.id)) > 0 } ?: episodes.first()
+                val byKey = episodes.associateBy { addonVideoKey(shown, it.id) }
+                val next = AddonResumeSelection.next(byKey.keys.toList(), history.recent().map { it.key }) { key -> history.resume(key) > 0 }
+                    ?.let { byKey[it] } ?: episodes.first()
                 val resume = history.resume(addonVideoKey(shown, next.id)) > 0
                 actions.addView(primaryButton("${getString(if (resume) R.string.addon_resume else R.string.t_play)}  ${episodeName(next)}") {
                     playVideo(next.id, "$name · ${episodeName(next)}")
@@ -3897,7 +4227,7 @@ class MainActivity : Activity() {
     private fun alignToBottom(id: Int, reveal: () -> Unit = {}) {
         // The details stay hidden until they sit at the foot of the screen, so they never drop into place.
         var placed = false
-        fun reveal() {
+        fun place() {
             if (placed || id != generation) return
             placed = true; body.alpha = 1f; reveal()
         }
@@ -3913,13 +4243,13 @@ class MainActivity : Activity() {
             if (kotlin.math.abs(top - body.paddingTop) > 2) body.post {
                 if (id != generation) return@post
                 body.setPadding(body.paddingLeft, top, body.paddingRight, body.paddingBottom)
-                if (!placed) body.post(::reveal)
-            } else body.post(::reveal)
+                if (!placed) body.post(::place)
+            } else body.post(::place)
         }
         bottomAligner?.let(body::removeOnLayoutChangeListener)
         bottomAligner = listener; body.addOnLayoutChangeListener(listener); body.requestLayout()
         // Never leave the page hidden if layout settles without another pass.
-        body.postDelayed(::reveal, 1_200)
+        body.postDelayed(::place, 1_200)
     }
 
     private fun streamingHero(item: MediaItemData, showAction: Boolean, rotation: List<MediaItemData> = emptyList(), compact: Boolean = false, synopsisLines: Int = 0, at: Int = -1,
@@ -4108,13 +4438,13 @@ class MainActivity : Activity() {
             ?.let { PlaybackIdentity(result.imdbId, "series", result.title, it.season, it.episode) }
     }
 
-    /** Where Play should start on a show: the episode in progress, the one after the last watched, else the first released one of the chosen season. */
+    /** Where Play should start on a show: the episode in progress, the one after the last watched, else the chosen season's opening episode. */
     private fun playTarget(result: MediaItemData): Pair<PlaybackIdentity, Boolean>? {
         if (result.type != "series") return null
         savedFor(result)?.identity?.takeIf { it.season > 0 || it.episode > 0 }?.let { return it to true }
         nextAfterWatched(result)?.let { return it to false }
         val season = EpisodePresentation.selectedSeason(result.episodes, selectedSeasons[result.imdbId]) ?: return null
-        val first = result.episodes.filter { it.season == season }.sortedBy { it.episode }.firstOrNull { !EpisodePresentation.future(it.released) } ?: return null
+        val first = EpisodePresentation.openingEpisode(result.episodes, season) ?: return null
         return PlaybackIdentity(result.imdbId, "series", result.title, first.season, first.episode) to false
     }
 
@@ -4254,23 +4584,21 @@ class MainActivity : Activity() {
                     android.animation.ValueAnimator.ofFloat(0f, 1f).setDuration(16).start()
                 }
             }
-            items.take(WARM_BACKDROPS).forEach { item ->
-                val address = backdropFor(item)
-                val key = "backdrop-corner:$address"
-                if (address.startsWith("https://") && bitmapCache.get(key) == null) featureImages.execute {
-                    runCatching { fetchBitmap(address, BACKDROP_WIDTH)?.let { shadedBackdrop(it, true) }?.let { bitmapCache.put(key, it) } }
-                }
-            }
+            items.take(WARM_BACKDROPS).forEach { prefetch(backdropFor(it), backdrop = true) }
         }, 1_500)
     }
 
-    private fun scheduleFeature(item: MediaItemData) {
+    private fun scheduleFeature(item: MediaItemData, card: View) {
         prefetchDetails(item)
         if (!flix || !featurePage) return
         heroTrailer?.stop()
-        homeTrailerFocus = currentFocus
+        homeTrailerFocus = card
         featureHandler.removeCallbacksAndMessages(null)
-        featureHandler.postDelayed({ showFeature(item) }, 280)
+        // Update TV Home in the focus event. Other pages keep the immediate queued update.
+        if (DeviceLayout.tv && isHome) {
+            featureHero()?.findViewWithTag<View>("feature-copy")?.apply { animate().cancel(); alpha = 1f }
+            showFeature(item)
+        } else featureHandler.post { showFeature(item) }
     }
 
     private fun hideDetailsTrailerChrome() {
@@ -4401,12 +4729,12 @@ class MainActivity : Activity() {
         featureShown = item
         featureHero()?.let { renderFeature(it, item) }
         val address = backdropFor(item)
-        if (address.isBlank() || backdropArt.tag == address) return
-        // The previous artwork stays until the next arrives; image() then cross-fades old into new.
+        if (backdropArt.tag == address || (address.isBlank() && !DeviceLayout.tv)) return
         fun reveal(loaded: Boolean) {
-            if (!loaded || featureShown != item) return
-            backdropArt.animate().cancel()
-            backdropArt.alpha = if (featurePage && heroTrailer?.status == "playing") 0f else 1f
+            if (loaded && featureShown == item && featurePage && heroTrailer?.status == "playing") {
+                backdropArt.animate().cancel()
+                backdropArt.alpha = 0f
+            }
         }
         image(backdropArt, address, keep = true, feature = true) { loaded ->
             if (loaded) reveal(true)
@@ -4420,6 +4748,7 @@ class MainActivity : Activity() {
         val hero = featureHero() ?: return false
         val actions = hero.findViewWithTag<View>("feature-actions")
         if (within(view, hero)) {
+            neighbourKeys = emptySet()
             actions?.animate()?.alpha(1f)?.setDuration(160)?.start()
             flixScrollTarget = -1
             flixShelfBottom = Int.MAX_VALUE; flixShelfTop = Int.MIN_VALUE
@@ -4433,6 +4762,7 @@ class MainActivity : Activity() {
         while (strip != null && strip !is HorizontalScrollView) strip = strip.parent as? View
         if (strip !is HorizontalScrollView) {
             val gridRow = (view.parent as? View)?.takeIf { it.tag == "media-grid-row" } ?: return false
+            neighbourKeys = emptySet()
             actions?.animate()?.alpha(0f)?.setDuration(160)?.start()
             val target = (topInBody(gridRow) - dp(FLIX_ROW_LINE)).coerceIn(0, (body.height - scroller.height).coerceAtLeast(0))
             flixScrollTarget = target; flixShelfBottom = Int.MAX_VALUE; flixShelfTop = Int.MIN_VALUE
@@ -4445,6 +4775,7 @@ class MainActivity : Activity() {
         var card = view
         while (card.parent !== row) card = card.parent as? View ?: return false
         warmRowScores(row, card)
+        if (isHome && DeviceLayout.tv) warmFeatureNeighbours(row, card)
         // Rows read left to right from the focused title.
         // Expanded focus: cards before the focused one end up as posters, so its final place is known from its index
         // even while the previous card is still narrowing.
@@ -4480,7 +4811,7 @@ class MainActivity : Activity() {
                 slideShelf(row, index, offset)
             }
             // The next titles' backdrops are fetched ahead, so the wide card has its picture as it arrives.
-            for (next in listOf(index + 1, index + 2, index - 1)) (row.getChildAt(next)?.getTag(R.id.pov_tile_item) as? MediaItemData)?.let { neighbour ->
+            if (!(isHome && DeviceLayout.tv)) for (next in listOf(index + 1, index + 2, index - 1)) (row.getChildAt(next)?.getTag(R.id.pov_tile_item) as? MediaItemData)?.let { neighbour ->
                 prefetch(thumbnail(backdropFor(neighbour), wide = true)); logoFor(neighbour).takeIf { it.isNotBlank() }?.let { prefetch(it) }
             }
         } else if (flix && isHome && DeviceLayout.tv && ThemeSpec.posterSize.isNotEmpty()) {
@@ -4514,6 +4845,19 @@ class MainActivity : Activity() {
         fadeShelvesAbove(maxOf(target + featureCopyBottom(), flixShelfTop), flixShelfBottom)
         scrollHomeTo(target)
         return true
+    }
+
+    private fun warmFeatureNeighbours(row: ViewGroup, card: View) {
+        val index = row.indexOfChild(card)
+        val candidates = listOf(focusController.next(View.FOCUS_DOWN), focusController.next(View.FOCUS_UP),
+            row.getChildAt(index + 1), row.getChildAt(index + 2), row.getChildAt(index - 1))
+        val limit = (bitmapCache.maxSize() / (2 * BACKDROP_WIDTH * 720 * 4)).coerceIn(2, 6)
+        val requests = candidates.filter { it?.visibility == View.VISIBLE }
+            .mapNotNull { it?.getTag(R.id.pov_tile_item) as? MediaItemData }.distinct().take(limit)
+            .flatMap { listOf(backdropFor(it) to true, logoFor(it) to false) }
+            .filter { (address, _) -> address.startsWith("https://") || address.startsWith("http://") }
+        neighbourKeys = requests.mapTo(mutableSetOf()) { (address, backdrop) -> prefetchKey(address, backdrop) }
+        requests.forEach { (address, backdrop) -> prefetch(address, backdrop, nearby = true) }
     }
 
     private var homeScroll: ValueAnimator? = null
@@ -4599,6 +4943,10 @@ class MainActivity : Activity() {
         homeScroll?.cancel()
         val from = scroller.scrollY
         if (from == target) return
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            scroller.scrollTo(0, target)
+            return
+        }
         homeScroll = ValueAnimator.ofInt(from, target).apply {
             duration = HOME_ROW_SCROLL_MS; interpolator = EASE_OUT
             addUpdateListener { scroller.scrollTo(0, it.animatedValue as Int) }
@@ -4630,10 +4978,10 @@ class MainActivity : Activity() {
             if (child.tag == "featured-hero") continue
             val target = if (child.top < cutoff || child.top >= below) 0f else 1f
             // A shelf leaving upward hides at once: it already touches the feature artwork, so any fade showed it sliding over it.
-            // A returning one fades in gently, in clear space.
-            if (child.alpha == target) continue
+            val instant = DeviceLayout.tv && isHome
+            if (!instant && child.alpha == target) continue
             child.animate().cancel()
-            if (target == 0f) child.alpha = 0f else child.animate().alpha(1f).setDuration(160).withLayer().start()
+            if (instant || target == 0f) child.alpha = target else child.animate().alpha(1f).setDuration(160).withLayer().start()
         }
     }
     private fun within(view: View, parent: View): Boolean {
@@ -4708,24 +5056,31 @@ class MainActivity : Activity() {
         if (items.isEmpty()) return
         body.addView(text(title, theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
         val row = horizontalRow()
-        // The poster follows Card shape: with poster cards it is as wide as the other rows' posters; the rank number
-        // keeps its room beside it (two digits need a little more for 10).
-        val poster = topTenPosterWidth()
-        val tall = poster * 3 / 2
-        val narrow = poster + if (DeviceLayout.phone) 62 else 74
-        val wide = narrow + if (DeviceLayout.phone) 24 else 30
         items.take(10).forEachIndexed { index, item ->
-            row.addView(rankTile(item, index + 1).apply { setTag(R.id.pov_expand_base, dp(narrow)) }, margin(if (index == 9) wide else narrow, tall, right = 4))
+            row.addView(rankTile(item, index + 1))
         }
     }
 
     private fun rankTile(item: MediaItemData, rank: Int): View {
+        val posterDp = topTenPosterWidth()
+        val posterWidth = dp(posterDp)
+        val height = dp(posterDp * 3 / 2)
+        val narrow = posterDp + if (DeviceLayout.phone) 62 else 74
+        val extra = if (rank == 10) (if (DeviceLayout.phone) 24 else 30) else 0
+        val usualWidth = dp(narrow + extra)
+        val number = RankNumberView(this, rank.toString(), height, bg, 0xFF8C8C8C.toInt()).apply {
+            posterInset = (posterWidth - dp(16)).toFloat()
+        }
+        val posterSize = ThemeSpec.posterSize
+        val measureRankWidth = posterSize == "large" || posterSize == "medium"
+        val width = if (measureRankWidth) maxOf(usualWidth, number.minimumWidthForOutline()) else usualWidth
         val frame = FrameLayout(this).apply {
             isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true; clipChildren = false
             tag = "top10:${item.type}:${item.imdbId}"; contentDescription = getString(R.string.t_number_x_x, rank, item.title)
+            layoutParams = LinearLayout.LayoutParams(width, height).apply { rightMargin = dp(4) }
+            setTag(R.id.pov_expand_base, if (measureRankWidth) width else dp(narrow))
         }
-        val posterWidth = dp(topTenPosterWidth())
-        frame.addView(RankNumberView(this, rank.toString(), bg, 0xFF8C8C8C.toInt()).apply { posterInset = posterWidth - dp(16).toFloat() }, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(number, FrameLayout.LayoutParams(-1, -1))
         val poster = FrameLayout(this).apply { background = rounded(panel, 4); clipToOutline = true }
         val art = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         poster.addView(art, FrameLayout.LayoutParams(-1, -1))
@@ -4735,21 +5090,30 @@ class MainActivity : Activity() {
             poster.addView(it, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply { topMargin = dp(5); rightMargin = dp(5) })
         }
         poster.tag = "rank-poster"
-        if (flix && ThemeSpec.expandedFocus) { frame.setTag(R.id.pov_expands, true); frame.setTag(R.id.pov_tile_item, item) }
+        if (measureRankWidth) {
+            // The gliding outline still zooms around the tile's center.
+            frame.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                poster.pivotX = view.width / 2f - poster.left
+                poster.pivotY = view.height / 2f - poster.top
+            }
+        }
+        if (flix && ThemeSpec.expandedFocus) frame.setTag(R.id.pov_expands, true)
+        if (isHome || (flix && ThemeSpec.expandedFocus)) frame.setTag(R.id.pov_tile_item, item)
         frame.setOnFocusChangeListener { view, focused ->
             if (flix && ThemeSpec.expandedFocus && view.parent?.parent is HorizontalScrollView) {
                 // Expanded focus: the poster widens into the backdrop card; the rank number stays beside it.
                 expandTile(frame, item, focused, host = poster, base = (frame.getTag(R.id.pov_expand_base) as? Int) ?: frame.width)
                 FadeDrawable.foreground(poster, if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null)
-                if (focused) scheduleFeature(item)
+                if (focused) scheduleFeature(item, view)
                 return@setOnFocusChangeListener
             }
             // One outline glides along the Top 10 row, around the poster only (not the rank number).
             val glide = if (flix) posterGlide(view, radius = 4, scale = 1.07f) { card -> card.findViewWithTag("rank-poster") } else null
             if (glide != null) glide.focusChanged(view, focused)
             else poster.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null
-            view.animate().scaleX(if (focused) 1.07f else 1f).scaleY(if (focused) 1.07f else 1f).setDuration(140).start()
-            if (focused) scheduleFeature(item)
+            val zoomed = if (measureRankWidth) poster else view
+            zoomed.animate().scaleX(if (focused) 1.07f else 1f).scaleY(if (focused) 1.07f else 1f).setDuration(140).start()
+            if (focused) scheduleFeature(item, view)
         }
         frame.setOnClickListener { phoneTrailerPick(frame, item) { navigate { details(item) } } }
         frame.setOnLongClickListener { titleMenu(item) { navigate { details(item) } }; true }
@@ -4854,7 +5218,7 @@ class MainActivity : Activity() {
                     navigate { detailsFor(MediaItemData(identity.imdbId, identity.type, identity.title), identity.takeIf { it.type == "series" }) }
                 } else navigate { selectedCloud() }
             })
-            if (identity != null) options += getString(R.string.t_streams) to { startOverFor = null; navigate { showSources(identity, manual = true) } }
+            if (identity != null) options += getString(R.string.t_streams) to { startOver.cancel(); navigate { showSources(identity, manual = true) } }
             if (identity != null && hasResumePoint(identity)) options += startOverOption(identity)
             options += getString(R.string.t_remove_from_continue_watching) to {
                 if (identity != null && wetrakr.connected()) {
@@ -5143,7 +5507,7 @@ class MainActivity : Activity() {
             // Later pages join the grid as it is scrolled (see [endlessMore]), instead of a "More anime" page.
             val seenAnime = result.items.map { it.kitsuId }.toMutableSet()
             fun more(offset: Int): Unit = endlessMore(grid) {
-                read(id, { if (query.isBlank()) anime.popular(type, offset) else anime.search(query, type, offset) }) { next ->
+                read(id, { if (query.isBlank()) anime.popular(type, offset) else anime.search(query, type, offset) }, retrySameLoad = true) { next ->
                     val fresh = next.items.filter { seenAnime.add(it.kitsuId) }
                     rows(fresh)
                     if (next.hasMore && fresh.isNotEmpty()) more(next.nextOffset)
@@ -5370,7 +5734,7 @@ class MainActivity : Activity() {
                 chosen.isEmpty() && order == CatalogApi.SORT_POPULAR -> catalog.popular(type, from)
                 else -> catalog.discover(type, chosen, order, from)
             }
-        }) { loaded ->
+        }, retrySameLoad = from != skip) { loaded ->
             val items = loaded.filter { seen.add(it.type + it.imdbId) }
             if (from != skip) {
                 // A later page: its titles below the others, and on again unless it brought nothing new.
@@ -5391,7 +5755,7 @@ class MainActivity : Activity() {
                     extra = filterLabel to { filters() })
                 featureShown = items.first()
             }
-            mediaGrid(items)
+            if (items.isNotEmpty()) mediaGrid(items)
             if (query.isBlank() && items.isNotEmpty()) catalogMore(if (tmdb) skip + 1 else skip + loaded.size, ::load)
         }
         load(skip)
@@ -5530,7 +5894,7 @@ class MainActivity : Activity() {
             grid.removeAllViews(); gridScroll.scrollTo(0, 0)
             if (items.isEmpty()) { grid.addView(text(empty, 14, muted), margin(-1, -2, top = 8)); return }
             items.chunked(columns).forEach { chunk ->
-                val row = LinearLayout(this).apply { clipChildren = false }
+                val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }
                 grid.addView(row, margin(-1, -2, bottom = 14))
                 chunk.forEach { item ->
                     // Plain posters: a caption would sit on top of a poster service's own title and ratings bar.
@@ -5551,8 +5915,14 @@ class MainActivity : Activity() {
             worker.execute {
                 val found = runCatching { category.load() }
                 runOnUiThread {
-                    if (id != generation || browseFor != category.key || input.text.toString().isNotBlank()) return@runOnUiThread
-                    found.onSuccess { searchBrowseCache[category.key] = it; showGrid(it, false, getString(R.string.t_no_titles_found_try_a_different)) }
+                    // Cache before the display guard: typing may have taken the grid over (or the page moved
+                    // on), but the loaded titles are still this category's, so the next visit is instant.
+                    found.onSuccess { searchBrowseCache[category.key] = it }
+                    // Show only under the live rule (SearchBrowseGate): a non-blank field under the live
+                    // threshold still belongs to this browse, so dropping the result here stranded the grid
+                    // on Loading for a one-letter query, with no retry left to run.
+                    if (!SearchBrowseGate.shouldShowBrowse(id == generation, browseFor == category.key, input.text.toString(), searchUsenet, searchAi)) return@runOnUiThread
+                    found.onSuccess { showGrid(it, false, getString(R.string.t_no_titles_found_try_a_different)) }
                         .onFailure { grid.removeAllViews(); grid.addView(text(getString(R.string.sp_load_failed), 14, muted), margin(-1, -2, top = 8)) }
                 }
             }
@@ -5619,7 +5989,7 @@ class MainActivity : Activity() {
         val live = Runnable {
             val typed = input.text.toString().trim()
             // No live AI requests while typing: each costs the viewer a call, so AI runs only on Search or the chip.
-            if (typed.length < 2 || searchUsenet || searchAi) { liveFor = ""; completions = emptyList(); renderChips(); browse(selected); return@Runnable }
+            if (!SearchBrowseGate.liveSearchActive(typed, searchUsenet, searchAi)) { liveFor = ""; completions = emptyList(); renderChips(); browse(selected); return@Runnable }
             liveFor = typed
             loading()
             worker.execute {
@@ -6011,6 +6381,7 @@ class MainActivity : Activity() {
         const val SETTINGS_SECTION = "settings.section"
         const val HOME_KEEP_MS = 15 * 60_000L
         const val HOME_BACKDROP_SCALE = 0.72f
+        const val HERO_ART_KEPT = 8
         const val COMPACT_HERO_HEIGHT = 236
         val EASE_OUT = android.view.animation.DecelerateInterpolator(1.6f)
         const val DETAILS_KEEP_MS = 10 * 60_000L
@@ -6054,9 +6425,9 @@ class MainActivity : Activity() {
                 body.addView(text(getString(R.string.t_x_results_are_temporarily_unavailable, missing), 13, muted), margin(-1, -2, top = 12))
                 body.addView(button(getString(R.string.t_retry_search)) { searchResults(query, filter) }, margin(150, 38))
             }
-            mediaGrid(result.items.filter { filter == "all" || it.type == filter }, showType = true)
+            mediaGrid(result.items.filter { filter == "all" || it.type == filter }, showType = true, empty = getString(R.string.t_no_titles_found_try_a_different))
         }
-        if (cached == null) read(id, { catalog.searchAll(query) }, ::render) else { render(cached); focusAfterRender(id) }
+        if (cached == null) read(id, { catalog.searchAll(query) }, done = ::render) else { render(cached); focusAfterRender(id) }
     }
 
     private fun aiSetup(): dev.pov.tv.data.AiSearch.Setup? =
@@ -6137,7 +6508,7 @@ class MainActivity : Activity() {
         if (cached != null) { render(cached); focusAfterRender(id) }
         else {
             toast(getString(R.string.ai_thinking, label))
-            read(id, { aiFind(setup, query) }, ::render)
+            read(id, { aiFind(setup, query) }, done = ::render)
         }
     }
 
@@ -6206,8 +6577,8 @@ class MainActivity : Activity() {
             var startDiscovery: (() -> Unit)? = null
             var castDone = false
             val afterCast = { castDone = true; startDiscovery?.invoke(); Unit }
-            if (result.type == "series" && DeviceLayout.phone) { castRow(id, result, afterCast); seasonPicker(result) }
-            else { if (result.type == "series") seasonPicker(result); castRow(id, result, afterCast) }
+            if (result.type == "series" && DeviceLayout.phone) { castRow(id, result, afterCast); seasonPicker(result, episode) }
+            else { if (result.type == "series") seasonPicker(result, episode); castRow(id, result, afterCast) }
             startDiscovery = detailsDiscovery(id, result)
             if (castDone) startDiscovery()
             if (result.type == "series") { if (flix) body.post { if (id == generation) riseIn() } }
@@ -6406,7 +6777,7 @@ class MainActivity : Activity() {
         if (!flix || !address.startsWith("https://")) return
         val key = "backdrop:$address"
         if (bitmapCache.get(key) != null || !backdropsInFlight.add(key)) return
-        featureImages.execute {
+        neighbourImages.execute {
             try { fetchBitmap(address, BACKDROP_WIDTH)?.let { shadedBackdrop(it, false) }?.let { bitmapCache.put(key, it) } }
             catch (_: Exception) { /* The page loads it again when opened. */ } finally { backdropsInFlight.remove(key) }
         }
@@ -6452,32 +6823,45 @@ class MainActivity : Activity() {
         fun play(label: String, width: Int, action: () -> Unit) = actions.addView(
             if (flix) primaryButton(label, action) else button(label, action).apply { gravity = Gravity.CENTER }, margin(width, 44, right = 12))
         // Streams sits beside Play: the full link list for picking by hand, never auto-played even with Auto-play on.
-        fun streams(target: PlaybackIdentity) = actions.addView(button(getString(R.string.t_streams)) { startOverFor = null; navigate { showSources(target, manual = true) } }
+        fun streams(target: PlaybackIdentity) = actions.addView(button(getString(R.string.t_streams)) { startOver.cancel(); navigate { showSources(target, manual = true) } }
             .apply { gravity = Gravity.CENTER; tag = "details-streams" }, margin(140, 44, right = 12))
         // Start over: shown only when Play would resume; the next link picked for this title plays from 0:00.
         fun startOver(target: PlaybackIdentity) {
             if (!hasResumePoint(target)) return
-            actions.addView(button(getString(R.string.t_start_over)) { startOverFor = identityKey(target); navigate { showSources(target) } }
+            actions.addView(button(getString(R.string.t_start_over)) { startOver.arm(identityKey(target)); navigate { showSources(target) } }
                 .apply { gravity = Gravity.CENTER; tag = "details-start-over" }, margin(200, 44, right = 12))
         }
         if (result.type == "movie") {
             val target = savedFor(result)?.identity ?: identity
-            play(getString(R.string.t_play), 130) { startOverFor = null; navigate { showSources(target) } }
+            play(getString(R.string.t_play), 130) { startOver.cancel(); navigate { showSources(target) } }
             streams(target)
             startOver(target)
         }
         if (episode != null) {
-            play(getString(R.string.t_play_s_x_e_x, episode.season, episode.episode), 180) { startOverFor = null; navigate { showSources(episode) } }
-            streams(episode); startOver(episode)
+            // The requested episode is the focused one: the episode row below opens on it and Play/Streams follow
+            // focus from there, as on a plain show page. Without this the row opened on stale state (episode 1).
+            episodeTarget = episode
+            play(getString(R.string.t_play_s_x_e_x, episode.season, episode.episode), 180) { startOver.cancel(); navigate { showSources(episodeTarget?.takeIf { it.imdbId == result.imdbId } ?: episode) } }
+            detailsPlayButton = actions.getChildAt(actions.childCount - 1) as? TextView
+            actions.addView(button(getString(R.string.t_streams)) { startOver.cancel(); navigate { showSources(episodeTarget?.takeIf { it.imdbId == result.imdbId } ?: episode, manual = true) } }
+                .apply { gravity = Gravity.CENTER; tag = "details-streams" }, margin(140, 44, right = 12))
+            startOver(episode)
         }
         else if (flix) playTarget(result)?.let { (target, _) ->
-            // On a show page both follow the episode focused in the row below (see episodeFocused).
+            // On a show page both follow the episode focused in the row below (see episodeFocused), which never
+            // hands them a not-yet-released episode; if one is somehow the target (a resume point), its warning
+            // still comes first, as it does on the episode's own tap.
             episodeTarget = target; episodeActions = actions
+            fun openEpisode(episode: PlaybackIdentity, manual: Boolean) {
+                val go = { navigate { showSources(episode, manual) } }
+                val released = result.episodes.firstOrNull { it.season == episode.season && it.episode == episode.episode }?.released
+                if (released != null && EpisodePresentation.future(released)) searchUnreleased(go) else go()
+            }
             play(getString(R.string.t_play_s_x_e_x, target.season, target.episode), 200) {
-                navigate { showSources(episodeTarget ?: target) }
+                openEpisode(episodeTarget?.takeIf { it.imdbId == result.imdbId } ?: target, manual = false)
             }
             detailsPlayButton = actions.getChildAt(actions.childCount - 1) as? TextView
-            actions.addView(button(getString(R.string.t_streams)) { navigate { showSources(episodeTarget ?: target, manual = true) } }
+            actions.addView(button(getString(R.string.t_streams)) { openEpisode(episodeTarget?.takeIf { it.imdbId == result.imdbId } ?: target, manual = true) }
                 .apply { gravity = Gravity.CENTER; tag = "details-streams" }, margin(140, 44, right = 12))
         }
         // The flix details page already shows the full synopsis.
@@ -6859,7 +7243,10 @@ class MainActivity : Activity() {
         }
         visit(body)
         val target = episodeTarget; val episode = focusedEpisode
-        if (target != null && episode != null && target.imdbId == show.imdbId && target.season == season) paintEpisodeDate(target, episode)
+        // The pair matches only while a released episode is displayed: a not-yet-released one leaves episodeTarget
+        // behind, and its already-painted date must not be overwritten with the target episode's.
+        if (target != null && episode != null && target.imdbId == show.imdbId && target.season == season &&
+            episode.season == target.season && episode.episode == target.episode) paintEpisodeDate(target, episode)
         val chip = body.findViewWithTag<View>("imdb-chip") ?: return
         scores.title?.let { setImdbBase(chip, it.label, it.votesLabel) }
         episodeTarget?.takeIf { it.imdbId == show.imdbId && it.season == season }
@@ -6972,7 +7359,7 @@ class MainActivity : Activity() {
             else mediaGrid(items, host = grid)
             remember(); moreButton()
         }
-        if (loaded != null) { mediaGrid(items, host = grid); moreButton(); remember(); focusAfterRender(id); return }
+        if (loaded != null) { if (items.isEmpty()) grid.addView(text(getString(R.string.t_no_related_titles_are_available_for), 14, muted), margin(-1, -2, top = 16)) else mediaGrid(items, host = grid); moreButton(); remember(); focusAfterRender(id); return }
         val cached = discoveryCache.get(cacheKey)?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 6 * 60 * 60_000L }
         if (cached != null) { render(cached.value); focusAfterRender(id) }
         else read(id, { TmdbCatalog(this, key, region).detailExtras(item.imdbId, item.type) }) { extra ->
@@ -7012,11 +7399,11 @@ class MainActivity : Activity() {
         val region = tmdbRegion()
         val seen = mutableSetOf<String>()
         // Later pages load below as the grid is scrolled (see autoMore).
-        fun load(page: Int, pressed: Boolean = false): Unit = read(id, { TmdbCatalog(this, key, region).keywordTitles(type, topic.id, page) }) { loaded ->
+        fun load(page: Int, pressed: Boolean = false): Unit = read(id, { TmdbCatalog(this, key, region).keywordTitles(type, topic.id, page) }, retrySameLoad = page != number) { loaded ->
             val items = loaded.filter { seen.add(it.type + it.imdbId) }
             if (page == number && items.isEmpty()) body.addView(text(if (number == 1) getString(R.string.t_no_titles_found_for_this_keyword) else getString(R.string.t_no_more_titles_found_for_this), 14, muted), margin(-1, -2, top = 16))
             val before = body.childCount
-            mediaGrid(items)
+            if (items.isNotEmpty()) mediaGrid(items)
             if (pressed) (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
             if (page == number && number > 1) body.addView(button(getString(R.string.t_previous_page)) { keywordPage(type, topic, number - 1) }, margin(180, 44, top = 12))
             if (items.isNotEmpty() && page < 500) catalogMore(page + 1, ::load)
@@ -7107,9 +7494,15 @@ class MainActivity : Activity() {
         var lastFocusedSeason: View? = null
     }
 
-    private fun seasonPicker(result: MediaItemData) {
+    private fun seasonPicker(result: MediaItemData) = seasonPicker(result, null)
+
+    private fun seasonPicker(result: MediaItemData, requestedEpisode: PlaybackIdentity?) {
         val seasons = EpisodePresentation.seasons(result.episodes)
         if (seasons.isEmpty()) { body.addView(text(getString(R.string.t_episode_information_is_currently_unavailable), 14, muted), margin(-1, -2, top = 18)); return }
+        // An episode the caller asked for (Open Media on a Continue Watching card, an Up Next or calendar tile):
+        // the row must open on it, not on stale focus state from an earlier page.
+        val asked = requestedEpisode?.takeIf { it.type == "series" && it.imdbId == result.imdbId && it.season in seasons &&
+            result.episodes.any { episode -> episode.season == it.season && episode.episode == it.episode } }
         val selector = button("") { }
         val tvEpisodes = if (flix && DeviceLayout.tv) ShowSeasonEpisodes() else null
         val host = tvEpisodes ?: column()
@@ -7182,11 +7575,12 @@ class MainActivity : Activity() {
         // Coming back to the page (a focus to restore) keeps the season that was being browsed.
         val target = playTarget(result)
         val next = target?.first?.season?.takeIf { it in seasons }
-        val start = if (pendingFocus != null) selectedSeasons[result.imdbId] ?: next else next ?: selectedSeasons[result.imdbId]
+        val start = if (pendingFocus != null) selectedSeasons[result.imdbId] ?: next else asked?.season ?: next ?: selectedSeasons[result.imdbId]
+        if (asked != null && asked.season == start) episodeTarget = asked
         render(EpisodePresentation.selectedSeason(result.episodes, start)!!)
         // TV, a show already under way (an episode to resume, or one after the last watched): open with that episode
         // focused, not Play, so OK plays it and Left/Right step through its neighbours.
-        val progressed = target != null && (target.second || nextAfterWatched(result) == target.first)
+        val progressed = asked != null || (target != null && (target.second || nextAfterWatched(result) == target.first))
         if (flix && DeviceLayout.tv && progressed && pendingFocus == null) {
             val id = generation
             // Twice posted: after focusAfterRender's own post, which focuses the first button.
@@ -7345,9 +7739,12 @@ class MainActivity : Activity() {
         return frame.pressable(8)
     }
 
-    /** The header follows the focused episode: its number and title, its synopsis, and what Play and Streams open. */
+    /** The header follows the focused episode: its number and title, its synopsis, and what Play and Streams open.
+     *  A not-yet-released episode updates the header only: Play and Streams stay on the last released target, so
+     *  browsing ahead never silently retargets them (tapping the episode itself still offers its warning). */
     private fun episodeFocused(identity: PlaybackIdentity, episode: EpisodeData, show: MediaItemData, animate: Boolean = true) {
-        episodeTarget = identity
+        val future = EpisodePresentation.future(episode.released)
+        if (!future) episodeTarget = identity
         val copy = body.findViewWithTag<LinearLayout>("feature-copy") ?: return
         val description = copy.findViewWithTag<TextView>("feature-description")
         val line = copy.findViewWithTag<TextView>("episode-line") ?: text("", 15, Color.WHITE, true).apply {
@@ -7367,7 +7764,7 @@ class MainActivity : Activity() {
         if (animate) listOfNotNull<View>(line, description).forEach { view ->
             view.animate().cancel(); view.alpha = 0.35f; view.animate().alpha(1f).setDuration(140).start()
         }
-        detailsPlayButton?.takeIf { it.isAttachedToWindow }?.text = getString(R.string.t_play_s_x_e_x, identity.season, identity.episode)
+        if (!future) detailsPlayButton?.takeIf { it.isAttachedToWindow }?.text = getString(R.string.t_play_s_x_e_x, identity.season, identity.episode)
         paintFocusedImdb(identity)
     }
 
@@ -7448,7 +7845,7 @@ class MainActivity : Activity() {
      */
     private fun showSources(identity: PlaybackIdentity, manual: Boolean = false, autoplayNext: Boolean = false) {
         // A live channel or an add-on title: the same list, filled with that add-on's links only.
-        addonLinkTargets[identityKey(identity)]?.let { target -> addonSources(identity, target); return }
+        addonLinkTargets[identityKey(identity)]?.let { target -> noteZapForTarget(target); addonSources(identity, target); return }
         // A title opened from an IPTV library: that IPTV source's copies only (played and tracked as the title itself).
         iptvOnly[identity.imdbId]?.let { accountId -> IptvAccounts(store).load().firstOrNull { it.id == accountId } }?.let { account ->
             val videoId = if (identity.type == "series") "${identity.imdbId}:${identity.season}:${identity.episode}" else identity.imdbId
@@ -8469,7 +8866,10 @@ class MainActivity : Activity() {
     private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null, byHand: Boolean = true) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_source)); return }
         // Add-on links (live channels, add-on titles) play as they are, with their own progress key and no trackers.
-        addonLinkTargets[identityKey(identity)]?.let { target -> playAddonLink(source, target); return }
+        addonLinkTargets[identityKey(identity)]?.let { target ->
+            val ordered = if (StreamChoices.key == StreamChoices.keyOf(identity)) StreamChoices.items.orEmpty() else emptyList()
+            val at = ordered.indexOfFirst { it.directUrl.isNotBlank() && it.directUrl == source.directUrl }
+            playAddonLink(source, target, if (at >= 0) ordered.drop(at + 1) else emptyList()); return }
         cancelAutoplayCountdown()
         // A show's next episode auto-plays from the same release group when it can, so quality stays the same.
         if (identity.type == "series") LinkRules.releaseGroup(source.title)?.let { getSharedPreferences("pov_last_group", 0).edit().putString(identity.imdbId, it).apply() }
@@ -8630,7 +9030,7 @@ class MainActivity : Activity() {
             if (pressed) (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
             shown += items.size
             if (items.size == IPTV_LIBRARY_PAGE) endlessMore(body) {
-                read(id, { iptv.library(accountId, type, category, shown, IPTV_LIBRARY_PAGE) }) { show(it, false) }
+                read(id, { iptv.library(accountId, type, category, shown, IPTV_LIBRARY_PAGE) }, retrySameLoad = true) { show(it, false) }
             }
         }
         read(id, { iptv.libraryCategories(accountId, type) to iptv.library(accountId, type, category, 0, IPTV_LIBRARY_PAGE) }) { (categories, first) ->
@@ -8800,7 +9200,10 @@ class MainActivity : Activity() {
 
     private fun openStreamNzbLibrary(library: StreamNzbSource, replace: Boolean = false) {
         val open = { if (replace) streamNzbLibraryPage(library) else navigate { streamNzbLibraryPage(library) } }
-        if (streamNzbToken(library.origin) != null) open() else signInStreamNzb(library) { navigate { streamNzbLibraryPage(library) } }
+        // Signed out on the replace path there is no page under the dialog to fall back to (Library opened
+        // straight into this one source), so cancelling the dialog would leave that page blank. Open the
+        // library page itself instead: signed out, it offers sign-in, and cancelling that keeps the button.
+        if (replace || streamNzbToken(library.origin) != null) open() else signInStreamNzb(library) { open() }
     }
 
     /**
@@ -8935,8 +9338,10 @@ class MainActivity : Activity() {
     }
 
     private fun openAltMountLibrary(library: AltMountSource, replace: Boolean = false) {
-        if (altMountLogin(library.origin) != null) { if (replace) altMountLibraryPage(library) else navigate { altMountLibraryPage(library) } }
-        else signInAltMount(library) { navigate { altMountLibraryPage(library) } }
+        val open = { if (replace) altMountLibraryPage(library) else navigate { altMountLibraryPage(library) } }
+        // As with StreamNZB above: signed out on the replace path, open the library page (it offers
+        // Connect) instead of a dialog over the still blank Library page.
+        if (replace || altMountLogin(library.origin) != null) open() else signInAltMount(library) { open() }
     }
 
     /** AltMount's library is its WebDAV folders: the viewer enters the WebDAV login once (it is needed to play files). */
@@ -9023,40 +9428,63 @@ class MainActivity : Activity() {
     }
 
     /** An AIOStreams library: the files streamed through it (Usenet and others), with posters found from the names. */
-    private fun aioLibraryPage(library: AioLibrary.Source, shown: Int = AIO_LIBRARY_PAGE) {
-        current = { aioLibraryPage(library, shown) }; destination = "library"; refreshNavigation()
+    private fun aioLibraryPage(library: AioLibrary.Source) {
+        current = { aioLibraryPage(library) }; destination = "library"; refreshNavigation()
         val id = page("${library.provider} library", getString(R.string.t_files_in_your_aiostreams_library_newest))
         val api = AioLibrary()
-        read(id, {
-            // Pages of AIOStreams' size until [shown] files are loaded, or the library ends.
-            val all = mutableListOf<AioLibrary.Entry>()
-            while (all.size < shown) {
-                val next = api.entries(library, all.size)
-                all += next.filterNot { entry -> all.any { it.id == entry.id } }
-                if (next.isEmpty() || next.size < AIO_LIBRARY_PAGE / 2) break
-            }
-            all
-        }) { entries ->
-            if (entries.isEmpty()) body.addView(text(getString(R.string.t_nothing_in_this_library_yet_files_2), 15, muted))
-            val open: (AioLibrary.Entry) -> Unit = { entry ->
-                val request = generation
-                toast(getString(R.string.t_opening_x, entry.name.take(60)))
-                worker.execute {
-                    val link = runCatching { api.link(library, entry) }.getOrNull()
-                    runOnUiThread {
-                        if (request != generation || isDestroyed) return@runOnUiThread
-                        if (link == null) toast(getString(R.string.t_aiostreams_has_no_playable_link_for))
-                        else { playingAddon = AddonBadges.AIOSTREAMS; play(link.url, entry.name, null, "", headers = link.headers) }
-                    }
+        val open: (AioLibrary.Entry) -> Unit = { entry ->
+            val request = generation
+            toast(getString(R.string.t_opening_x, entry.name.take(60)))
+            worker.execute {
+                val link = runCatching { api.link(library, entry) }.getOrNull()
+                runOnUiThread {
+                    if (request != generation || isDestroyed) return@runOnUiThread
+                    if (link == null) toast(getString(R.string.t_aiostreams_has_no_playable_link_for))
+                    else { playingAddon = AddonBadges.AIOSTREAMS; play(link.url, entry.name, null, "", headers = link.headers) }
                 }
             }
-            if (flix) libraryGrid(entries.map { entry -> LibraryEntry("aiolib:${entry.id}", entry.name, getString(R.string.t_aiostreams_library)) { open(entry) } })
-            else {
-                val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
-                entries.forEach { entry -> choices.addChoice(cloudRow("aiolib:${entry.id}", entry.name, getString(R.string.t_aiostreams_library)) { open(entry) }) }
+        }
+        // "Show more" appends the next batch under the files already shown, fetching only the pages after them:
+        // the page is not rebuilt, so scroll and focus stay at the expanded end instead of returning to the top.
+        val pager = AioLibraryPager({ skip -> api.entries(library, skip) }, AIO_LIBRARY_PAGE, active = { id == generation })
+        var choices: TvChoiceList? = null
+        var lastShown: View? = null
+        /** Appends [batch] below what is on screen; returns its first new item, for focus. */
+        fun append(batch: List<AioLibrary.Entry>): View? {
+            if (batch.isEmpty()) return null
+            if (flix) {
+                val before = body.childCount
+                libraryGrid(batch.map { entry -> LibraryEntry("aiolib:${entry.id}", entry.name, getString(R.string.t_aiostreams_library)) { open(entry) } })
+                lastShown = (body.getChildAt(body.childCount - 1) as? ViewGroup)?.let { it.getChildAt(it.childCount - 1) }
+                return (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)
             }
-            if (entries.size >= shown) body.addView(button(getString(R.string.t_show_more)) { aioLibraryPage(library, shown + AIO_LIBRARY_PAGE) }.apply { gravity = Gravity.CENTER },
-                margin(200, 44, top = 12))
+            val list = choices ?: TvChoiceList(this).also { choices = it; body.addView(it, margin(-1, -2)) }
+            val at = list.childCount
+            batch.forEach { entry -> list.addChoice(cloudRow("aiolib:${entry.id}", entry.name, getString(R.string.t_aiostreams_library)) { open(entry) }) }
+            lastShown = list.getChildAt(list.childCount - 1)
+            return list.getChildAt(at)
+        }
+        var more: TextView? = null
+        fun showMore() {
+            val button = button(getString(R.string.t_show_more)) {
+                body.removeView(more)
+                read(id, { pager.next() }) { fresh ->
+                    val firstNew = append(fresh)
+                    // Pressed: focus moves on to the new files. Nothing new: it stays on the last file shown.
+                    if (fresh.isEmpty()) lastShown.takeIf { DeviceLayout.tv }?.requestFocus()
+                    else {
+                        firstNew.takeIf { DeviceLayout.tv }?.requestFocus()
+                        if (!pager.exhausted) showMore()
+                    }
+                }
+            }.apply { gravity = Gravity.CENTER }
+            more = button
+            body.addView(button, margin(200, 44, top = 12))
+        }
+        read(id, { pager.next() }) { fresh ->
+            if (fresh.isEmpty()) body.addView(text(getString(R.string.t_nothing_in_this_library_yet_files_2), 15, muted))
+            append(fresh)
+            if (!pager.exhausted) showMore()
             focusAfterRender(id)
         }
     }
@@ -9317,12 +9745,12 @@ class MainActivity : Activity() {
     /** Set while a link picked in the player's Streams panel is being prepared: the new link continues from here. */
     private var switchResumeMs: Long? = null
 
-    /** The title (identityKey) Start over was pressed for: its next playback begins at 0:00, ignoring saved progress. */
-    private var startOverFor: String? = null
+    /** Start over state: armed for one title's link list, cancelled when that list is left without a pick. */
+    private val startOver = StartOver()
 
     /** The hold-OK menu entry: the link list for [target], whose pick then plays from 0:00. */
     private fun startOverOption(target: PlaybackIdentity): Pair<String, () -> Unit> =
-        getString(R.string.t_start_over) to { startOverFor = identityKey(target); navigate { showSources(target) } }
+        getString(R.string.t_start_over) to { startOver.arm(identityKey(target)); navigate { showSources(target) } }
 
     /** Whether [identity] has a saved position, here or on the tracker, that Play would resume from. */
     private fun hasResumePoint(identity: PlaybackIdentity): Boolean {
@@ -9334,13 +9762,13 @@ class MainActivity : Activity() {
     }
 
     private fun play(url: String, title: String, identity: PlaybackIdentity?, key: String, debridService: String? = null, resumeImmediately: Boolean = false,
-                     headers: Map<String, String> = emptyMap(), live: Boolean = false, logo: String = "") {
+                     headers: Map<String, String> = emptyMap(), live: Boolean = false, logo: String = "", backups: List<BackupLink> = emptyList()) {
         if (launchingPlayer) return
         if (Uri.parse(url).scheme !in setOf("https", "http")) { toast(getString(R.string.t_this_stream_did_not_return_a)); return }
         // Settings → Playback → Play with: another app on this device (Kodi, Dune HD Media Center, VLC…) plays it.
         val request = generation
         // Start over: this playback begins at 0:00 (the saved position is replaced as soon as it plays).
-        val fromStart = identity != null && startOverFor == identityKey(identity) && switchResumeMs == null
+        val fromStart = identity != null && startOver.appliesTo(identityKey(identity)) && switchResumeMs == null
         val resumeAt = if (fromStart) 0L else switchResumeMs ?: history.resume(key)
         // Cast: while a TV is connected (the phone's Cast button), the video plays there instead.
         if (Casting.connected()) {
@@ -9352,7 +9780,8 @@ class MainActivity : Activity() {
                 cancelled = { externalCancelled || request != generation },
                 failed = { error -> overlay.dismiss(); if (request == generation) linkFailed(error) })) {
                 playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
-                if (fromStart) startOverFor = null
+                playingGuide = ""; playingGuideAccount = ""; playingGuideChannel = ""
+                if (fromStart) startOver.cancel()
                 BuiltInSeekPreviews.clear()
                 externalOverlay = overlay
                 return
@@ -9370,7 +9799,8 @@ class MainActivity : Activity() {
                 cancelled = { externalCancelled || request != generation },
                 failed = { error -> overlay.dismiss(); if (request == generation) linkFailed(error) })) {
             playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
-            if (fromStart) startOverFor = null
+            playingGuide = ""; playingGuideAccount = ""; playingGuideChannel = ""
+            if (fromStart) startOver.cancel()
             // Seek previews belong to the built-in player only: none are made for another app, and old ones are let go.
             BuiltInSeekPreviews.clear()
             externalOverlay = overlay
@@ -9381,7 +9811,7 @@ class MainActivity : Activity() {
         ExternalPlayer.stop(this)                                     // the built-in player takes over from another app
         launchingPlayer = true; playerShown = true
         val remotePercent = if (fromStart) 0.0 else identity?.let { remoteProgress[identityKey(it)] } ?: 0.0
-        if (fromStart) startOverFor = null
+        if (fromStart) startOver.cancel()
         val start = {
             val intent = Intent(this, PlayerActivity::class.java).putExtra("url", url).putExtra("title", title)
                 .putExtra("identity", identity?.toJson()?.toString()).putExtra("key", key).putExtra("resume", resumeAt).putExtra("resume_percent", remotePercent)
@@ -9391,9 +9821,12 @@ class MainActivity : Activity() {
                 .putExtra("headers", org.json.JSONObject(headers).toString()).putExtra("source_addon", playingAddon)
                 .putExtra("source_origin", playingOrigin).putExtra("live", live).putExtra("single_connection", live || iptv.owns(url)).putExtra("channel_logo", logo)
                 .putExtra("epg", playingGuide.takeIf { live }.orEmpty().also { playingGuide = "" })
+                .putExtra("epg_account", playingGuideAccount.takeIf { live }.orEmpty().also { playingGuideAccount = "" })
+                .putExtra("epg_channel", playingGuideChannel.takeIf { live }.orEmpty().also { playingGuideChannel = "" })
                 .putExtra("source_name", playingSourceName.also { playingSourceName = "" })
                 .putExtra("keep_session", pendingGuideChannel.isNotEmpty())
                 .putExtra("iptv", (playingIptv || Iptv.isIptvLink(url)).also { playingIptv = false })
+                .putExtra("live_backups", PlaybackFallback.encodeBackups(backups))
                 .putExtra("stream_subtitles", dev.pov.tv.data.StreamSubtitle.toJson(playingSubtitles))
             playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
             guideSessionChannel = pendingGuideChannel; pendingGuideChannel = ""
@@ -10782,7 +11215,11 @@ class MainActivity : Activity() {
             },
             (if (indexer.backupOnly) L10n.tr(R.string.t_use_as_a_main_indexer, "Use as a main indexer") else getString(R.string.tz_use_as_backup)) to {
                 saveTorznab(all.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, focus) },
-            getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, indexer.name)) { saveTorznab(all.filter { it.id != indexer.id }) } })
+            getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, indexer.name)) {
+                // Remembered first, so a Prowlarr sync already running cannot add it straight back.
+                dev.pov.tv.data.ProwlarrSync.rememberRemoved(store, indexer)
+                saveTorznab(all.filter { it.id != indexer.id })
+            } })
         AlertDialog.Builder(this).setTitle(indexer.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
@@ -11410,19 +11847,35 @@ class MainActivity : Activity() {
 
     /**
      * After a settings sub-page redraws itself for a change made on it: the same scroll position, and focus back on
-     * the control that was pressed ([tag]) on the TV. Runs once the new rows are laid out.
+     * the control that was pressed ([tag]) on the TV. Runs once the new rows are laid out. If the pressed control
+     * comes back disabled (a row moved to the first or last place), focus goes to the first enabled control on
+     * its line instead, so the viewer is never left with nothing focused.
      */
     private fun keepPlace(id: Int, tag: String, scrollY: Int) {
         body.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (body.viewTreeObserver.isAlive) body.viewTreeObserver.removeOnPreDrawListener(this)
                 if (id != generation || isDestroyed) return true
-                if (DeviceLayout.tv) body.findViewWithTag<View>(tag)?.takeIf { it.isFocusable }?.requestFocus()
+                var focused = !DeviceLayout.tv
+                if (DeviceLayout.tv) {
+                    val target = body.findViewWithTag<View>(tag)
+                    val restore = target?.takeIf { it.isFocusable && it.isEnabled }
+                        ?: target?.let { firstFocusable(it.parent as? View) }
+                    focused = restore?.requestFocus() == true || focusController.restore(null)
+                }
                 scroller.scrollTo(0, scrollY)
-                wantsContentFocus = false; pendingFocus = null
+                if (focused) { wantsContentFocus = false; pendingFocus = null }
                 return true
             }
         })
+    }
+
+    /** The first enabled, visible control under [root] in reading order, or null when there is none. */
+    private fun firstFocusable(root: View?): View? {
+        if (root == null || root.visibility != View.VISIBLE) return null
+        if (root.isFocusable && root.isEnabled && root.isShown) return root
+        if (root is ViewGroup) for (index in 0 until root.childCount) firstFocusable(root.getChildAt(index))?.let { return it }
+        return null
     }
 
     // Short names fit seven cards across the TV; each section's own headings keep the full names.
@@ -13231,9 +13684,10 @@ class MainActivity : Activity() {
     private fun hideKeyboard(field: View) =
         (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(field.windowToken, 0)
 
-    private fun <T> read(id: Int, work: () -> T, done: (T) -> Unit) = load(id, work, readOnly = true, done = done)
+    private fun <T> read(id: Int, work: () -> T, retrySameLoad: Boolean = false, done: (T) -> Unit) =
+        load(id, work, readOnly = true, retrySameLoad = retrySameLoad, done = done)
 
-    private fun <T> load(id: Int, work: () -> T, readOnly: Boolean = false, quiet: Boolean = false, done: (T) -> Unit) {
+    private fun <T> load(id: Int, work: () -> T, readOnly: Boolean = false, quiet: Boolean = false, retrySameLoad: Boolean = false, done: (T) -> Unit) {
         pendingLoads[id] = pendingLoads[id].orZero() + 1
         val progress = text(getString(R.string.t_loading_2), 13, muted); body.addView(progress, margin(-1, -2, top = 12, bottom = 12))
         // Flix Home loads behind its splash and backdrop; a text label there only flashes in a corner.
@@ -13241,14 +13695,22 @@ class MainActivity : Activity() {
         worker.execute {
             if (readOnly && id != generation) { runOnUiThread { pendingLoads[id] = (pendingLoads[id].orZero() - 1).coerceAtLeast(0) }; return@execute }
             try { val result = work(); runOnUiThread { pendingLoads[id] = (pendingLoads[id].orZero() - 1).coerceAtLeast(0); if (id == generation && !isFinishing && !isDestroyed) { body.removeView(progress); done(result); focusAfterRender(id) } } }
-            catch (error: Exception) { runOnUiThread { pendingLoads[id] = (pendingLoads[id].orZero() - 1).coerceAtLeast(0); if (id == generation && !isFinishing && !isDestroyed) { body.removeView(progress); showError(error); focusAfterRender(id); dismissSplash() } } }
+            catch (error: Exception) { runOnUiThread { pendingLoads[id] = (pendingLoads[id].orZero() - 1).coerceAtLeast(0); if (id == generation && !isFinishing && !isDestroyed) { body.removeView(progress); showError(error, if (retrySameLoad) ({ load(id, work, readOnly, quiet, retrySameLoad, done) }) else null); focusAfterRender(id); dismissSplash() } } }
         }
     }
 
-    private fun showError(error: Exception) {
-        val message = uiErrorMessage(error)
-        body.addView(text(message, 14, Color.rgb(255, 185, 170)), margin(-1, -2, top = 12, bottom = 10))
-        body.addView(button(getString(R.string.t_try_again_2)) { current() }, margin(150, 40, bottom = 12))
+    private fun showError(error: Exception, retry: (() -> Unit)? = null) {
+        val messageView = text(uiErrorMessage(error), 14, Color.rgb(255, 185, 170))
+        body.addView(messageView, margin(-1, -2, top = 12, bottom = 10))
+        // With no [retry] (a first-page or direct error), Try again reruns the whole screen as before; a
+        // continuation-page load passes its own retry so Try again reloads that page, keeping what is shown.
+        val shown = mutableListOf<View>(messageView)
+        val again = button(getString(R.string.t_try_again_2)) {
+            shown.forEach { body.removeView(it) }
+            (retry ?: current)()
+        }
+        shown += again
+        body.addView(again, margin(150, 40, bottom = 12))
     }
     /** Flix option: Continue Watching as wide resume cards (artwork plus an info panel) instead of regular cards. */
     /** Size fallback in GB when the runtime is unknown: 20 for movies (the older single limit), 5 for episodes. */
@@ -13285,6 +13747,7 @@ class MainActivity : Activity() {
             background = idle; clipToOutline = true; isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
             tag = "media:${item.type}:${item.imdbId.ifBlank { item.title }}"
             contentDescription = listOf(item.title, detail, timeLeft).filter(String::isNotBlank).joinToString(", ")
+            if (isHome) setTag(R.id.pov_tile_item, item)
         }
         val artWidth = dp(if (DeviceLayout.phone) 120 else 170)
         val art = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
@@ -13322,7 +13785,7 @@ class MainActivity : Activity() {
             // Grown, the card reaches under the next one: drawn above it so its right edge isn't covered.
             view.translationZ = if (focused) 1f else 0f
             view.animate().scaleX(if (focused) theme.layout.focusScale else 1f).scaleY(if (focused) theme.layout.focusScale else 1f).setDuration(130).start()
-            if (focused) scheduleFeature(item)
+            if (focused) scheduleFeature(item, view)
         }
         frame.setOnClickListener { action() }
         return frame.pressable(6)
@@ -13481,10 +13944,15 @@ class MainActivity : Activity() {
         val host = column().apply { if (title.contains("watchlist", ignoreCase = true) && items.isNotEmpty()) setTag(R.id.pov_list_scope, "watchlist:${items.first().type}") }
         body.addView(host); mediaGrid(items, host = host); focusAfterRender(id)
     }
-    private fun mediaGrid(items: List<MediaItemData>, showType: Boolean = false, host: LinearLayout = body) {
+    private fun mediaGrid(items: List<MediaItemData>, showType: Boolean = false, host: LinearLayout = body, empty: String? = null) {
         // The focused poster grows past its row: let it draw over the gaps instead of being cut off at the edges.
         host.clipChildren = false
-        if (items.isEmpty()) { host.addView(text(getString(R.string.t_no_titles_found_try_a_different), 14, muted)); return }
+        if (items.isEmpty()) {
+            host.addView(text(empty ?: getString(R.string.t_no_titles_found), 14, muted))
+            // A page with no posters still needs a control the D-pad can land on; Back leaves it.
+            host.addView(button(getString(R.string.t_back)) { onBackPressed() }, margin(150, 38, top = 12))
+            return
+        }
         val width = DeviceLayout.canvasWidth - theme.layout.railWidthDp - theme.layout.contentInsetDp * 2
         val posters = theme.layout.cards == CardFormat.POSTER
         val count = if (flix) (if (posters) posterColumns(width) else if (DeviceLayout.phone) DeviceLayout.phoneColumns(width) else 4) else (width / (cardWidth() + theme.layout.cardGapDp)).coerceAtLeast(1)
@@ -13519,7 +13987,7 @@ class MainActivity : Activity() {
         val ring = FocusRingDrawable(accent, dp(theme.layout.cornerRadiusDp).toFloat(), true, dp(1).toFloat())
         view.foreground = view.foreground?.let { android.graphics.drawable.LayerDrawable(arrayOf(it, ring)) } ?: ring
         pickedTile = java.lang.ref.WeakReference(view)
-        scheduleFeature(item)
+        scheduleFeature(item, view)
     }
 
     private fun clearPickedTile() {
@@ -13592,7 +14060,7 @@ class MainActivity : Activity() {
             if (expands && view.parent?.parent is HorizontalScrollView) {
                 expandTile(view as FrameLayout, item, focused)
                 FadeDrawable.foreground(view, if (focused) FocusRingDrawable(Color.WHITE, dp(theme.layout.cornerRadiusDp).toFloat(), true, dp(1).toFloat()) else null)
-                if (focused) scheduleFeature(item)
+                if (focused) scheduleFeature(item, view)
                 return@setOnFocusChangeListener
             }
             // In a sideways row one white outline glides from poster to poster; elsewhere the outline cross-fades.
@@ -13601,9 +14069,10 @@ class MainActivity : Activity() {
             else if (flix) FadeDrawable.foreground(view, if (focused) FocusRingDrawable(Color.WHITE, dp(theme.layout.cornerRadiusDp).toFloat(), true, dp(1).toFloat()) else null)
             else view.foreground = FocusRingDrawable(if (focused) accent else theme.palette.border, dp(theme.layout.cornerRadiusDp).toFloat(), focused, dp(1).toFloat())
             view.animate().scaleX(if (focused) theme.layout.focusScale else 1f).scaleY(if (focused) theme.layout.focusScale else 1f).setDuration(130).start()
-            if (focused) scheduleFeature(item)
+            if (focused) scheduleFeature(item, view)
         }
-        if (expands) { frame.setTag(R.id.pov_expands, true); frame.setTag(R.id.pov_tile_item, item) }
+        if (expands) frame.setTag(R.id.pov_expands, true)
+        if (isHome || expands) frame.setTag(R.id.pov_tile_item, item)
         frame.setOnClickListener { action() }
         // Phone, poster cards: the details page's backdrop is not the picture on the card, so it starts downloading
         // the moment a finger lands (a beat before the tap completes) and is ready as the page opens. Wide cards
@@ -13856,14 +14325,14 @@ class MainActivity : Activity() {
         when {
             playable && item.type == "movie" -> {
                 val target = saved ?: PlaybackIdentity(item.imdbId, item.type, item.title)
-                options += getString(R.string.t_play) to { startOverFor = null; navigate { showSources(target) } }
-                options += getString(R.string.t_streams) to { startOverFor = null; navigate { showSources(target, manual = true) } }
+                options += getString(R.string.t_play) to { startOver.cancel(); navigate { showSources(target) } }
+                options += getString(R.string.t_streams) to { startOver.cancel(); navigate { showSources(target, manual = true) } }
                 if (hasResumePoint(target)) options += startOverOption(target)
             }
             playable && saved != null && saved.type == "series" -> {
                 val number = "S${saved.season} E${saved.episode}"
-                options += getString(R.string.t_play_x, number) to { startOverFor = null; navigate { showSources(saved) } }
-                options += getString(R.string.t_streams_x, number) to { startOverFor = null; navigate { showSources(saved, manual = true) } }
+                options += getString(R.string.t_play_x, number) to { startOver.cancel(); navigate { showSources(saved) } }
+                options += getString(R.string.t_streams_x, number) to { startOver.cancel(); navigate { showSources(saved, manual = true) } }
                 if (hasResumePoint(saved)) options += startOverOption(saved)
             }
         }
@@ -13880,8 +14349,8 @@ class MainActivity : Activity() {
     private fun episodeMenu(identity: PlaybackIdentity, number: String) {
         val tracker = weTrakrClient()
         val options = mutableListOf<Pair<String, () -> Unit>>(
-            getString(R.string.t_play) to { startOverFor = null; navigate { showSources(identity) } },
-            getString(R.string.t_streams) to { startOverFor = null; navigate { showSources(identity, manual = true) } })
+            getString(R.string.t_play) to { startOver.cancel(); navigate { showSources(identity) } },
+            getString(R.string.t_streams) to { startOver.cancel(); navigate { showSources(identity, manual = true) } })
         if (hasResumePoint(identity)) options += startOverOption(identity)
         if (tracker.connected()) options += getString(R.string.t_mark_as_watched) to {
             load(generation, { tracker.markWatched(identity); mirrorHistory { it.markWatched(identity) } }) { markedWatched(identity); toast(getString(R.string.t_episode_marked_watched)) }
@@ -13914,7 +14383,8 @@ class MainActivity : Activity() {
         // Home's corner backdrop only needs soft edges; full-screen (details) art needs heavier shading under its text.
         val corner = backdrop && heroBackdrop.layoutParams.width > 0
         val key = if (corner) "backdrop-corner:$address" else if (backdrop) "backdrop:$address" else if (cleanLogo) "logo:$address" else address
-        fun show(bitmap: Bitmap) {
+        fun show(bitmap: Bitmap, async: Boolean = false) {
+            if (feature && DeviceLayout.tv && isHome) heroArtShown.put(key, true)
             val previous = (view.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) } ?: view.drawable
             if (backdrop && feature && previous != null) {
                 // Home's backdrop: the old picture fades out while the new one fades in, quickly.
@@ -13925,8 +14395,14 @@ class MainActivity : Activity() {
             } else view.setImageBitmap(bitmap)
             if (backdrop) {
                 view.setTag(R.id.pov_backdrop_key, key)
-                // The details art fades up from the dimmed Home version instead of switching at once.
-                if (view.alpha < 1f) view.animate().alpha(1f).setDuration(300).setInterpolator(EASE_OUT).start() else view.alpha = 1f
+                if (feature && DeviceLayout.tv && corner && previous == null) {
+                    view.animate().cancel()
+                    view.alpha = if (async) 0f else 1f
+                    if (async) view.animate().alpha(1f).setDuration(BACKDROP_FADE_MS.toLong()).setInterpolator(EASE_OUT).start()
+                } else if (view.alpha < 1f) {
+                    // The details art fades up from the dimmed Home version.
+                    view.animate().alpha(1f).setDuration(300).setInterpolator(EASE_OUT).start()
+                } else view.alpha = 1f
             }
         }
         // Cards (not the backdrop or feature art) load only near the screen and are dropped far from it ([ArtworkTrimmer]).
@@ -13947,12 +14423,12 @@ class MainActivity : Activity() {
             val load = Runnable {
                 try {
                     if (!currentRequest()) return@Runnable
-                    bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached); loaded?.invoke(true) } }; return@Runnable }
+                    bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached, async = true); loaded?.invoke(true) } }; return@Runnable }
                     // A logo keeps its whole shape (no cover crop), then loses its flat background.
                     val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0)
                         ?.takeUnless { cleanLogo && LogoCleanup.blank(it) }
                         ?.let { if (backdrop) shadedBackdrop(it, corner) else if (cleanLogo) LogoCleanup.clean(it) else it }
-                    if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap); loaded?.invoke(true) } } }
+                    if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap, async = true); loaded?.invoke(true) } } }
                     else if (loaded != null) runOnUiThread { if (wanted()) loaded(false) }
                 } catch (_: Exception) {
                     /* The title remains usable when artwork is unavailable. */
@@ -14056,17 +14532,26 @@ class MainActivity : Activity() {
         else -> address
     }
 
-    /** Warms the cache so the next rotating feature appears without a wait. */
-    private fun prefetch(address: String, backdrop: Boolean = false) {
-        val corner = backdrop && flix && heroBackdrop.layoutParams.width > 0
-        val key = if (corner) "backdrop-corner:$address" else if (backdrop && flix) "backdrop:$address" else address
-        if (!address.startsWith("https://") || bitmapCache.get(key) != null) return
-        featureImages.execute {
+    private fun prefetchKey(address: String, backdrop: Boolean) = when {
+        backdrop && flix && heroBackdrop.layoutParams.width > 0 -> "backdrop-corner:$address"
+        backdrop && flix -> "backdrop:$address"
+        else -> address
+    }
+
+    /** Warms the cache on threads separate from the selected title's artwork. */
+    private fun prefetch(address: String, backdrop: Boolean = false, nearby: Boolean = false) {
+        if (!address.startsWith("https://") && !(nearby && address.startsWith("http://"))) return
+        val key = prefetchKey(address, backdrop)
+        val shaded = backdrop && flix
+        val corner = shaded && heroBackdrop.layoutParams.width > 0
+        if (bitmapCache.get(key) != null || !backdropsInFlight.add(key)) return
+        neighbourImages.execute {
             try {
-                val shaded = backdrop && flix
+                if ((nearby && key !in neighbourKeys) || bitmapCache.get(key) != null) return@execute
                 fetchBitmap(address, if (backdrop) BACKDROP_WIDTH else dp(360))?.let { bitmapCache.put(key, if (shaded) shadedBackdrop(it, corner) else it) }
             }
             catch (_: Exception) { }
+            finally { backdropsInFlight.remove(key) }
         }
     }
 

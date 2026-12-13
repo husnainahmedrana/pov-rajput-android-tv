@@ -184,5 +184,35 @@ class PlayerTrackOptionsTest {
         val unsupported = PlayerTrackOptions.choices(Tracks(listOf(group(audio, false))), defaults(), C.TRACK_TYPE_AUDIO)
         assertTrue(PlayerTrackOptions.description(unsupported, C.TRACK_TYPE_AUDIO, false).contains("0 manually selectable · 1 unavailable for manual selection"))
     }
+
+    @Test fun `mpv subtitles go from Off back to auto on Automatic`() {
+        val mpvTracks = mapOf(audio to ("audio" to 2), subtitle to ("sub" to 3))
+        val off = PlayerTrackOptions.choices(available(), defaults(), C.TRACK_TYPE_TEXT).first { it.kind == TrackChoiceKind.OFF }
+        val disabled = PlayerTrackOptions.apply(defaults(), off)
+        assertEquals(MpvTrackSelection.Value.Disabled,
+            MpvTrackSelection.valueFor(disabled, C.TRACK_TYPE_TEXT, "sub", mpvTracks))
+        val automatic = PlayerTrackOptions.choices(available(), disabled, C.TRACK_TYPE_TEXT).first()
+        val restored = PlayerTrackOptions.apply(disabled, automatic)
+        assertEquals(MpvTrackSelection.Value.Automatic,
+            MpvTrackSelection.valueFor(restored, C.TRACK_TYPE_TEXT, "sub", mpvTracks))
+    }
+
+    @Test fun `mpv specific track stays an id and audio Automatic returns to auto`() {
+        val mpvTracks = mapOf(audio to ("audio" to 2), subtitle to ("sub" to 3))
+        val picked = PlayerTrackOptions.apply(defaults(),
+            PlayerTrackOptions.choices(available(), defaults(), C.TRACK_TYPE_AUDIO).last())
+        assertEquals(MpvTrackSelection.Value.Track(2),
+            MpvTrackSelection.valueFor(picked, C.TRACK_TYPE_AUDIO, "audio", mpvTracks))
+        val automatic = PlayerTrackOptions.apply(picked,
+            PlayerTrackOptions.choices(available(), picked, C.TRACK_TYPE_AUDIO).first())
+        assertEquals(MpvTrackSelection.Value.Automatic,
+            MpvTrackSelection.valueFor(automatic, C.TRACK_TYPE_AUDIO, "audio", mpvTracks))
+        // An override for a track mpv has not offered leaves the current mpv selection alone.
+        val pickedText = PlayerTrackOptions.apply(defaults(),
+            PlayerTrackOptions.choices(available(), defaults(), C.TRACK_TYPE_TEXT).last())
+        assertNull(MpvTrackSelection.valueFor(pickedText, C.TRACK_TYPE_TEXT, "sub", mapOf(audio to ("audio" to 2))))
+        assertEquals(MpvTrackSelection.Value.Automatic,
+            MpvTrackSelection.valueFor(defaults(), C.TRACK_TYPE_TEXT, "sub", emptyMap()))
+    }
 }
 

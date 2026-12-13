@@ -1,11 +1,15 @@
 package dev.pov.tv
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -123,6 +127,100 @@ class LocalStreamServerTest {
         data.writeInt(28); data.writeBytes("mvhd"); data.writeInt(0); data.writeInt(0); data.writeInt(0); data.writeInt(1000); data.writeInt(5_400_000)
         assertEquals(5_400_000L, VideoDuration.read(out.toByteArray()))
         assertNull(VideoDuration.read(ByteArray(64)))
+    }
+
+    /** A data source that serves fixed bytes per upstream address and records every open. */
+    private class FixtureDataSource(
+        private val files: Map<String, ByteArray>,
+        private val opened: MutableList<String>,
+    ) : DataSource {
+        private var data: ByteArray? = null
+        private var pos = 0
+        private var left = 0L
+        private var uri: Uri? = null
+        override fun addTransferListener(transferListener: TransferListener) {}
+        override fun open(dataSpec: DataSpec): Long {
+            val key = dataSpec.uri.toString()
+            opened += key
+            val bytes = files[key] ?: throw java.io.IOException("no fixture for $key")
+            uri = dataSpec.uri
+            val start = dataSpec.position.toInt()
+            require(start in 0..bytes.size) { "fixture open past end: $key at $start" }
+            data = bytes; pos = start
+            val available = (bytes.size - start).toLong()
+            left = if (dataSpec.length == C.LENGTH_UNSET.toLong()) available else minOf(available, dataSpec.length)
+            return left
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (left <= 0L) return C.RESULT_END_OF_INPUT
+            val count = minOf(length.toLong(), left).toInt()
+            System.arraycopy(checkNotNull(data), pos, buffer, offset, count)
+            pos += count; left -= count
+            return count
+        }
+
+        override fun getUri(): Uri? = uri
+        override fun getResponseHeaders(): MutableMap<String, List<String>> = mutableMapOf()
+        override fun close() { data = null }
+    }
+
+    @Test fun relativeHlsSegmentsAreResolvedAgainstTheUpstreamPlaylist() {
+        val playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4,\nseg0.ts\n".toByteArray()
+        val segment = ByteArray(100_000) { (it * 17 + 3).toByte() }
+        val variant = "#EXTM3U\n#EXTINF:4,\nseg1.ts\n".toByteArray()
+        val variantSegment = ByteArray(50_000) { (it * 13 + 5).toByte() }
+        val files = mapOf(
+            "https://example.invalid/live/b/playlist.m3u8" to playlist,
+            "https://example.invalid/live/b/seg0.ts" to segment,
+            "https://example.invalid/live/b/hls/variant.m3u8" to variant,
+            "https://example.invalid/live/b/hls/seg1.ts?sig=1" to variantSegment,
+        )
+        val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
+        LocalStreamServer(DataSource.Factory { FixtureDataSource(files, opened) },
+            Uri.parse("https://example.invalid/live/b/playlist.m3u8"), "Local Live B").use { server ->
+            val folder = server.address.substringBeforeLast('/')
+            // A relative segment: the player resolves it against the loopback address, the server against the
+            // original playlist, so the segment comes from the playlist's own folder upstream.
+            val (segCode, segHeaders, segBody) = get("$folder/seg0.ts")
+            assertEquals(200, segCode)
+            assertArrayEquals(segment, segBody)
+            assertEquals("video/mp2t", segHeaders["content-type"])
+            assertEquals(segment.size.toString(), segHeaders["content-length"])
+            assertTrue("opened: $opened", "https://example.invalid/live/b/seg0.ts" in opened)
+            assertEquals(-1L, server.knownSize)   // a segment is not the main video's size
+            // The playlist itself is still served at the main address.
+            val (code, _, body) = get(server.address)
+            assertEquals(200, code); assertArrayEquals(playlist, body)
+            assertEquals(playlist.size.toLong(), server.knownSize)
+            // A variant playlist in a subfolder, and its segment carrying its own query.
+            val (varCode, varHeaders, varBody) = get("$folder/hls/variant.m3u8")
+            assertEquals(200, varCode); assertArrayEquals(variant, varBody)
+            assertEquals("application/x-mpegurl", varHeaders["content-type"])
+            val (queryCode, _, queryBody) = get("$folder/hls/seg1.ts?sig=1")
+            assertEquals(200, queryCode); assertArrayEquals(variantSegment, queryBody)
+            assertTrue("opened: $opened", "https://example.invalid/live/b/hls/seg1.ts?sig=1" in opened)
+            // A range request on a segment.
+            val (rangeCode, rangeHeaders, rangeBody) = get("$folder/seg0.ts", "bytes=10-19")
+            assertEquals(206, rangeCode)
+            assertEquals("bytes 10-19/${segment.size}", rangeHeaders["content-range"])
+            assertArrayEquals(segment.copyOfRange(10, 20), rangeBody)
+            // Without the token nothing is served, segments either.
+            assertEquals(404, get("http://127.0.0.1:" + URL(server.address).port + "/wrongtoken/seg0.ts").first)
+        }
+    }
+
+    @Test fun relativeNamesResolveAgainstTheUpstreamPlaylistOnly() {
+        val upstream = Uri.parse("https://example.invalid/live/b/playlist.m3u8?key=1#frag")
+        fun resolved(relative: String) = LocalStreamServer.resolveAgainst(upstream, relative)?.toString()
+        assertEquals("https://example.invalid/live/b/seg0.ts", resolved("seg0.ts"))
+        assertEquals("https://example.invalid/live/b/hls/variant.m3u8", resolved("hls/variant.m3u8"))
+        assertEquals("https://example.invalid/live/shared/seg.ts", resolved("../shared/seg.ts"))
+        assertEquals("https://example.invalid/live/b/seg.ts?sig=1", resolved("seg.ts?sig=1"))
+        // Absolute names and another authority are never read through the token folder.
+        assertNull(resolved("//evil.invalid/seg.ts"))
+        assertNull(resolved("https://evil.invalid/seg.ts"))
+        assertNull(resolved(""))
     }
 
     @Test fun warmedStartIsServedThenTheRestStreams() {
