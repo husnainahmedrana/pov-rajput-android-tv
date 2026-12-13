@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssync_reading">Untertitel wird gelesen…</string>
+    <string name="ssync_pick_hint">Zeile gehört? Runter, auswählen, OK wenn sie gesprochen wird</string>
+    <string name="ssync_lined_up">Ausgerichtet · %1$s</string>
+</resources>

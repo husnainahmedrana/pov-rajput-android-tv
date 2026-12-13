@@ -66,7 +66,8 @@ internal object PlayerPanels {
     private fun logoUrl(imdbId: String) = "https://images.metahub.space/logo/medium/$imdbId/img"
 
     /** Shared plumbing: a full-screen transparent dialog whose content slides up on open and down on close. */
-    private class Panel(val activity: Activity, /** Fades in and out instead of sliding (the pause screen). */ val fade: Boolean = false) {
+    private class Panel(val activity: Activity, /** Fades in and out instead of sliding (the pause screen). */ val fade: Boolean = false,
+                        /** Slides in from the right instead of from below (the Info panel). */ val side: Boolean = false) {
         // A fading panel gets a see-through window from its first frame: the default dialog window drew a light frame
         // before the fade began, a white flicker over the paused picture (2026-11-28).
         val dialog = if (fade) Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar) else Dialog(activity)
@@ -130,6 +131,13 @@ internal object PlayerPanels {
                 }).start()
                 return
             }
+            if (side) {
+                content.animate().translationX(content.width.toFloat().coerceAtLeast(dp(400).toFloat())).setDuration(CLOSE_MS)
+                    .setInterpolator(AccelerateInterpolator(1.4f)).setListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) { runCatching { dialog.dismiss() } }
+                    }).start()
+                return
+            }
             content.animate().translationY(content.height.toFloat().coerceAtLeast(dp(400).toFloat()))
                 .setDuration(CLOSE_MS).setInterpolator(AccelerateInterpolator(1.4f))
                 .setListener(object : AnimatorListenerAdapter() {
@@ -157,6 +165,9 @@ internal object PlayerPanels {
                     content.alpha = 0f
                     shown = true
                     if (!holdReveal || revealWanted) reveal()
+                } else if (side) {
+                    content.translationX = activity.resources.displayMetrics.widthPixels.toFloat()
+                    content.animate().translationX(0f).setDuration(OPEN_MS).setInterpolator(DecelerateInterpolator(1.6f)).setListener(null).start()
                 } else {
                     content.translationY = activity.resources.displayMetrics.heightPixels.toFloat()
                     content.animate().translationY(0f).setDuration(OPEN_MS).setInterpolator(DecelerateInterpolator(1.6f)).setListener(null).start()
@@ -173,6 +184,139 @@ internal object PlayerPanels {
     private fun code(season: Int, episode: Int) = String.format(Locale.US, "S%02dE%02d", season, episode)
 
     private fun meta(vararg parts: String) = parts.filter(String::isNotBlank).joinToString(" · ")
+
+    // ---------------------------------------------------------------------------------------------------- Stream info
+
+    private const val GOOD = 0xFF3DDC97.toInt()
+    private const val WARN = 0xFFFFB74D.toInt()
+
+    /**
+     * The Info button: a full-screen panel. Top: the source and the player's own badges. Then how the
+     * video reaches the screen (source → player → video and audio decoders, each marked Hardware or Software, which
+     * tells at a glance why a file stutters), four tiles (video, audio, subtitles, file) and a live line (buffer ahead,
+     * dropped frames) that updates every second. Back, Up, OK or Info closes it.
+     */
+    fun stream(activity: Activity, info: PlayerStreamInfo, badges: List<PlayerBadge>, live: () -> Pair<Long, Int>): Dialog {
+        val p = Panel(activity, fade = true)
+        val tv = DeviceLayout.tv
+        p.content.setBackgroundColor(0xF20E1013.toInt())
+        p.content.isFocusable = true; p.content.isFocusableInTouchMode = tv
+        // Full screen, in rows: the source and badges, how it plays (left to right on TV), the tiles, the file's full name.
+        val sheet = ScrollView(activity).apply { isVerticalScrollBarEnabled = false; isFillViewport = true }
+        p.content.addView(sheet, FrameLayout.LayoutParams(-1, -1))
+        val column = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
+            val padH = p.dp(if (tv) 72 else 20); val padV = p.dp(if (tv) 28 else 20)
+            setPadding(padH, padV, padH, padV)
+        }
+        sheet.addView(column, FrameLayout.LayoutParams(-1, -1))
+        fun tr(id: Int, fallback: String) = L10n.tr(id, fallback)
+        fun small(text: String) = p.text(text.uppercase(Locale.getDefault()), if (tv) 12f else 11f, DIM, true).apply { letterSpacing = 0.1f }
+        fun pill(word: String, color: Int) = p.text(word, if (tv) 13f else 11f, color, true).apply {
+            background = p.rounded((color and 0x00FFFFFF) or 0x26000000, 20); setPadding(p.dp(12), p.dp(5), p.dp(12), p.dp(5))
+        }
+
+        // Source and the player's badges.
+        column.addView(p.text(info.source.ifBlank { tr(R.string.si_source, "Source") }, if (tv) 34f else 20f, INK, true)
+            .apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        if (badges.isNotEmpty()) column.addView(PlayerBadgeRow(activity).apply { show(badges) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = p.dp(14) })
+
+        // How it plays: Player › Video decoder › Audio decoder, each decoder marked Hardware or Software.
+        column.addView(small(tr(R.string.si_how_it_plays, "How it plays")), LinearLayout.LayoutParams(-2, -2).apply { topMargin = p.dp(if (tv) 28 else 18) })
+        fun kindOf(name: String) = name.takeIf(String::isNotBlank)?.let {
+            if (PlayerStreamInfo.software(it)) tr(R.string.si_software, "Software") to WARN else tr(R.string.si_hardware, "Hardware") to GOOD
+        }
+        fun decoder(name: String) = PlayerStreamInfo.decoderLabel(name).ifBlank { if (info.engine == "mpv") "mpv" else "—" }
+        val steps = buildList {
+            add(Triple(tr(R.string.si_player, "Player"), info.engine, null as Pair<String, Int>?))
+            info.video?.let { add(Triple(tr(R.string.si_video_decoder, "Video decoder"), decoder(info.videoDecoder), kindOf(info.videoDecoder))) }
+            info.audio?.let {
+                if (info.audioPassedThrough && info.engine != "mpv")
+                    add(Triple(tr(R.string.si_audio_decoder, "Audio decoder"), tr(R.string.si_passthrough, "Sent to your TV or receiver"), null))
+                else add(Triple(tr(R.string.si_audio_decoder, "Audio decoder"), decoder(info.audioDecoder), kindOf(info.audioDecoder)))
+            }
+        }
+        val chain = LinearLayout(activity).apply { orientation = if (tv) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
+        column.addView(chain, LinearLayout.LayoutParams(-1, -2).apply { topMargin = p.dp(12) })
+        steps.forEachIndexed { index, (label, value, kind) ->
+            if (index > 0 && tv) chain.addView(p.text("›", 30f, DIM), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = p.dp(16); rightMargin = p.dp(16) })
+            val step = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL; background = p.rounded(CARD, 18)
+                setPadding(p.dp(20), p.dp(14), p.dp(20), p.dp(14))
+            }
+            val top = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            top.addView(View(activity).apply { background = p.rounded(kind?.second ?: INK, 5) }, LinearLayout.LayoutParams(p.dp(8), p.dp(8)))
+            top.minimumHeight = p.dp(if (tv) 30 else 26)  // the pill's height, so every card is the same height
+            top.addView(p.text(label, if (tv) 13f else 11f, DIM), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = p.dp(8) })
+            kind?.let { (word, color) -> top.addView(pill(word, color), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = p.dp(8) }) }
+            step.addView(top)
+            step.addView(p.text(value, if (tv) 19f else 14f, INK).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END },
+                LinearLayout.LayoutParams(-2, -2).apply { topMargin = p.dp(6) })
+            chain.addView(step, if (tv) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(-1, -2).apply { if (index > 0) topMargin = p.dp(8) })
+        }
+
+        // Video, audio and subtitles side by side.
+        val tiles = listOfNotNull(
+            info.videoTile()?.let { tr(R.string.si_video, "Video") to it },
+            info.audioTile()?.let { tr(R.string.si_audio, "Audio") to it },
+            tr(R.string.si_subtitles, "Subtitles") to info.subtitleTile(tr(R.string.si_off, "Off"), tr(R.string.si_added, "Added by Nabrio"), tr(R.string.si_in_file, "In the file")))
+        tiles.chunked(if (tv) 3 else 2).forEachIndexed { line, group ->
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            group.forEachIndexed { index, (heading, tile) ->
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL; background = p.rounded(CARD, 18)
+                    setPadding(p.dp(20), p.dp(16), p.dp(20), p.dp(16))
+                }
+                card.addView(small(heading))
+                card.addView(p.text(tile.big, if (tv) 28f else 18f, INK, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END },
+                    LinearLayout.LayoutParams(-2, -2).apply { topMargin = p.dp(6) })
+                if (tile.details.isNotBlank()) card.addView(p.text(tile.details, if (tv) 14f else 12f, MUTED).apply {
+                    maxLines = 3; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.1f)
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = p.dp(6) })
+                row.addView(card, LinearLayout.LayoutParams(0, -1, 1f).apply { if (index > 0) leftMargin = p.dp(14) })
+            }
+            column.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = p.dp(if (line == 0) (if (tv) 22 else 14) else 14) })
+        }
+
+        // The file: its whole name (never cut short) and size, across the width.
+        info.fileTile()?.let { file ->
+            val strip = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = p.rounded(CARD, 18)
+                setPadding(p.dp(20), p.dp(16), p.dp(20), p.dp(16))
+            }
+            val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(small(tr(R.string.si_file, "File")))
+            texts.addView(p.text(file.details.ifBlank { "—" }, if (tv) 17f else 13f, INK).apply { setLineSpacing(0f, 1.1f) },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = p.dp(6) })
+            strip.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            strip.addView(p.text(file.big, if (tv) 28f else 18f, INK, true), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = p.dp(24) })
+            column.addView(strip, LinearLayout.LayoutParams(-1, -2).apply { topMargin = p.dp(14) })
+        }
+
+        // Live: buffer ahead and dropped frames, every second while the panel is open.
+        val liveLine = p.text("", if (tv) 14f else 12f, MUTED)
+        column.addView(liveLine, LinearLayout.LayoutParams(-2, -2).apply { topMargin = p.dp(if (tv) 20 else 12) })
+        val tick = object : Runnable {
+            override fun run() {
+                if (p.closed) return
+                val (aheadMs, dropped) = live()
+                liveLine.text = "● " + listOf(tr(R.string.si_buffered, "%1\$d s buffered ahead").format(Locale.getDefault(), (aheadMs / 1000).toInt()),
+                    tr(R.string.si_dropped, "%1\$d dropped frames").format(Locale.getDefault(), dropped)).joinToString("   ·   ")
+                liveLine.setTextColor(if (aheadMs < 5_000) WARN else MUTED)
+                liveLine.postDelayed(this, 1000)
+            }
+        }
+        liveLine.post(tick)
+
+        p.dialog.setOnKeyListener { _, keyCode, event ->
+            val closeKey = keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_INFO
+            if (closeKey && event.action == KeyEvent.ACTION_UP) { p.close(); true } else closeKey
+        }
+        p.content.setOnClickListener { p.close() }
+        return p.build { p.content }
+    }
 
     // ---------------------------------------------------------------------------------------------------- Info
 

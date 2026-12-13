@@ -55,6 +55,10 @@ object InAppPlaybackSession {
     private var mpvServer: LocalStreamServer? = null
     /** True while mpv plays this video (Settings → Player engine, or the Auto switch after a format failure). */
     var usingMpv = false; private set
+    /** The decoders the player picked for this video (for the Info panel: hardware or software), and frames it dropped. */
+    @Volatile var videoDecoder = ""; private set
+    @Volatile var audioDecoder = ""; private set
+    @Volatile var droppedFrames = 0; private set
     private var mediaSession: MediaSession? = null
     private var targetView: WeakReference<PlayerView>? = null
     private lateinit var history: PlaybackStore
@@ -244,6 +248,7 @@ object InAppPlaybackSession {
         dev.pov.tv.data.TorrentFiles.dir = java.io.File(app.filesDir, "torrents")
         dev.pov.tv.data.Torznab.capsFile = java.io.File(app.filesDir, "torznab-caps.json")
         dev.pov.tv.usenet.UsenetStats.file = java.io.File(app.filesDir, "usenet-stats.json")
+        dev.pov.tv.data.UnseekableHosts.file = java.io.File(app.filesDir, "unseekable-hosts.txt")
         history = PlaybackStore(app)
         secureStore = SecureStore(app)
         dev.pov.tv.data.MediaFlowProxy.install(secureStore)
@@ -410,12 +415,17 @@ object InAppPlaybackSession {
         // Debrid and direct videos over several connections: one connection to a far CDN is often capped below the
         // film's bitrate (Kodi, asking in parallel through Nabrio, played the same Offcloud remux smoothly).
         val fast = ParallelHttpDataSource.Factory(http, routed.headers, connections = PlaybackConnections.count(application!!),
-            listener = sizeFromServer(playing, routed.url))
+            listener = sizeFromServer(playing, routed.url),
+            // A server that sends the whole file for a range request can't seek: its links are hidden from then on.
+            // Only the link's own host is noted; a proxy in between would otherwise hide every link it carries.
+            noRanges = { if (!routed.proxied) dev.pov.tv.data.UnseekableHosts.learn(playing) })
         val playerSources = DefaultDataSource.Factory(application!!,
+                // MKVs that list their seek index only through a second seek head get it pointed at, or can't seek.
+                MkvChainedIndex.Factory(
                 // Easynews links get the saved login inside the player; it is never in the link or the intent.
                 EasynewsRoutingDataSource.Factory(fast, { if (easynewsSingle) 1 else dev.pov.tv.data.Easynews.connections(secureStore) },
                     usenet = { address -> UsenetPlayback.session(address, secureStore, application?.cacheDir) { note -> UsenetLog.i("failure: $note") } }) { dev.pov.tv.data.Easynews.credentials(secureStore)?.let { (user, password) ->
-                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } })
+                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } }))
         val mediaSources = DefaultMediaSourceFactory(playerSources)
             // A Usenet link already found unplayable fails straight away instead of being asked three more times.
             .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
@@ -441,6 +451,16 @@ object InAppPlaybackSession {
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(SkipStepPreferences(application!!).milliseconds).setSeekForwardIncrementMs(SkipStepPreferences(application!!).milliseconds).build()
         player = exo
+        videoDecoder = ""; audioDecoder = ""; droppedFrames = 0
+        (exo as? ExoPlayer)?.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String,
+                                                   initializedTimestampMs: Long, initializationDurationMs: Long) { videoDecoder = decoderName }
+            override fun onAudioDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String,
+                                                   initializedTimestampMs: Long, initializationDurationMs: Long) { audioDecoder = decoderName }
+            override fun onDroppedVideoFrames(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                this@InAppPlaybackSession.droppedFrames += droppedFrames
+            }
+        })
         // Match frame rate: Off keeps the TV as it is; otherwise Android may switch where it's seamless. "Always" is
         // done by the player screen itself (FrameRateMatch), which asks the TV for a fitting display mode.
         (exo as? ExoPlayer)?.videoChangeFrameRateStrategy = if (FrameRateMatch.mode(application!!) == FrameRateMatch.SEAMLESS)
@@ -1007,6 +1027,14 @@ object InAppPlaybackSession {
         // (usually added last) were the ones left out by the limit.
         return (sources + catalogs).distinctBy { it.base }
             .sortedByDescending { dev.pov.tv.data.AddonManifests.peek(it.base)?.offers("subtitles") == true }.take(40)
+    }
+
+    /** The address of the chosen subtitle when it is one Nabrio added (a whole file it can read), else null. */
+    fun chosenAddedSubtitleUrl(): String? {
+        val tracks = player?.currentTracks ?: return null
+        val chosen = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } }
+        return chosen?.id?.let { Regex("pov-sub:(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }?.let { addedSubtitles.getOrNull(it) }?.url
     }
 
     /**

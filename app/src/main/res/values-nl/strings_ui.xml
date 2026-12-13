@@ -531,6 +531,8 @@
     <string name="t_hide_the_x_filtered_x_again">De %1$s gefilterde %2$s weer verbergen</string>
     <string name="t_hide_tv_recordings">Tv-opnamen verbergen</string>
     <string name="t_hide_uncached_links">Links zonder cache verbergen</string>
+    <string name="t_hide_unseekable_links">Links zonder doorspoelen verbergen</string>
+    <string name="t_hide_unseekable_links_hint">Laat directe links weg van servers die niet in een video kunnen springen, want vooruitspoelen betekent dan wachten op alles ervoor.</string>
     <string name="t_hide_upscales">Upscales verbergen</string>
     <string name="t_hide_word">woord verbergen</string>
     <string name="t_hide_x264_avc">x264 / AVC verbergen</string>

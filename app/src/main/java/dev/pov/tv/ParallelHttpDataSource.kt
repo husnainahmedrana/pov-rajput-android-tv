@@ -40,6 +40,8 @@ internal class ParallelHttpDataSource(
     // 2 MB: past the short header/index jumps (KB to ~1 MB), early enough that the start itself gets the speed-up
     // (8 MB on one ~11 Mbit/s connection kept a 1-hour resume of a 24 GB film loading ~8 s, 6687).
     private val switchAfter: Long = 2L * 1024 * 1024,
+    /** Told the link's address when its server answered a range request with the whole file (it can't seek). */
+    private val noRanges: ((Uri) -> Unit)? = null,
 ) : DataSource {
     private var active: DataSource? = null
     private val listeners = listOfNotNull(listener).toMutableList()
@@ -94,7 +96,10 @@ internal class ParallelHttpDataSource(
         val parallel = Pieces(headers, connections, chunkSize)
         listeners.forEach(parallel::addTransferListener)
         val opened = try { parallel.openOrNull(from.subrange(consumed)) } catch (_: IOException) { null } catch (_: RuntimeException) { null }
-        if (opened == null) { parallel.close(); return }
+        if (opened == null) {
+            if (parallel.status == 200) noRanges?.invoke(from.uri)
+            parallel.close(); return
+        }
         runCatching { single.close() }
         active = parallel
     }
@@ -103,14 +108,16 @@ internal class ParallelHttpDataSource(
     override fun close() { val current = active; active = null; canSwitch = false; spec = null; current?.close() }
 
     class Factory(private val single: DataSource.Factory, private val headers: Map<String, String>, private val connections: Int = 4,
-                  private val listener: TransferListener? = null) : DataSource.Factory {
-        override fun createDataSource(): DataSource = ParallelHttpDataSource(single.createDataSource(), headers, connections, listener = listener)
+                  private val listener: TransferListener? = null, private val noRanges: ((Uri) -> Unit)? = null) : DataSource.Factory {
+        override fun createDataSource(): DataSource = ParallelHttpDataSource(single.createDataSource(), headers, connections, listener = listener, noRanges = noRanges)
     }
 
     /** The pieces downloader itself. */
     private class Pieces(private val headers: Map<String, String>, private val connections: Int, private val chunkSize: Int) :
         BaseDataSource(true), androidx.media3.datasource.HttpDataSource {
         private var code = -1
+        /** The first range request's HTTP status (200: the server sent the whole file instead). */
+        val status: Int get() = code
         private class Piece(val start: Long, val size: Int) {
             val data = ByteArray(size)
             @Volatile var filled = 0

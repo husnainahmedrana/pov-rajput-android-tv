@@ -42,4 +42,33 @@ class ParallelHttpDataSourceTest {
             assertArrayEquals(video.copyOfRange(seek.toInt(), video.size), readAll(again, seek))
         }
     }
+
+    @Test fun aServerThatIgnoresRangesIsReportedAndStillPlays() {
+        // Like Google's download links: every request gets 200 and the whole file, whatever range was asked for.
+        val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        Thread {
+            while (!server.isClosed) {
+                val client = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        client.use { socket ->
+                            val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                            while (reader.readLine()?.isNotEmpty() == true) Unit
+                            val out = socket.getOutputStream()
+                            out.write("HTTP/1.1 200 OK\r\nContent-Length: ${video.size}\r\nContent-Type: video/x-matroska\r\nConnection: close\r\n\r\n".toByteArray())
+                            out.write(video); out.flush()
+                        }
+                    }
+                }.apply { isDaemon = true }.start()
+            }
+        }.apply { isDaemon = true }.start()
+        try {
+            address = "http://127.0.0.1:${server.localPort}/v"
+            val reported = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val source = ParallelHttpDataSource(DefaultHttpDataSource.Factory().createDataSource(), emptyMap(), connections = 4,
+                chunkSize = 1024 * 1024, switchAfter = 1024 * 1024, noRanges = { reported += it.toString() })
+            assertArrayEquals(video, readAll(source, 0))
+            assertEquals(listOf(address), reported)
+        } finally { server.close() }
+    }
 }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="si_source">Fuente</string>
+    <string name="si_how_it_plays">Cómo se reproduce</string>
+    <string name="si_player">Reproductor</string>
+    <string name="si_video_decoder">Decodificador de vídeo</string>
+    <string name="si_audio_decoder">Decodificador de audio</string>
+    <string name="si_hardware">Hardware</string>
+    <string name="si_software">Software</string>
+    <string name="si_passthrough">Passthrough</string>
+    <string name="si_video">Vídeo</string>
+    <string name="si_audio">Audio</string>
+    <string name="si_subtitles">Subtítulos</string>
+    <string name="si_file">Archivo</string>
+    <string name="si_off">Desactivados</string>
+    <string name="si_added">Añadidos por Nabrio</string>
+    <string name="si_in_file">En el archivo</string>
+    <string name="si_buffered">%1$d s en búfer</string>
+    <string name="si_dropped">%1$d fotogramas perdidos</string>
+</resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="si_source">Bron</string>
+    <string name="si_how_it_plays">Zo wordt afgespeeld</string>
+    <string name="si_player">Speler</string>
+    <string name="si_video_decoder">Videodecoder</string>
+    <string name="si_audio_decoder">Audiodecoder</string>
+    <string name="si_hardware">Hardware</string>
+    <string name="si_software">Software</string>
+    <string name="si_passthrough">Passthrough</string>
+    <string name="si_video">Video</string>
+    <string name="si_audio">Audio</string>
+    <string name="si_subtitles">Ondertitels</string>
+    <string name="si_file">Bestand</string>
+    <string name="si_off">Uit</string>
+    <string name="si_added">Toegevoegd door Nabrio</string>
+    <string name="si_in_file">In het bestand</string>
+    <string name="si_buffered">%1$d s vooruit gebufferd</string>
+    <string name="si_dropped">%1$d overgeslagen beelden</string>
+</resources>

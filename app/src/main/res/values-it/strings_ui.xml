@@ -531,6 +531,8 @@
     <string name="t_hide_the_x_filtered_x_again">Nascondi di nuovo i %1$s %2$s filtrati</string>
     <string name="t_hide_tv_recordings">Nascondi registrazioni TV</string>
     <string name="t_hide_uncached_links">Nascondi link non in cache</string>
+    <string name="t_hide_unseekable_links">Nascondi link senza avanzamento</string>
+    <string name="t_hide_unseekable_links_hint">Esclude i link diretti dei server che non possono saltare nel video: andare avanti vorrebbe dire aspettare tutto quello che c\'è prima.</string>
     <string name="t_hide_upscales">Nascondi upscale</string>
     <string name="t_hide_word">nascondi parola</string>
     <string name="t_hide_x264_avc">Nascondi x264 / AVC</string>

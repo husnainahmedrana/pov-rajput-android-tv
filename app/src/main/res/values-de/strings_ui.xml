@@ -531,6 +531,8 @@
     <string name="t_hide_the_x_filtered_x_again">Die %1$s gefilterten %2$s wieder ausblenden</string>
     <string name="t_hide_tv_recordings">TV-Aufnahmen ausblenden</string>
     <string name="t_hide_uncached_links">Nicht gecachte Links ausblenden</string>
+    <string name="t_hide_unseekable_links">Links ohne Spulen ausblenden</string>
+    <string name="t_hide_unseekable_links_hint">Direkte Links von Servern weglassen, die nicht im Video springen können – Vorspulen hieße, auf alles davor zu warten.</string>
     <string name="t_hide_upscales">Hochskalierungen ausblenden</string>
     <string name="t_hide_word">Wort ausblenden</string>
     <string name="t_hide_x264_avc">x264 / AVC ausblenden</string>

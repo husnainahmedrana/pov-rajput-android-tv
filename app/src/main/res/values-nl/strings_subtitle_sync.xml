@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssync_reading">Ondertitel lezen…</string>
+    <string name="ssync_pick_hint">Zin gehoord? Omlaag, kies hem, OK als hij wordt gezegd</string>
+    <string name="ssync_lined_up">Gelijkgezet · %1$s</string>
+</resources>

@@ -10,7 +10,10 @@ import kotlin.math.abs
  * It resets for every new video, because each release is out of sync by its own amount.
  */
 internal object SubtitleSync {
-    const val LIMIT_MS = 30_000L
+    /** Picking the heard line can fix big offsets (a different cut or intro), so the range is wide. */
+    const val LIMIT_MS = 300_000L
+    /** How long after a line starts the viewer presses OK, on average: taken off so the line lands where it is spoken. */
+    const val REACTION_MS = 250L
     @Volatile var offsetMs: Long = 0L
         private set
     /** Speed of the subtitle's clock against the video's (a subtitle timed for 25 fps on a 23.976 fps video). */
@@ -37,6 +40,16 @@ internal object SubtitleSync {
         autoSubtitle = ""; autoOffsetMs = 0L; autoFactor = 1.0; autoKnown = false; autoActive = false
     }
     fun adjust(stepMs: Long) { manual = true; offsetMs = (offsetMs + stepMs).coerceIn(-LIMIT_MS, LIMIT_MS) }
+    /**
+     * The viewer picked a subtitle line (timed at [lineStartMs] in the subtitle) and pressed OK as it was spoken, at
+     * playback [positionMs]: shift so that line shows then. The clock speed ([factor]) is kept.
+     */
+    fun lineUp(lineStartMs: Long, positionMs: Long) {
+        manual = true
+        offsetMs = (positionMs - REACTION_MS - lineStartMs * factor).toLong().coerceIn(-LIMIT_MS, LIMIT_MS)
+    }
+    /** Where a subtitle line timed at [lineStartMs] shows in the video with the current correction. */
+    fun shownAtMs(lineStartMs: Long): Long = (lineStartMs * factor).toLong() + offsetMs
     /** Auto sync's answer: a subtitle line timed at t shows at t × [factor] + [offsetMs]. */
     fun applyAuto(offsetMs: Long, factor: Double) {
         this.offsetMs = offsetMs.coerceIn(-LIMIT_MS, LIMIT_MS); this.factor = factor.takeIf { it in 0.9..1.1 } ?: 1.0

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssync_reading">Reading the subtitle…</string>
+    <string name="ssync_pick_hint">Heard a line? Down, pick it, OK as it is spoken</string>
+    <string name="ssync_lined_up">Lined up · %1$s</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssync_reading">A ler a legenda…</string>
+    <string name="ssync_pick_hint">Ouviu uma fala? Baixo, escolha-a, OK quando for dita</string>
+    <string name="ssync_lined_up">Alinhado · %1$s</string>
+</resources>

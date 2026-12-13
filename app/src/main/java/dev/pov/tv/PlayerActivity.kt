@@ -424,10 +424,19 @@ class PlayerActivity : Activity() {
             visibility = if (series) View.VISIBLE else View.GONE
             setOnClickListener { playNextEpisode() }
         }
-        // Info (title, synopsis, the episode's cast) and Episodes (pick any episode) need a catalog title.
+        // Info: where the video comes from and what it is (the pause screen already shows the title and cast).
+        // Episodes (pick any episode) needs a catalog title.
         view.findViewById<View>(R.id.pov_info).apply {
-            visibility = if (identity != null) View.VISIBLE else View.GONE
-            setOnClickListener { panelIdentity()?.let { showPanel(PlayerPanels.info(this@PlayerActivity, it)) } }
+            visibility = View.VISIBLE
+            setOnClickListener {
+                val info = streamInfo()
+                val badges = PlayerMediaBadges.from(PlayerMediaFacts.from(InAppPlaybackSession.mediaName, InAppPlaybackSession.mediaSize, info.video, info.audio))
+                showPanel(PlayerPanels.stream(this@PlayerActivity, info, badges) {
+                    val current = player
+                    val ahead = if (current != null && current.bufferedPosition > current.currentPosition) current.bufferedPosition - current.currentPosition else 0L
+                    ahead to InAppPlaybackSession.droppedFrames
+                })
+            }
         }
         view.findViewById<View>(R.id.pov_episodes).apply {
             visibility = if (series) View.VISIBLE else View.GONE
@@ -1053,6 +1062,22 @@ class PlayerActivity : Activity() {
     }
 
     /** The format playing for [type]: ExoPlayer's decoder input, or (mpv) the selected track's. */
+    /** What the Info sheet shows for the video playing now. */
+    private fun streamInfo(): PlayerStreamInfo {
+        val video = playingFormat(C.TRACK_TYPE_VIDEO)
+        val audio = playingFormat(C.TRACK_TYPE_AUDIO)
+        val subtitle = player?.currentTracks?.groups?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+            ?.let { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+        // The source: the add-on, indexer or news provider names behind the link, then the debrid service.
+        val names = InAppPlaybackSession.sourceAddon.orEmpty().split('|').map(String::trim).filter(String::isNotBlank)
+            .map(PlaybackDebrid::describe) + listOfNotNull(InAppPlaybackSession.debridService?.let(PlaybackDebrid::describe))
+        val source = PlayerStreamInfo.sourceLabel(names).ifBlank { intent.getStringExtra("source_name").orEmpty() }
+        return PlayerStreamInfo(source = source, engine = if (InAppPlaybackSession.usingMpv) "mpv" else "ExoPlayer",
+            fileName = InAppPlaybackSession.mediaName, sizeBytes = InAppPlaybackSession.mediaSize, video = video, audio = audio,
+            subtitle = subtitle, subtitleAdded = subtitle?.id.orEmpty().startsWith("pov-sub:") || subtitle?.id.orEmpty().contains(":pov-sub:"),
+            durationMs = player?.duration ?: C.TIME_UNSET, videoDecoder = InAppPlaybackSession.videoDecoder, audioDecoder = InAppPlaybackSession.audioDecoder)
+    }
+
     private fun playingFormat(type: Int): androidx.media3.common.Format? {
         val current = player ?: return null
         (current as? ExoPlayer)?.let { return if (type == C.TRACK_TYPE_VIDEO) it.videoFormat else it.audioFormat }
@@ -1318,7 +1343,8 @@ class PlayerActivity : Activity() {
         activeTracksLoading = false
         // Hide the controls so the subtitles stay in view while they are being moved.
         controls.dismiss()
-        activeDialog = SubtitleSyncPicker.show(this, dismissed = { activeDialog = null; if (!stopped) controls.show() })
+        activeDialog = SubtitleSyncPicker.show(this, InAppPlaybackSession.chosenAddedSubtitleUrl(), positionMs = { player?.currentPosition ?: 0L },
+            dismissed = { activeDialog = null; if (!stopped) controls.show() })
     }
 
     private fun showSubtitleStyle() {

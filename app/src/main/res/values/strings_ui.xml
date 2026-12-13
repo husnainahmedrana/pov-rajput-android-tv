@@ -531,6 +531,8 @@
     <string name="t_hide_the_x_filtered_x_again">Hide the %1$s filtered %2$s again</string>
     <string name="t_hide_tv_recordings">Hide TV recordings</string>
     <string name="t_hide_uncached_links">Hide uncached links</string>
+    <string name="t_hide_unseekable_links">Hide links that can\'t seek</string>
+    <string name="t_hide_unseekable_links_hint">Leave out direct links from servers that can\'t jump ahead in a video, so skipping forward would mean waiting for everything before it.</string>
     <string name="t_hide_upscales">Hide upscales</string>
     <string name="t_hide_word">hide word</string>
     <string name="t_hide_x264_avc">Hide x264 / AVC</string>

@@ -4973,15 +4973,26 @@ class MainActivity : Activity() {
      * and every shelf that starts at or below [below] (the focused shelf's bottom).
      */
     private fun fadeShelvesAbove(cutoff: Int, below: Int = Int.MAX_VALUE) {
+        // A shelf leaving upward hides at once: it already touches the feature artwork, so any fade showed it sliding over it.
+        val instant = DeviceLayout.tv && isHome
+        fun fade(view: View, top: Int) {
+            val target = if (top < cutoff || top >= below) 0f else 1f
+            if (!instant && view.alpha == target) return
+            view.animate().cancel()
+            if (instant || target == 0f) view.alpha = target else view.animate().alpha(1f).setDuration(160).withLayer().start()
+        }
         for (index in 0 until body.childCount) {
             val child = body.getChildAt(index)
             if (child.tag == "featured-hero") continue
-            val target = if (child.top < cutoff || child.top >= below) 0f else 1f
-            // A shelf leaving upward hides at once: it already touches the feature artwork, so any fade showed it sliding over it.
-            val instant = DeviceLayout.tv && isHome
-            if (!instant && child.alpha == target) continue
-            child.animate().cancel()
-            if (instant || target == 0f) child.alpha = target else child.animate().alpha(1f).setDuration(160).withLayer().start()
+            // A grid (Anime, Movies, Shows with a feature) is one column holding all its rows: fade row by row, or moving
+            // to its second row hid the whole column, the focused row included, leaving only the feature on screen.
+            val gridRows = (child as? ViewGroup)?.let { group -> (0 until group.childCount).map(group::getChildAt).filter { it.tag == "media-grid-row" } }
+            if (!gridRows.isNullOrEmpty()) {
+                if (child.alpha != 1f) { child.animate().cancel(); child.alpha = 1f }
+                gridRows.forEach { row -> fade(row, child.top + row.top) }
+                continue
+            }
+            fade(child, child.top)
         }
     }
     private fun within(view: View, parent: View): Boolean {
@@ -5817,6 +5828,9 @@ class MainActivity : Activity() {
         val input = TvEditText(this).apply {
             hint = getString(R.string.sp_hint); setText(initialQuery); setSelection(text.length); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            // Back: closes the keyboard when it is up, otherwise leaves the search (the TV keyboard used to swallow it,
+            // so Back did nothing until focus left the box).
+            onBack = { if (keyboardShown(this)) hideKeyboard(this) else { hideKeyboard(this); onBackPressed() } }
             setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(17).toFloat()); setTextColor(ink); setHintTextColor(muted)
             setPadding(dp(16), 0, dp(16), 0); includeFontPadding = false; showSoftInputOnFocus = false
             background = rounded(withAlpha(Color.WHITE, 14), 12, withAlpha(Color.WHITE, 60))
@@ -6338,7 +6352,7 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -8235,6 +8249,7 @@ class MainActivity : Activity() {
         val hideLow = LowQualityReleases.hidden(store)
         val filtered = (if (directOnly) sources.filter { it.directUrl.isNotEmpty() } else sources)
             .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
+            .let { all -> if (hideUnseekable()) all.filterNot(::cantSeek) else all }
             .let { all -> if (hideLow) all.filterNot(LowQualityReleases::matches) else all }
         // Link filters (Settings → Playback → Links & sorting); the list can show what they hid.
         val rules = SourceSortPreferences(this).rules
@@ -8602,6 +8617,12 @@ class MainActivity : Activity() {
     private fun playsAtOnce(source: SourceItem) = source.addonCached != false &&
         (source.cached || source.cachedServices.isNotEmpty() || source.directUrl.isNotEmpty())
 
+    /** "Hide links that can't seek" (on unless turned off). */
+    private fun hideUnseekable() = store.get(HIDE_UNSEEKABLE) != "false"
+
+    /** A direct link from a server that sends the whole file when asked for a part, so it can't skip ahead. */
+    private fun cantSeek(source: SourceItem) = source.directUrl.isNotBlank() && dev.pov.tv.data.UnseekableHosts.matches(source.directUrl)
+
     /** The links of [sources] as the source list shows them: playable ones, in the viewer's order, too-tall last. */
     private fun orderForStreams(sources: List<SourceItem>, identity: PlaybackIdentity? = null): List<SourceItem> {
         val connected = DebridServices.connected(store)
@@ -8612,6 +8633,7 @@ class MainActivity : Activity() {
         val p2pOn = dev.pov.tv.data.P2p.enabled(store)
         val playable = (if (connected.isEmpty() && !p2pOn) sources.filter { it.directUrl.isNotEmpty() } else sources)
             .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
+            .let { all -> if (hideUnseekable()) all.filterNot(::cantSeek) else all }
             .let { all -> if (LowQualityReleases.hidden(store)) all.filterNot(LowQualityReleases::matches) else all }
             .let { all -> RealDebridFilter.visible(all, connected) }
             .let { all -> val year = movieYear(identity); all.filterNot { hiddenByRules(it, rules, fit, identity, year) } }
@@ -12153,6 +12175,8 @@ class MainActivity : Activity() {
                 LinkListPreferences.compact(this)) { on -> LinkListPreferences.setCompact(this, on) }
             settingsToggle(playback, getString(R.string.t_hide_uncached_links), getString(R.string.t_show_only_links_that_play_at),
                 store.get(HIDE_UNCACHED) == "true") { on -> store.put(HIDE_UNCACHED, on.toString()) }
+            settingsToggle(playback, getString(R.string.t_hide_unseekable_links), getString(R.string.t_hide_unseekable_links_hint),
+                hideUnseekable()) { on -> store.put(HIDE_UNSEEKABLE, on.toString()) }
             }
             "rules", "filters", "preferred", "qualities" -> linkFilterTiles(playback)
             "words:prefer" -> {
@@ -13680,6 +13704,9 @@ class MainActivity : Activity() {
         val input = TvEditText(this).apply { hint = hintText; setText(initial); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
         AlertDialog.Builder(this).setTitle(title).setView(input).setPositiveButton(getString(R.string.t_save)) { _, _ -> val value = input.text.toString().trim(); if (value.isNotBlank()) done(value) }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
     }
+
+    private fun keyboardShown(field: View): Boolean =
+        androidx.core.view.ViewCompat.getRootWindowInsets(field)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
 
     private fun hideKeyboard(field: View) =
         (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(field.windowToken, 0)

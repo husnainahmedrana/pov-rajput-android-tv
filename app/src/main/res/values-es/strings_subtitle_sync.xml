@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssync_reading">Leyendo el subtítulo…</string>
+    <string name="ssync_pick_hint">¿Oíste una frase? Abajo, elígela, OK cuando se diga</string>
+    <string name="ssync_lined_up">Sincronizado · %1$s</string>
+</resources>

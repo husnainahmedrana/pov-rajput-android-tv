@@ -83,7 +83,7 @@ internal object AutoSubtitleSync {
     }
 
     /** A subtitle file or an API answer as text (a cached file:// path or HTTPS, at most 4 MB). */
-    private fun text(address: String): String {
+    internal fun text(address: String): String {
         if (address.startsWith("file:") || address.startsWith("/")) return java.io.File(Uri.parse(address).path ?: address).readText()
         val connection = java.net.URL(address).openConnection() as java.net.HttpURLConnection
         connection.connectTimeout = 15_000; connection.readTimeout = 20_000
