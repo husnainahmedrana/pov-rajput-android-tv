@@ -1069,7 +1069,7 @@
     <string name="t_search_movies_tv_2">Search movies &amp; TV</string>
     <string name="t_search_movies_tv_shows">Search movies &amp; TV shows</string>
     <string name="t_search_title">Search title</string>
-    <string name="t_search_usenet_with_your_easynews_account">Search Usenet with your Easynews account. Its results play directly, listed with your add-ons\' links. Experimental: it uses the Easynews members website.</string>
+    <string name="t_search_usenet_with_your_easynews_account">Search Usenet with your Easynews account. Its results play directly, listed with your add-ons\' links.</string>
     <string name="t_search_x_x">Search %1$s%2$s</string>
     <string name="t_search_your_indexers_and_stream_straight">Search your indexers and stream straight from your news providers. Nothing is downloaded first; the article list is fetched only when you play a link.</string>
     <string name="t_searching">Searching…</string>
@@ -1225,7 +1225,7 @@
     <string name="t_stopped_best_per_quality_found">"Stopped: best per quality found · "</string>
     <string name="t_stopped_x_good_links_found">"Stopped: %1$s good links found · "</string>
     <string name="t_story">Story</string>
-    <string name="t_stream_straight_from_your_news_providers">Stream straight from your news providers (Newshosting, Easynews, any server) with links from your own indexers. Experimental.</string>
+    <string name="t_stream_straight_from_your_news_providers">Stream straight from your news providers (Newshosting, Easynews, any server) with links from your own indexers.</string>
     <string name="t_streamnzb">StreamNZB</string>
     <string name="t_streamnzb_has_no_playable_link_for">StreamNZB has no playable link for this release right now.</string>
     <string name="t_streamnzb_library">StreamNZB library</string>
@@ -1858,7 +1858,6 @@
     <string name="t_status_checking_release">Checking the release is complete</string>
     <string name="t_status_first_data">Getting ready to play</string>
     <string name="t_status_buffering">Buffering</string>
-    <string name="t_slow_delivery_advice">Connection too slow for this stream — buffering keeps interrupting. Try a wired connection, move closer to the router, or pick a lower-bitrate link in Streams.</string>
     <string name="t_status_video_server">the video server</string>
     <string name="t_play_videos_with">Play videos with</string>
     <string name="t_play_videos_with_hint">Applies to the next video. Another player on this device, such as Kodi or Dune HD Media Center, can play Dolby Vision Profile 7 and lossless audio with its own video and audio pipeline. Nabrio serves every link to it, Usenet and Easynews too, and keeps Continue Watching and Trakt or Simkl up to date.</string>
@@ -1984,4 +1983,20 @@
     <string name="t_direct_links_hint">Add-ons that stream web links themselves, without debrid or Usenet (PenguPlay, CNCVerse…). Off hides them; your IPTV has its own switch below.</string>
     <string name="t_all_link_types_off">Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Link types.</string>
     <string name="t_usenet_fallback_hint">Off: your indexers are searched with everything else. Otherwise they wait, and are searched only when the other links have nothing at all, or nothing at the quality shown.</string>
+    <string name="t_solid_menu">Solid menu background</string>
+    <string name="t_solid_menu_hint">The open side menu gets a solid black background, so the banner text doesn\'t show through.</string>
+    <string name="t_my_list_nav">My List</string>
+    <string name="t_my_list_subtitle">Movies and shows you saved on this device.</string>
+    <string name="t_added_to_my_list">Added to My List</string>
+    <string name="t_already_in_my_list">Already in My List</string>
+    <string name="t_removed_from_my_list">Removed from My List</string>
+    <string name="t_in_my_list">"✓  My List"</string>
+    <string name="t_my_list_empty">Nothing saved yet. Press ＋ My List on any movie or show.</string>
+    <string name="t_my_list_sync_hint">Saved on this device only. Connect %1$s to keep your list, progress and Up Next on every device.</string>
+    <string name="t_copy_my_list_title">Copy My List?</string>
+    <string name="t_copy_my_list_message">Copy your %1$s saved titles to your %2$s watchlist?</string>
+    <string name="t_copy_my_list_yes">Copy</string>
+    <string name="t_copy_my_list_no">Not now</string>
+    <string name="t_copied_to_x">Copied to your %1$s watchlist</string>
+    <string name="t_copy_my_list_partial">Copied %1$s of %2$s titles. The rest stay in My List.</string>
 </resources>

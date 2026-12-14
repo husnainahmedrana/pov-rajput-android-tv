@@ -2,4 +2,6 @@
 <resources>
     <string name="t_pause_watching">Vous regardez</string>
     <string name="t_pause_cast">Distribution</string>
+    <string name="t_pause_info_screen">Écran d\'infos en pause</string>
+    <string name="t_pause_info_screen_hint">La pause affiche le titre, ses détails et la distribution. Désactivé : seulement les commandes.</string>
 </resources>

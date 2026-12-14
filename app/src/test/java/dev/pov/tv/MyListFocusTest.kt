@@ -54,7 +54,13 @@ class MyListFocusTest {
         shadowOf(Looper.getMainLooper()).idle()
         val myList = action(activity.getString(R.string.t_my_list))
         assertTrue(myList.requestFocus())
+        // With no tracker the button saves on this device and stays on Home.
         assertTrue(myList.performClick())
+        assertTrue(dev.pov.tv.data.LocalList(activity).contains("local-film"))
+        // An empty My List (from the menu) offers Connect; its focus must land there without another press.
+        dev.pov.tv.data.LocalList(activity).clear()
+        val open: () -> Unit = { call("weTrakrPage") }
+        call("navigate", open)
     }
 
     @Test fun myListReclaimsFocusFromHomeSidebar() {

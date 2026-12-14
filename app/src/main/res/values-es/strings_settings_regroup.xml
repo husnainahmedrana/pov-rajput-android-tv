@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rg_home_group">Inicio</string>
+    <string name="rg_starting">Al empezar</string>
+    <string name="rg_player_screens">Pantallas del reproductor</string>
+    <string name="rg_episodes">Episodios</string>
+    <string name="rg_video_engine">Vídeo y motor</string>
+    <string name="rg_streaming">Streaming</string>
+    <string name="rg_info_services">Servicios de información</string>
+    <string name="rg_change">Cambiar</string>
+    <string name="rg_remove">Quitar</string>
+    <string name="rg_seek_previews">Vistas previas al avanzar</string>
+    <string name="rg_cards_posters">Tarjetas y pósteres</string>
+    <string name="rg_scrapers">Buscadores de enlaces</string>
+    <string name="rg_links_to_show">Enlaces que se muestran</string>
+    <string name="rg_app_language">Idioma de la app</string>
+    <string name="rg_subtitle_services">Servicios de subtítulos</string>
+    <string name="rg_language_region">Idioma y región</string>
+    <string name="rg_stats_setup_hint">Configura Usenet para ver cómo rinden tus proveedores e indexadores</string>
+    <string name="rg_stats_setup_message">Las estadísticas de Usenet muestran lo rápido que es cada proveedor de noticias y con qué frecuencia cada indexador encuentra versiones que funcionan. Añade un proveedor y un indexador para empezar a recogerlas.</string>
+    <string name="rg_set_up_usenet">Configurar Usenet</string>
+    <string name="rg_account_row_hint">Copia de seguridad, contraseña y cerrar sesión</string>
+    <string name="rg_tab_accounts">Cuentas</string>
+    <string name="rg_tab_home">Inicio</string>
+    <string name="rg_sign_in_again">Volver a iniciar sesión</string>
+    <string name="rg_connected_sending">Conectado · enviando historial</string>
+    <string name="rg_connected_not_sending">Conectado · sin enviar historial</string>
+    <string name="rg_send_history">Enviar historial</string>
+    <string name="rg_stop_sending_history">Dejar de enviar historial</string>
+    <string name="rg_ping">ping %1$d ms</string>
+    <string name="rg_no_answer_ping">sin respuesta</string>
+    <string name="rg_easynews_row">Easynews (Web &amp; NNTP)</string>
+    <string name="rg_en_web">Streaming web</string>
+    <string name="rg_en_nntp">Streaming NNTP</string>
+    <string name="rg_en_server">Servidor de descarga</string>
+    <string name="rg_en_web_hint">Reproduce por HTTPS desde la web de miembros de Easynews.</string>
+    <string name="rg_en_nntp_hint">Reproduce los enlaces de Easynews desde su servidor de noticias en lugar de la web: suele ser más rápido y salta antes.</string>
+</resources>

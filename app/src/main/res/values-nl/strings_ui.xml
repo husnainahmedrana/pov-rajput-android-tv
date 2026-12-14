@@ -1069,7 +1069,7 @@
     <string name="t_search_movies_tv_2">Films en series zoeken</string>
     <string name="t_search_movies_tv_shows">Films en series zoeken</string>
     <string name="t_search_title">Titel zoeken</string>
-    <string name="t_search_usenet_with_your_easynews_account">Doorzoek Usenet met je Easynews-account. De resultaten spelen direct af, tussen de links van je add-ons. Experimenteel: gebruikt de ledenwebsite van Easynews.</string>
+    <string name="t_search_usenet_with_your_easynews_account">Doorzoek Usenet met je Easynews-account. De resultaten spelen direct af, tussen de links van je add-ons.</string>
     <string name="t_search_x_x">%1$s%2$s zoeken</string>
     <string name="t_search_your_indexers_and_stream_straight">Doorzoek je indexers en stream rechtstreeks vanaf je nieuwsproviders. Er wordt vooraf niets gedownload; de artikellijst wordt pas opgehaald als je een link afspeelt.</string>
     <string name="t_searching">Zoeken…</string>
@@ -1225,7 +1225,7 @@
     <string name="t_stopped_best_per_quality_found">Gestopt: beste per kwaliteit gevonden ·</string>
     <string name="t_stopped_x_good_links_found">Gestopt: %1$s goede links gevonden ·</string>
     <string name="t_story">Verhaal</string>
-    <string name="t_stream_straight_from_your_news_providers">Stream rechtstreeks vanaf je nieuwsproviders (Newshosting, Easynews, elke server) met links van je eigen indexers. Experimenteel.</string>
+    <string name="t_stream_straight_from_your_news_providers">Stream rechtstreeks vanaf je nieuwsproviders (Newshosting, Easynews, elke server) met links van je eigen indexers.</string>
     <string name="t_streamnzb">StreamNZB</string>
     <string name="t_streamnzb_has_no_playable_link_for">StreamNZB heeft nu geen afspeelbare link voor deze release.</string>
     <string name="t_streamnzb_library">StreamNZB-bibliotheek</string>
@@ -1983,4 +1983,20 @@
     <string name="t_direct_links_hint">Add-ons die zelf weblinks streamen, zonder debrid of Usenet (PenguPlay, CNCVerse…). Uit verbergt ze; je IPTV heeft hieronder een eigen schakelaar.</string>
     <string name="t_all_link_types_off">Alle soorten links van je bronnen staan uit. Zet er een aan in Instellingen → Bronnen → Soorten links.</string>
     <string name="t_usenet_fallback_hint">Uit: je indexers worden met al het andere doorzocht. Anders wachten ze en worden ze alleen doorzocht als de andere links niets hebben, of niets in de getoonde kwaliteit.</string>
+    <string name="t_solid_menu">Effen menuachtergrond</string>
+    <string name="t_solid_menu_hint">Het geopende zijmenu krijgt een effen zwarte achtergrond, zodat de bannertekst er niet doorheen schijnt.</string>
+    <string name="t_my_list_nav">Mijn lijst</string>
+    <string name="t_my_list_subtitle">Films en series die je op dit apparaat hebt bewaard.</string>
+    <string name="t_added_to_my_list">Toegevoegd aan Mijn lijst</string>
+    <string name="t_already_in_my_list">Staat al in Mijn lijst</string>
+    <string name="t_removed_from_my_list">Verwijderd uit Mijn lijst</string>
+    <string name="t_in_my_list">"✓  Mijn lijst"</string>
+    <string name="t_my_list_empty">Nog niets bewaard. Druk op ＋ Mijn lijst bij een film of serie.</string>
+    <string name="t_my_list_sync_hint">Alleen op dit apparaat bewaard. Koppel %1$s om je lijst, voortgang en Hierna op elk apparaat te hebben.</string>
+    <string name="t_copy_my_list_title">Mijn lijst kopiëren?</string>
+    <string name="t_copy_my_list_message">Je %1$s bewaarde titels naar je %2$s-kijklijst kopiëren?</string>
+    <string name="t_copy_my_list_yes">Kopiëren</string>
+    <string name="t_copy_my_list_no">Niet nu</string>
+    <string name="t_copied_to_x">Gekopieerd naar je %1$s-kijklijst</string>
+    <string name="t_copy_my_list_partial">%1$s van %2$s titels gekopieerd. De rest blijft in Mijn lijst.</string>
 </resources>

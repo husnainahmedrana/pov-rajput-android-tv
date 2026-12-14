@@ -22,7 +22,9 @@ object BackupSnapshot {
         // Search goal, max search time (all and per add-on), auto-play mode; badge style and compact list; trailer switches.
         "pov_source_search", "pov_ui", "pov_hero_trailers",
         // App language, player screen fit, and the release group remembered per show.
-        "pov_language", "pov_player_screen", "pov_last_group")
+        "pov_language", "pov_player_screen", "pov_last_group",
+        // My List saved on this device while no tracker is connected.
+        LocalList.FILE)
     private const val PLAYBACK_FILE = "playback"
     /** From the playback file only local progress and hidden Continue Watching items; tracker outboxes stay per device. */
     private val PLAYBACK_KEYS = setOf("recent", "hiddenContinue")

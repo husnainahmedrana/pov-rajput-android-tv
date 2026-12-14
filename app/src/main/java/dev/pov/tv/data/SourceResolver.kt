@@ -127,6 +127,7 @@ class SourceResolver internal constructor(
         // Each add-on's deadline: its own limit, else the search time limit, else none.
         val deadlines = ids.map { id -> (ownLimitMs(id)?.takeIf { it > 0 } ?: timeLimitMs.takeIf { it > 0 }) ?: Long.MAX_VALUE }.toMutableList()
         val expired = mutableListOf<Int>()
+        fun timedAs(index: Int) = providers.getOrNull(index) ?: SourceProvider(ids[index], names[index], "")
         try {
             providers.forEachIndexed { index, provider -> done.submit {
                 val began = System.nanoTime()
@@ -145,11 +146,12 @@ class SourceResolver internal constructor(
                 Triple(index, items, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
             } }
             fun launch(offset: Int) { val extra = extras[offset]; done.submit {
+                val began = System.nanoTime()
                 val items = try { extra.search(identity) }
                 catch (error: InterruptedException) { throw error }
                 catch (error: java.util.concurrent.CancellationException) { throw error }
                 catch (_: Exception) { null }
-                Triple(providers.size + offset, items, null)
+                Triple(providers.size + offset, items, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
             } }
             // Fallback searches (Usenet indexers, when the viewer chose "only when nothing else is found") wait.
             val held = extras.indices.filter { extras[it].fallback }.toMutableList()
@@ -178,7 +180,8 @@ class SourceResolver internal constructor(
                 pending -= index
                 // Reported here, once, only for an answer taken before its deadline; expired add-ons are reported
                 // as late below instead. An answer arriving after its deadline lands on the continue above.
-                if (index < providers.size) timing?.invoke(providers[index], if (found == null) null else answerMs)
+                // Indexers (Usenet, Torznab, Easynews search) are timed too, under their own ids, for their Settings rows.
+                timing?.invoke(timedAs(index), if (found == null) null else answerMs)
                 // What kinds this add-on gives for this title, kept so a later search for the same title can skip it while those kinds are off.
                 if (index < providers.size && !found.isNullOrEmpty()) runCatching { rememberKinds(providers[index], id, found.map(SourceKinds::of).toSet()) }
                 val items = found?.filter { kindOn(SourceKinds.of(it)) }
@@ -197,7 +200,7 @@ class SourceResolver internal constructor(
             }
         } finally { executor.shutdownNow() }
         // Add-ons that ran out of time, then those still being waited for when enough good links ended the search.
-        expired.forEach { index -> providers.getOrNull(index)?.let { timing?.invoke(it, null) } }
+        expired.forEach { index -> timing?.invoke(timedAs(index), null) }
         val late = (expired + pending.sorted()).map { names[it] }
         check(successful > 0) {
             if (late.isNotEmpty() && failures.isEmpty()) L10n.tr(R.string.t_no_source_provider_answered_in_time, "No source provider answered in time. Try again, or raise the time limits in Settings.")

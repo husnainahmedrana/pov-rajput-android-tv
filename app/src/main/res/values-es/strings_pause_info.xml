@@ -2,4 +2,6 @@
 <resources>
     <string name="t_pause_watching">Estás viendo</string>
     <string name="t_pause_cast">Reparto</string>
+    <string name="t_pause_info_screen">Pantalla de info al pausar</string>
+    <string name="t_pause_info_screen_hint">Al pausar se muestran el título, sus detalles y el reparto. Desactivado: solo los controles.</string>
 </resources>

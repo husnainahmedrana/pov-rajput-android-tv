@@ -135,23 +135,34 @@ class HeroRotationFreezeTest {
         assertSame(tile, body.findFocus())
         press(KeyEvent.KEYCODE_DPAD_UP)
         assertSame(play, body.findFocus())
-        advance(11_000)
+        advance(6_000)
         assertEquals(diag(), second.imdbId, shownId())
+        // A still remote: after IDLE_RESUME_MS the banner moves on even with focus on Play.
+        advance(5_000)
+        assertEquals(diag(), third.imdbId, shownId())
 
         // Focus leaving the actions (here, outside the page body) resumes timed rotation.
         assertTrue(outside.requestFocus())
         idle()
         assertNull(body.findFocus())
         advance(5_100)
-        assertEquals(diag(), third.imdbId, shownId())
+        assertEquals(diag(), first.imdbId, shownId())
     }
 
     @Test fun gateFreezesOnlyAfterDirectionalInteractionWhileInActions() {
-        val gate = HeroRotationGate()
+        var now = 1_000L
+        val gate = HeroRotationGate { now }
         assertTrue(gate.allowsTimedRotation(focusInActions = true))
         gate.onDirectionalKey()
         assertTrue(!gate.allowsTimedRotation(focusInActions = true))
         assertTrue(gate.allowsTimedRotation(focusInActions = false))
+        // A still remote lets the banner move on again.
+        now += HeroRotationGate.IDLE_RESUME_MS - 1
+        assertTrue(!gate.allowsTimedRotation(focusInActions = true))
+        now += 1
+        assertTrue(gate.allowsTimedRotation(focusInActions = true))
+        gate.onDirectionalKey()
+        assertTrue(!gate.allowsTimedRotation(focusInActions = true))
         gate.reset()
         assertTrue(gate.allowsTimedRotation(focusInActions = true))
     }

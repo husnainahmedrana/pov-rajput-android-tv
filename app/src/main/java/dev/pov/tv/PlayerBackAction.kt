@@ -6,9 +6,6 @@ import androidx.media3.common.Player
 internal fun viewerPauseActive(everReady: Boolean, playWhenReady: Boolean, state: Int): Boolean =
     everReady && !playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
 
-internal fun replacementShouldPlay(paused: Boolean, failed: Boolean, resumeOnReturn: Boolean): Boolean =
-    !paused || failed || resumeOnReturn
-
 /**
  * Whether an interrupted seek preview should restart playback on return.
  * Only when the viewer was playing before the preview paused for scrubbing,

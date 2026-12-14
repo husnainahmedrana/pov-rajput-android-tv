@@ -27,13 +27,6 @@ class PlayerBackActionTest {
         assertEquals(false, shouldResumeInterruptedSeek(wasPlayingBeforePreview = false, foregroundNow = false))
     }
 
-    @Test fun `stream replacement respects viewer pause but not error or background pauses`() {
-        assertEquals(false, replacementShouldPlay(paused = true, failed = false, resumeOnReturn = false))
-        assertEquals(true, replacementShouldPlay(paused = true, failed = true, resumeOnReturn = false))
-        assertEquals(true, replacementShouldPlay(paused = true, failed = false, resumeOnReturn = true))
-        assertEquals(true, replacementShouldPlay(paused = false, failed = false, resumeOnReturn = false))
-    }
-
     private fun decide(
         isTv: Boolean = true,
         pausedByViewer: Boolean = false,

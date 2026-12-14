@@ -1,26 +1,34 @@
-# Nabrio 0.4.37
+# Nabrio 0.4.38
 
-**A new Info screen, links that seek, and dozens of fixes.**
+**A tidier Settings, a fuller Home banner, and another big batch of fixes.**
 
 ## New
 
-- **Info screen in the player.** Press Info for the source, how the video plays (player, video and audio decoder, hardware or software), video, audio, subtitles, the full file name, and live buffer and dropped frames.
-- **Subtitle sync by line.** In Subtitle sync, press Down, pick the line you just heard and press OK as it is spoken. Fixes any offset in one press.
-- **Hide links that can't seek** (Settings → Playback → Links & sorting), on by default. Hides links from servers that always send the whole file.
+- **Settings in 6 tabs:** Accounts · Home · Playback · Audio & Subtitles · Sources · About, with related settings grouped together.
+- **Easynews (Web & NNTP)** has its own page: account, web streaming and NNTP streaming.
+- **Ping times:** news providers, Usenet and Torznab indexers and debrid services show their ping, plus each indexer's average search time.
+- **Turn all on / off** for Torznab indexers.
+- **My List without a tracker:** save titles on the TV, with a Home row and a side-menu entry.
+- **Info screen on pause:** on by default, with a switch in Settings → Playback.
+- **Solid side menu:** a switch in Settings → Home, off by default.
+- **Phone:** Usenet and Easynews links can be cast to your TV.
 
 ## Changed
 
-- **Subtitle sync** now reaches up to 5 minutes either way.
+- **Usenet and Torznab pages:** Add news provider / Add indexer are now at the top.
+- **Home banner:** the synopsis shows for Continue Watching, Up Next, tracker lists and My List, uses up to 3 lines and ends on a full sentence.
+- **Home banner rotation** pauses on its buttons and carries on after 7 seconds without a key press.
+- **Update screen:** release notes scroll with Up / Down.
+- **Usenet stats** has its own row in Settings → Sources.
 
 ## Fixed
 
-- **Seeking in some MKV files** that could not seek at all, on direct links and Usenet.
-- **Anime, Movies and Shows grids:** rows no longer disappear when moving past the first row.
-- **Search:** Back now leaves the search box straight away.
-- **Live TV and TV Guide:** long channel lists, hidden channels, retrying failed pages, the guide's clock and next programme.
-- **Home:** Top 10 rows, row Retry, focus on duplicate cards and grid paging.
-- **Episodes:** future-only seasons, the Play target and add-on resume points.
-- **Player:** mpv speed and automatic tracks, resume with a shorter stream, Start over, subtitle sync and volume boost.
-- **Sources:** one broken add-on or provider no longer hides the rest; AIOStreams and AltMount library paging.
+- **Usenet:** a release that played its trailer instead of the episode.
+- **Episodes and seasons:** the picked episode and season stay picked when moving around the page.
+- **Search:** the Movies / TV shows filter keeps its choice, and Back from results returns to the text box.
+- **Player:** mpv remembers a skip made while opening, the audio and subtitle panels mark the playing track, and the Streams panel closes with one Back.
+- **Live TV:** a retrying channel no longer starts by itself after Pause or Home.
+- **Home:** rows stop sliding when you let go of the remote, and the banner buttons show focus clearly.
+- **Many small fixes** across language pickers, the side menu, subtitle styles and Settings.
 
-**Thanks** to jamescordrey-ops (couchcommandercord on Discord) for finding and fixing dozens of bugs across Live TV, Home, the player and sources.
+**Thanks** to jamescordrey-ops (couchcommandercord on Discord) for another big batch of fixes across playback, episodes, Home and search.

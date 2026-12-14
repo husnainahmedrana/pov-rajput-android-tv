@@ -205,8 +205,6 @@ object InAppPlaybackSession {
     private var seekTargetMs = 0L
     /** The Usenet player's load control, told of seeks so resuming there needs less buffered (null: not Usenet). */
     private var loadGuard: RebufferGuard? = null
-    /** Repeated post-ready stalls: when the delivery rate cannot keep up, the player screen shows advice (TV-012). */
-    internal val slowDelivery = SlowDeliveryAdvisor()
     private var quietRetries = 0
     /** Quiet retries after a source error in the foreground; reset once the video is playing again. */
     private var sourceRetries = 0
@@ -274,12 +272,7 @@ object InAppPlaybackSession {
     /** The intent the playing link was started with (the first link, or one picked in Streams): mpv reopens it. */
     @Volatile var startIntent: Intent? = null; private set
 
-    internal fun start(context: Context, intent: Intent, saved: Bundle? = null, replacingPausedTv: Boolean? = null): Boolean {
-        // Read the old session before stopInternal clears errors and its background resume flag.
-        if (replacingPausedTv != null && DeviceLayout.tv) {
-            intent.putExtra("playWhenReady", replacementShouldPlay(replacingPausedTv,
-                error != null || player?.playerError != null, resumeAfterBackground))
-        }
+    internal fun start(context: Context, intent: Intent, saved: Bundle? = null): Boolean {
         val mpvFallback = intent.getBooleanExtra("engine_mpv", false)
         if (DeviceLayout.tv && mpvFallback && saved == null && player != null) {
             tvRecovery.applyToMpv(intent)
@@ -456,7 +449,6 @@ object InAppPlaybackSession {
             mpvServer = try { LocalStreamServer(playerSources, Uri.parse(routed.url), name) { android.util.Log.i("PovMpv", it) } }
                 catch (failure: Exception) { android.util.Log.w("PovMpv", "local server failed", failure); usingMpv = false; null }
         }
-        slowDelivery.reset()
         // Eligible before the build (back buffer is fixed at construction): TV, positively http/https, not live,
         // not adaptive, not Usenet. LONG/MAXIMUM gates the guard below; STANDARD keeps 10 s inside loadControl.
         val usenetPlaying = dev.pov.tv.data.UsenetLinks.isNzb(playing)
@@ -546,16 +538,12 @@ object InAppPlaybackSession {
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (!isCurrent(exo) || reason != Player.DISCONTINUITY_REASON_SEEK) return
                 seekStartedAt = android.os.SystemClock.elapsedRealtime(); seekTargetMs = newPosition.positionMs
-                slowDelivery.seeked()
                 // Only a seek once the video has played: the jump to the resume point at a start keeps the start's buffer.
                 if (lastLinkSaved) { loadGuard?.seeked(alreadyReady = exo.playbackState == Player.STATE_READY); dev.pov.tv.usenet.UsenetStream.seekPending = true }
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
-                val nowMs = android.os.SystemClock.elapsedRealtime()
-                if (state == Player.STATE_BUFFERING) slowDelivery.bufferingStarted(nowMs)
-                if (state == Player.STATE_READY || state == Player.STATE_ENDED) slowDelivery.bufferingEnded(nowMs)
                 if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
                 // seeks between builds and apps. A seek inside what is already buffered never leaves READY: not logged.
@@ -687,7 +675,7 @@ object InAppPlaybackSession {
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build())
         exo.seekTo(position)
         exo.prepare()
-        if (DeviceLayout.tv && inBackground && (replacingPausedTv != null || mpvFallback)) {
+        if (DeviceLayout.tv && inBackground && mpvFallback) {
             exo.playWhenReady = false
             resumeAfterBackground = shouldPlay
         } else {

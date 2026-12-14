@@ -27,4 +27,7 @@
     <string name="t_cast_speed_x">Geschwindigkeit: %1$s</string>
     <string name="t_cast_file_default">Standard der Datei</string>
     <string name="t_cast_audio_file_default">Beim Streamen läuft die Standard-Tonspur der Datei. Der Cast-Player von Google kann die Tonspuren in dieser Datei nicht wechseln.</string>
+    <string name="t_cast_usenet_too">Auch Usenet- und Easynews-Links lassen sich casten: dein Handy streamt sie zum Fernseher. Lass es dafür mit geöffnetem Nabrio im selben WLAN.</string>
+    <string name="t_cast_tip_usenet">Tipp: Tippe auf Cast, um diesen Usenet-Link auf dem Fernseher zu sehen. Dein Handy streamt ihn, lass Nabrio im selben WLAN offen.</string>
+    <string name="t_cast_usenet_page">Funktioniert auch mit Cast: dein Handy streamt Usenet zum Fernseher.</string>
 </resources>

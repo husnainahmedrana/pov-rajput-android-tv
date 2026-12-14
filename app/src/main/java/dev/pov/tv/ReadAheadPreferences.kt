@@ -51,9 +51,9 @@ internal class ReadAheadPreferences(context: Context) {
         const val BACK_BUFFER_MS = 10_000
         const val PROGRESSIVE_BACK_BUFFER_MS = 3_000
 
-        /** 3 s only for an eligible TV progressive HTTP file on LONG/MAXIMUM, not Usenet; otherwise 10 s. */
+        /** 3 s only for an eligible TV progressive HTTP file on MAXIMUM, not Usenet; otherwise 10 s, so a skip back plays from memory. */
         internal fun retainedBackBufferMs(usenet: Boolean, read: ReadAhead, tvProgressiveFile: Boolean): Int =
-            if (!usenet && tvProgressiveFile && read != ReadAhead.STANDARD) PROGRESSIVE_BACK_BUFFER_MS else BACK_BUFFER_MS
+            if (!usenet && tvProgressiveFile && read == ReadAhead.MAXIMUM) PROGRESSIVE_BACK_BUFFER_MS else BACK_BUFFER_MS
 
         /** Positively verified http/https scheme (an explicit "://" with an http or https scheme). */
         internal fun isHttpUrl(url: String): Boolean {

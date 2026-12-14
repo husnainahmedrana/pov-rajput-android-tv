@@ -2,4 +2,6 @@
 <resources>
     <string name="t_pause_watching">Je kijkt naar</string>
     <string name="t_pause_cast">Cast</string>
+    <string name="t_pause_info_screen">Infoscherm bij pauze</string>
+    <string name="t_pause_info_screen_hint">Bij pauzeren verschijnen de titel, details en cast. Uit: alleen de bediening.</string>
 </resources>

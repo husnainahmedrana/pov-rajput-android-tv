@@ -129,8 +129,9 @@ internal class TvChoiceRow(
             }
             logos.forEach { logo ->
                 marks.addView(android.widget.ImageView(context).apply {
-                    // Wide wordmarks (Newshosting, NewsDemon, AllDebrid) get room to stay readable; square logos are unaffected.
-                    setImageResource(logo); adjustViewBounds = true; maxWidth = px(130); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                    // Wide wordmarks (NewsDemon, AllDebrid) get room to stay readable; square logos are unaffected. 90 dp keeps
+                    // the widest one (Deepbrid, 5.5:1) from running to 130 dp beside 24 dp icons; AllDebrid (~87 dp) stays as it was.
+                    setImageResource(logo); adjustViewBounds = true; maxWidth = px(90); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
                     if (logo in fadedLogos) alpha = FADED_LOGO
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, px(24)).apply { leftMargin = px(8) })
             }

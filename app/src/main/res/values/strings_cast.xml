@@ -27,4 +27,7 @@
     <string name="t_cast_speed_x">Speed: %1$s</string>
     <string name="t_cast_file_default">file default</string>
     <string name="t_cast_audio_file_default">Casting plays the file\'s default audio. Google\'s Cast player can\'t switch audio tracks inside this file.</string>
+    <string name="t_cast_usenet_too">Usenet and Easynews links cast too: your phone streams them to the TV, so keep it on the same Wi-Fi with Nabrio open.</string>
+    <string name="t_cast_tip_usenet">Tip: tap Cast to watch this Usenet link on your TV. Your phone streams it, so keep Nabrio open on the same Wi-Fi.</string>
+    <string name="t_cast_usenet_page">Works with Cast too: your phone streams Usenet to your TV.</string>
 </resources>

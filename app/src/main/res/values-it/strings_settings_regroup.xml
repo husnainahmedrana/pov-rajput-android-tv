@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rg_home_group">Home</string>
+    <string name="rg_starting">Avvio</string>
+    <string name="rg_player_screens">Schermate del player</string>
+    <string name="rg_episodes">Episodi</string>
+    <string name="rg_video_engine">Video e motore</string>
+    <string name="rg_streaming">Streaming</string>
+    <string name="rg_info_services">Servizi informativi</string>
+    <string name="rg_change">Cambia</string>
+    <string name="rg_remove">Rimuovi</string>
+    <string name="rg_seek_previews">Anteprime di ricerca</string>
+    <string name="rg_cards_posters">Schede e poster</string>
+    <string name="rg_scrapers">Scraper</string>
+    <string name="rg_links_to_show">Link da mostrare</string>
+    <string name="rg_app_language">Lingua dell\'app</string>
+    <string name="rg_subtitle_services">Servizi di sottotitoli</string>
+    <string name="rg_language_region">Lingua e area geografica</string>
+    <string name="rg_stats_setup_hint">Configura Usenet per vedere come vanno provider e indexer</string>
+    <string name="rg_stats_setup_message">Le statistiche Usenet mostrano quanto è veloce ogni provider di news e quanto spesso ogni indexer trova release funzionanti. Aggiungi un provider e un indexer per iniziare a raccoglierle.</string>
+    <string name="rg_set_up_usenet">Configura Usenet</string>
+    <string name="rg_account_row_hint">Backup, password e disconnessione</string>
+    <string name="rg_tab_accounts">Account</string>
+    <string name="rg_tab_home">Home</string>
+    <string name="rg_sign_in_again">Accedi di nuovo</string>
+    <string name="rg_connected_sending">Collegato · invio cronologia</string>
+    <string name="rg_connected_not_sending">Collegato · cronologia non inviata</string>
+    <string name="rg_send_history">Invia cronologia</string>
+    <string name="rg_stop_sending_history">Smetti di inviare la cronologia</string>
+    <string name="rg_ping">ping %1$d ms</string>
+    <string name="rg_no_answer_ping">nessuna risposta</string>
+    <string name="rg_easynews_row">Easynews (Web &amp; NNTP)</string>
+    <string name="rg_en_web">Streaming web</string>
+    <string name="rg_en_nntp">Streaming NNTP</string>
+    <string name="rg_en_server">Server di download</string>
+    <string name="rg_en_web_hint">Riproduce via HTTPS dal sito membri di Easynews.</string>
+    <string name="rg_en_nntp_hint">Riproduce i link Easynews dal suo server news invece che dal sito: di solito più veloce e salta prima.</string>
+</resources>

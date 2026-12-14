@@ -6,6 +6,24 @@ import org.junit.Test
 
 class HomeBannerStyleTest {
 
+    @Test fun `a cut synopsis ends after its last whole sentence that fits`() {
+        val text = "On a Tuesday morning in August 2023, kids set off for school. They climb into a cable car. It stops."
+        assertEquals(text.indexOf(" They"), HomeBannerStyle.lastSentenceEnd(text, text.indexOf("They") + 5))
+        assertEquals(text.indexOf(" It"), HomeBannerStyle.lastSentenceEnd(text, text.length - 2))
+    }
+
+    @Test fun `no sentence end in the second half keeps the ellipsis`() {
+        val text = "Short. " + "word ".repeat(40)
+        assertEquals(-1, HomeBannerStyle.lastSentenceEnd(text, 150))
+        assertEquals(-1, HomeBannerStyle.lastSentenceEnd("no stop at all in this text", 20))
+    }
+
+    @Test fun `initials and quotes are handled`() {
+        assertEquals(-1, HomeBannerStyle.lastSentenceEnd("Agent J. Smith returns to the city again", 30))
+        val quoted = "He says \"Run.\" Then the lights go out and nobody knows why"
+        assertEquals(quoted.indexOf(" Then"), HomeBannerStyle.lastSentenceEnd(quoted, 25))
+    }
+
     // TV-003: a leading line separator must not show as a stray box before the synopsis.
     @Test fun `leading line separator is dropped from the synopsis`() {
         assertEquals("Detectives hunt a killer.", HomeBannerStyle.cleanSynopsis("\u2028Detectives hunt a killer."))

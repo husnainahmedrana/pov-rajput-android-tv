@@ -36,39 +36,6 @@ class BrowseRegressionTest {
 
     private fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
 
-    @Test fun animeSecondAndDeepRowsStayVisibleAndUpRestoresFirstRow() {
-        // Pinned hero, then one nested grid containing multiple pages, then a footer.
-        val scroll = ScrollView(activity)
-        val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(body)
-        body.addView(FrameLayout(activity).apply { tag = "featured-hero" }, -1, 250)
-        val grid = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; tag = "anime-grid" }
-        body.addView(grid, -1, -2)
-        val cards = List(32) {
-            val row = LinearLayout(activity).apply { tag = "media-grid-row" }
-            grid.addView(row, -1, 280)
-            View(activity).also { row.addView(it, 170, 260) }
-        }
-        val marker = View(activity).apply { tag = "endless-more" }
-        grid.addView(marker, -1, 1)
-        body.addView(View(activity), -1, 40)
-        field("body").set(activity, body)
-        field("scroller").set(activity, scroll)
-        field("featurePage").set(activity, true)
-        fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
-        scroll.measure(exact(960), exact(540))
-        scroll.layout(0, 0, 960, 540)
-        val place = MainActivity::class.java.getDeclaredMethod("placeFlixRow", View::class.java)
-            .apply { isAccessible = true }
-        for (index in listOf(0, 1, 29, 1, 0)) {
-            assertEquals(true, place.invoke(activity, cards[index]))
-            assertEquals(1f, grid.alpha, 0f)
-            assertEquals(1f, grid.getChildAt(index).alpha, 0f)
-            if (index > 0) assertEquals(0f, grid.getChildAt(index - 1).alpha, 0f)
-            assertEquals(1f, marker.alpha, 0f)
-        }
-    }
-
     private fun open(title: Int): AlertDialog {
         val menu = field("catalogFilters").get(activity) as CatalogFilterMenu
         menu.show(activity, title, listOf("Sort", "Genre", "Search").map { label ->

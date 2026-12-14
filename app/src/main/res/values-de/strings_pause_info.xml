@@ -2,4 +2,6 @@
 <resources>
     <string name="t_pause_watching">Sie sehen gerade</string>
     <string name="t_pause_cast">Besetzung</string>
+    <string name="t_pause_info_screen">Infoseite bei Pause</string>
+    <string name="t_pause_info_screen_hint">Beim Pausieren erscheinen Titel, Details und Besetzung. Aus: nur die Steuerung.</string>
 </resources>

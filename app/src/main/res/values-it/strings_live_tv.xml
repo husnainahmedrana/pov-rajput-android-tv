@@ -7,6 +7,7 @@
     <string name="live_all_channels">Tutti i canali</string>
     <string name="live_no_channels">Al momento non ci sono canali in questa categoria.</string>
     <string name="live_more_channels">Altri canali</string>
+    <string name="live_more_failed">Impossibile caricare altri canali. Premi «Altri canali» per riprovare.</string>
     <string name="live_no_more_channels">Questi sono tutti i canali.</string>
     <string name="live_favourite">"★  Aggiungi ai preferiti"</string>
     <string name="live_unfavourite">Rimuovi dai preferiti</string>

@@ -99,18 +99,10 @@ class PlayerActivity : Activity() {
     private lateinit var loadingStrip: FrameStrip
     private lateinit var loadingLine: TextView
     private lateinit var loadingFormat: TextView
-    private lateinit var slowDeliveryLine: TextView
     private val loadingTick = object : Runnable {
-        override fun run() { updateLoadingPanel(); updateSlowDeliveryLine(); if (::splash.isInitialized && splash.visibility == View.VISIBLE) splashHandler.postDelayed(this, 250) }
+        override fun run() { updateLoadingPanel(); if (::splash.isInitialized && splash.visibility == View.VISIBLE) splashHandler.postDelayed(this, 250) }
     }
 
-    /** TV-012: repeated stalls mean the delivery rate cannot keep up; say how to get a steadier stream. */
-    private fun updateSlowDeliveryLine() {
-        if (!::slowDeliveryLine.isInitialized) return
-        val show = ::splash.isInitialized && splash.visibility == View.VISIBLE && InAppPlaybackSession.error == null &&
-            InAppPlaybackSession.slowDelivery.shouldAdvise(android.os.SystemClock.elapsedRealtime())
-        slowDeliveryLine.visibility = if (show) View.VISIBLE else View.GONE
-    }
     // A channel opened from the TV Guide stays playing on Back (in the guide's picture) even with the mini player off.
     private val miniPlayer by lazy { MiniPlayerPreferences(this).enabled || intent.getBooleanExtra("keep_session", false) }
     /** pov_browse is the Streams button: the title's other links, over the playing video. */
@@ -137,15 +129,53 @@ class PlayerActivity : Activity() {
             val failure = InAppPlaybackSession.error
             if (failure != null && observedError !== failure) showPlaybackFailure(failure)
             if (!InAppPlaybackSession.hasActive()) finish()
+            updatePauseInfo()
         }
     }
 
-    // ------------------------------------------------------------------------------------- Pause
+    // ------------------------------------------------------------------------------------- Pause screen
 
-    // Pausing shows no panel of its own (TV-014); title and cast stay behind the explicit Info button.
     private fun pausedByViewer(): Boolean = player?.let {
         viewerPauseActive(everReady, it.playWhenReady, it.playbackState)
     } == true
+
+    /** The "You're watching" screen over a paused video ([PlayerPanels.paused]), and whether it is due. */
+    private var pauseInfo: Dialog? = null
+    private var pauseInfoPosted = false
+    /** Shown once per pause: closed with a key, it stays closed until the video has played again. */
+    private var pauseInfoShown = false
+
+    private fun updatePauseInfo() {
+        if (!pausedByViewer()) {
+            view.removeCallbacks(showPauseInfo); pauseInfoPosted = false; pauseInfoShown = false
+            pauseInfo?.dismiss(); pauseInfo = null
+            return
+        }
+        if (pauseInfoShown || pauseInfoPosted || pauseInfo != null) return
+        // Settings → Player → "Info screen on pause" off: pausing shows only the controls.
+        if (!PauseInfoPreferences(this).enabled) return
+        pauseInfoPosted = true
+        view.postDelayed(showPauseInfo, PAUSE_INFO_MS)
+    }
+
+    private val showPauseInfo = Runnable {
+        pauseInfoPosted = false
+        // Not over another panel, a failure, seek previews being made, or while the viewer is seeking; not mid-seek buffering.
+        if (stopped || isFinishing || isDestroyed || !pausedByViewer() || player?.playbackState != Player.STATE_READY ||
+            activeDialog != null || previewPrep != null ||
+            InAppPlaybackSession.error != null || seekKey != KeyEvent.KEYCODE_UNKNOWN) return@Runnable
+        val identity = panelIdentity() ?: return@Runnable
+        pauseInfoShown = true
+        controls.dismiss()
+        val dialog = PlayerPanels.paused(this, identity) { player?.play() }
+        pauseInfo = dialog
+        dialog.setOnDismissListener {
+            if (pauseInfo === dialog) pauseInfo = null
+            // Back closed it: the controls come back, and the next Back leaves the paused video (two presses in all).
+            if (!stopped && activeDialog == null) controls.show()
+        }
+        dialog.show()
+    }
 
     // The app's own language (Settings → Language); "Device language" leaves the context as it is.
     override fun attachBaseContext(newBase: android.content.Context) {
@@ -519,11 +549,6 @@ class PlayerActivity : Activity() {
         // A phone held sideways is short: the panel sits closer under the logo so the format line ("7z · 29 parts")
         // doesn't push the Back hint off the bottom of the screen.
         splash.addView(loadingPanel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(if (DeviceLayout.phone) 110 else 150) })
-        slowDeliveryLine = TextView(this).apply {
-            text = getString(R.string.t_slow_delivery_advice); setTextColor(0xFFC9D1D9.toInt()); textSize = 16f
-            gravity = Gravity.CENTER; maxLines = 3; setPadding(dp(40), 0, dp(40), 0); visibility = View.GONE
-        }
-        splash.addView(slowDeliveryLine, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(if (DeviceLayout.phone) 170 else 210) })
         requireNotNull(view.overlayFrameLayout).addView(splash, 0, FrameLayout.LayoutParams(-1, -1))
         pauseLogoArt = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; adjustViewBounds = true; maxWidth = dp(190); maxHeight = dp(70) }
         pauseEpisode = TextView(this).apply {
@@ -628,6 +653,13 @@ class PlayerActivity : Activity() {
         val state = player?.playbackState
         if (state == Player.STATE_READY) {
             if (!everReady) UsenetStartTimes.firstPicture()?.let { if (BuildConfig.USENET_TIMES) Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+            // Once ever, on a phone: the first Usenet link that shows a picture says it can be cast to a TV.
+            if (!everReady && DeviceLayout.phone && InAppPlaybackSession.sourceAddon?.substringBefore('|') == PlaybackDebrid.USENET) {
+                val tips = getSharedPreferences("pov_tips", MODE_PRIVATE)
+                if (!tips.getBoolean("cast_usenet", false)) { tips.edit().putBoolean("cast_usenet", true).apply(); Toast.makeText(this, getString(R.string.t_cast_tip_usenet), Toast.LENGTH_LONG).show() }
+            }
+            // The pause screen (Settings → Player → Info screen on pause) is ready before a pause.
+            if (!everReady && PauseInfoPreferences(this).enabled) panelIdentity()?.let(PlayerPanels::preloadPaused)
             everReady = true; streamStarting = false; controlsAfterLoading()
             linkShowedPicture = true; splashHandler.removeCallbacks(startTimeout)
         }
@@ -637,7 +669,7 @@ class PlayerActivity : Activity() {
             (state == Player.STATE_BUFFERING || (state == Player.STATE_IDLE && !everReady) ||
                 // A live channel reconnecting after a drop (see InAppPlaybackSession): the loading screen, not a frozen frame.
                 (state == Player.STATE_IDLE && intent.getBooleanExtra("live", false)))
-        if (!waiting) { splashHandler.removeCallbacks(showSplashLater); setSplash(false); updateSlowDeliveryLine(); return }
+        if (!waiting) { splashHandler.removeCallbacks(showSplashLater); setSplash(false); return }
         // First load shows at once; a rebuffer waits briefly so quick seeks never flash the splash.
         if (!everReady) setSplash(true)
         else if (splash.visibility != View.VISIBLE) {
@@ -645,7 +677,6 @@ class PlayerActivity : Activity() {
             val quiet = (quietSeekUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0)
             splashHandler.postDelayed(showSplashLater, maxOf(500, quiet))
         }
-        updateSlowDeliveryLine()
     }
 
     private lateinit var skipPill: SkipPill
@@ -1627,7 +1658,9 @@ class PlayerActivity : Activity() {
         streamStarting = true; p2pStart = null
         // A link picked in the Streams panel becomes the title's Last played (its next episode plays the same release).
         runCatching { LastPickStore(this).remember(media, ready.source ?: source) }
-        if (!InAppPlaybackSession.start(this, intent, replacingPausedTv = DeviceLayout.tv && pausedByViewer())) {
+        // A link picked in Streams always starts playing, even over a paused video: staying paused looked like the
+        // new link had not worked.
+        if (!InAppPlaybackSession.start(this, intent)) {
             Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_LONG).show(); return
         }
         // Keep the activity intent on the picked link (like a channel switch), so a recreation or a process
@@ -2188,6 +2221,7 @@ class PlayerActivity : Activity() {
         finishSeek(cancelled = true, restorePlayback = false)
         stopped = true
         controls.stop()
+        view.removeCallbacks(showPauseInfo); pauseInfoPosted = false; pauseInfo?.dismiss(); pauseInfo = null
         activeDialog?.dismiss(); activeDialog = null
         InAppPlaybackSession.removeListener(sessionListener)
         StreamChoices.removeListener(streamsChanged)
@@ -2207,6 +2241,7 @@ class PlayerActivity : Activity() {
 
     companion object {
         private const val SEEKR_LOOKUP_MS = 3_000L
+        private const val PAUSE_INFO_MS = 700L
         /** How long the seek preview stays after the key or finger is released, before the video jumps there. */
         private const val SEEK_LINGER_MS = 1_000L
         private const val CARD_FADE_MS = 200L

@@ -27,4 +27,7 @@
     <string name="t_cast_speed_x">Velocidade: %1$s</string>
     <string name="t_cast_file_default">padrão do arquivo</string>
     <string name="t_cast_audio_file_default">Ao transmitir, toca o áudio padrão do arquivo. O player Cast do Google não consegue trocar as faixas de áudio deste arquivo.</string>
+    <string name="t_cast_usenet_too">Os links Usenet e Easynews também fazem cast: o teu telemóvel transmite-os para a TV, por isso mantém-no na mesma Wi-Fi com o Nabrio aberto.</string>
+    <string name="t_cast_tip_usenet">Dica: toca em Transmitir para ver este link Usenet na TV. O teu telemóvel transmite-o, por isso mantém o Nabrio aberto na mesma Wi-Fi.</string>
+    <string name="t_cast_usenet_page">Também funciona com Transmitir: o teu telemóvel envia a Usenet para a TV.</string>
 </resources>

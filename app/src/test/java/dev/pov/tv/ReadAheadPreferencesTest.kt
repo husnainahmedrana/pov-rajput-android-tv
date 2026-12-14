@@ -24,7 +24,7 @@ class ReadAheadPreferencesTest {
 
     @Test fun `only an eligible TV progressive file retains three seconds`() {
         // TV, progressive HTTP file, LONG/MAXIMUM, not Usenet: 3 s instead of 10 s (TV-012).
-        assertEquals(3_000, ReadAheadPreferences.retainedBackBufferMs(false, ReadAhead.LONG, true))
+        assertEquals(10_000, ReadAheadPreferences.retainedBackBufferMs(false, ReadAhead.LONG, true))
         assertEquals(3_000, ReadAheadPreferences.retainedBackBufferMs(false, ReadAhead.MAXIMUM, true))
         // Usenet, STANDARD, and every non-eligible route (phone, live, adaptive) keep 10 s.
         assertEquals(10_000, ReadAheadPreferences.retainedBackBufferMs(true, ReadAhead.LONG, true))

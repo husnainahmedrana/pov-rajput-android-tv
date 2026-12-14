@@ -27,4 +27,7 @@
     <string name="t_cast_speed_x">Velocità: %1$s</string>
     <string name="t_cast_file_default">predefinito del file</string>
     <string name="t_cast_audio_file_default">Durante la trasmissione si sente l\'audio predefinito del file. Il lettore Cast di Google non può cambiare le tracce audio di questo file.</string>
+    <string name="t_cast_usenet_too">Anche i link Usenet ed Easynews si possono trasmettere: il telefono li invia alla TV, quindi tienilo sulla stessa Wi-Fi con Nabrio aperto.</string>
+    <string name="t_cast_tip_usenet">Suggerimento: tocca Trasmetti per guardare questo link Usenet sulla TV. Lo invia il telefono, quindi tieni Nabrio aperto sulla stessa Wi-Fi.</string>
+    <string name="t_cast_usenet_page">Funziona anche con Trasmetti: il telefono invia Usenet alla TV.</string>
 </resources>

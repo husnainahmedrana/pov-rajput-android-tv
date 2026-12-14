@@ -33,6 +33,7 @@ class UpdateActivity : Activity() {
     private lateinit var updates: GitHubUpdates
     private lateinit var status: TextView
     private lateinit var notes: TextView
+    private var notesScroll: ScrollView? = null
     private lateinit var progress: ProgressBar
     private lateinit var action: TextView
     private var release: GitHubUpdates.Release? = null
@@ -50,10 +51,11 @@ class UpdateActivity : Activity() {
         val idle = if (primary) Color.argb(225, 255, 255, 255) else Color.argb(150, 109, 109, 110)
         val lit = if (primary) Color.WHITE else Color.argb(220, 140, 140, 142)
         setTextColor(if (primary) Color.BLACK else Color.WHITE)
-        background = rounded(idle, 4)
+        // Pill buttons, as everywhere else in the app (MainActivity.CHIP_RADIUS).
+        background = rounded(idle, BUTTON_RADIUS)
         setOnFocusChangeListener { view, focused ->
-            view.background = rounded(if (focused) lit else idle, 4)
-            view.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null
+            view.background = rounded(if (focused) lit else idle, BUTTON_RADIUS)
+            view.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(BUTTON_RADIUS).toFloat(), true, dp(1).toFloat()) else null
             view.animate().scaleX(if (focused) 1.06f else 1f).scaleY(if (focused) 1.06f else 1f).setDuration(120).start()
         }
         setOnClickListener { if (isEnabled) click() }
@@ -63,6 +65,17 @@ class UpdateActivity : Activity() {
     override fun attachBaseContext(newBase: android.content.Context) {
         L10n.attach(AppLanguage.wrap(newBase.applicationContext ?: newBase))
         super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val scroll = notesScroll
+        if (scroll != null && event.action == android.view.KeyEvent.ACTION_DOWN &&
+            (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP)) {
+            val step = (scroll.height * 0.6f).toInt().coerceAtLeast(dp(80))
+            scroll.smoothScrollBy(0, if (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN) step else -step)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,12 +109,21 @@ class UpdateActivity : Activity() {
         }
         content.addView(progress, LinearLayout.LayoutParams(if (phone) -1 else dp(520), dp(4)).apply { topMargin = dp(16) })
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(PANEL, 8)
+            orientation = LinearLayout.VERTICAL; background = rounded(PANEL, 16)
             if (phone) setPadding(dp(18), dp(16), dp(18), dp(16)) else setPadding(dp(28), dp(22), dp(28), dp(22))
         }
         notes = label("", if (phone) 15f else 16f, TEXT).apply { setLineSpacing(dp(4).toFloat(), 1f) }
         card.addView(notes, LinearLayout.LayoutParams(-1, -2))
-        val scroll = ScrollView(this).apply { isFocusable = false; isVerticalScrollBarEnabled = false; addView(card, ViewGroup.LayoutParams(-1, -2)) }
+        // Long notes: Up / Down on the remote scroll them (the buttons only use Left / Right), with a visible bar.
+        val scroll = ScrollView(this).apply {
+            isFocusable = false; isVerticalScrollBarEnabled = true; scrollBarStyle = android.view.View.SCROLLBARS_OUTSIDE_OVERLAY
+            isScrollbarFadingEnabled = false; isVerticalFadingEdgeEnabled = true; setFadingEdgeLength(dp(28))
+            clipToOutline = true; outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: android.view.View, outline: android.graphics.Outline) { outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat()) }
+            }
+            addView(card, ViewGroup.LayoutParams(-1, -2))
+        }
+        notesScroll = scroll
         content.addView(scroll, LinearLayout.LayoutParams(if (phone) -1 else dp(820), 0, 1f).apply { topMargin = dp(if (phone) 18 else 24) })
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false }
         action = button(getString(R.string.t_check_again), true) { when { ready -> install(); release != null -> download(); else -> checkUpdates() } }.apply { isEnabled = false }
@@ -240,6 +262,7 @@ class UpdateActivity : Activity() {
     override fun onDestroy() { worker.shutdownNow(); super.onDestroy() }
 
     private companion object {
+        const val BUTTON_RADIUS = 20
         val BACKGROUND = Color.rgb(20, 20, 20)
         val PANEL = Color.rgb(31, 31, 31)
         val TEXT = Color.rgb(229, 229, 229)

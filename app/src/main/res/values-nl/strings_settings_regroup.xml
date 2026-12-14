@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rg_home_group">Start</string>
+    <string name="rg_starting">Starten</string>
+    <string name="rg_player_screens">Spelerschermen</string>
+    <string name="rg_episodes">Afleveringen</string>
+    <string name="rg_video_engine">Video en engine</string>
+    <string name="rg_streaming">Streaming</string>
+    <string name="rg_info_services">Infodiensten</string>
+    <string name="rg_change">Wijzigen</string>
+    <string name="rg_remove">Verwijderen</string>
+    <string name="rg_seek_previews">Voorbeelden bij spoelen</string>
+    <string name="rg_cards_posters">Kaarten en posters</string>
+    <string name="rg_scrapers">Scrapers</string>
+    <string name="rg_links_to_show">Links die je ziet</string>
+    <string name="rg_app_language">App-taal</string>
+    <string name="rg_subtitle_services">Ondertitelingsdiensten</string>
+    <string name="rg_language_region">Taal en regio</string>
+    <string name="rg_stats_setup_hint">Stel Usenet in om te zien hoe je providers en indexers presteren</string>
+    <string name="rg_stats_setup_message">Usenet-statistieken tonen hoe snel elke nieuwsprovider is en hoe vaak elke indexer werkende releases vindt. Voeg een nieuwsprovider en een indexer toe om ze te verzamelen.</string>
+    <string name="rg_set_up_usenet">Usenet instellen</string>
+    <string name="rg_account_row_hint">Back-up, wachtwoord en afmelden</string>
+    <string name="rg_tab_accounts">Accounts</string>
+    <string name="rg_tab_home">Start</string>
+    <string name="rg_sign_in_again">Opnieuw inloggen</string>
+    <string name="rg_connected_sending">Verbonden · geschiedenis wordt verstuurd</string>
+    <string name="rg_connected_not_sending">Verbonden · geschiedenis niet verstuurd</string>
+    <string name="rg_send_history">Kijkgeschiedenis versturen</string>
+    <string name="rg_stop_sending_history">Stoppen met versturen</string>
+    <string name="rg_ping">ping %1$d ms</string>
+    <string name="rg_no_answer_ping">geen antwoord</string>
+    <string name="rg_easynews_row">Easynews (Web &amp; NNTP)</string>
+    <string name="rg_en_web">Webstreaming</string>
+    <string name="rg_en_nntp">NNTP-streaming</string>
+    <string name="rg_en_server">Downloadserver</string>
+    <string name="rg_en_web_hint">Streamt via HTTPS vanaf de Easynews-ledensite.</string>
+    <string name="rg_en_nntp_hint">Streamt Easynews-links vanaf de nieuwsserver in plaats van de website: meestal sneller, sneller spoelen.</string>
+</resources>

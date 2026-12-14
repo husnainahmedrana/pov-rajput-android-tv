@@ -41,7 +41,7 @@ internal class AddonContent(private val fetch: (String) -> JSONObject = { Net.js
      * add-on that ignores `skip` repeats its first page), so a broad search is never cut at the first page. A
      * source whose search finds nothing falls back to its first page filtered by name, as before.
      */
-    fun searchChannels(addon: CatalogAddon, catalog: AddonCatalog, query: String, maxPages: Int = 200, hiddenIds: Set<String> = emptySet()): List<LiveChannel> {
+    fun searchChannels(addon: CatalogAddon, catalog: AddonCatalog, query: String, maxPages: Int = 20, hiddenIds: Set<String> = emptySet()): List<LiveChannel> {
         val found = mutableListOf<LiveChannel>()
         val seen = mutableSetOf<String>()
         var skip = 0

@@ -677,7 +677,7 @@ class MainActivity : Activity() {
         PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null; PlayerShowInfo.liveGuide = null
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null); cardGuideHandler.removeCallbacksAndMessages(null)
         guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
-        worker.shutdownNow(); metadataWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        worker.shutdownNow(); metadataWorker.shutdownNow(); detailsWarmer.shutdownNow(); nearWarmer.shutdownNow(); pingWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
         clearHeroArt()
         neighbourImages.shutdownNow()
         super.onDestroy()
@@ -996,7 +996,7 @@ class MainActivity : Activity() {
             // Live TV only appears once a catalog add-on with live channels is picked (Settings → Home rows).
             (if (!publicPreview && liveSources().isNotEmpty()) listOf(Destination("live", getString(R.string.live_tv)) { livePage() }) else emptyList()) + listOf(
             Destination("library", getString(R.string.t_library)) { selectedCloud() }, Destination("search", getString(R.string.t_search)) { search() },
-            Destination("wetrakr", wetrakr.name) { weTrakrPage() }, Destination("settings", getString(R.string.t_settings)) { settings() })
+            Destination("wetrakr", myListLabel()) { weTrakrPage() }, Destination("settings", getString(R.string.t_settings)) { settings() })
         // TV: Search heads the menu, one press above Home, wherever the menu is opened.
         val ordered = if (DeviceLayout.tv) pages.sortedBy { if (it.key == "search") 0 else 1 } else pages
         if (publicPreview || !InAppPlaybackSession.hasActive()) return ordered
@@ -1294,7 +1294,7 @@ class MainActivity : Activity() {
         }
         // Library is here while Live TV has its place in the tab bar.
         (listOfNotNull(("library" to getString(R.string.t_library)).takeIf { pillLive }) +
-            listOf("wetrakr" to wetrakr.name, "settings" to getString(R.string.t_settings))).forEach { (key, name) ->
+            listOf("wetrakr" to myListLabel(), "settings" to getString(R.string.t_settings))).forEach { (key, name) ->
             val row = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), 0); isClickable = true
                 background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), null, rounded(Color.WHITE, 14))
@@ -1626,7 +1626,7 @@ class MainActivity : Activity() {
     private var pendingShelves: List<CatalogApi.HomeShelf>? = null
     /** Saved rows belong to one catalog setup: changing the TMDB key, country or theme starts fresh. */
     private fun shelfRevision() = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), store.get(MdbListLists.LISTS_KEY), store.get(MdbListRatings.KEY).isNotBlank(), homeRows.revision).joinToString("\u0000").toByteArray())
+        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), store.get(MdbListLists.LISTS_KEY), store.get(MdbListRatings.KEY).isNotBlank(), homeRows.revision, if (wetrakr.signedIn()) "" else localList.revision).joinToString("\u0000").toByteArray())
         .joinToString("") { "%02x".format(it.toInt() and 255) }
 
     private fun cachedContinueWatching(): List<Pair<PlaybackIdentity, Double>>? = try {
@@ -1665,6 +1665,9 @@ class MainActivity : Activity() {
                 CatalogApi.HomeShelf(list.name, "mixed", result.getOrDefault(emptyList()), result.isFailure, MdbListLists.rowId(list))
             }
             fun row(id: String, title: String, type: String, items: List<MediaItemData>) = CatalogApi.HomeShelf(title, type, items, id = id)
+            // My List saved on this device (no tracker signed in): its own Home row, movable and hideable like the rest.
+            fun myListRow() = if (publicPreview || wetrakr.signedIn()) null
+                else localList.items().takeIf { it.isNotEmpty() }?.let { row(ROW_MY_LIST, getString(R.string.t_my_list_nav), "mixed", it) }
             fun CatalogApi.HomeShelf?.named(id: String) = this?.copy(id = id)
             if (key.isNotBlank()) {
                 val tmdb = TmdbCatalog(this, key, tmdbRegion())
@@ -1673,7 +1676,7 @@ class MainActivity : Activity() {
                     fun shelf(title: String) = shelves.firstOrNull { it.title == title }
                     // Queued Up's lists are English only: in another metadata language each title is translated through TMDB.
                     fun newest(type: String) = answer(latest[type])?.let(tmdb::localizeAll) ?: runCatching { tmdb.discover(type, "", TmdbCatalog.SORT_NEWEST, 1) }.getOrDefault(emptyList())
-                    return homeLineup(shelf("Trending Movies Today")?.items.orEmpty(), shelf("Trending Shows Today")?.items.orEmpty(), listOf(
+                    return homeLineup(shelf("Trending Movies Today")?.items.orEmpty(), shelf("Trending Shows Today")?.items.orEmpty(), listOf(myListRow(),
                         row(ROW_LATEST_MOVIES, LATEST_MOVIES, "movie", newest("movie")), shelf("Now Playing in Cinemas").named(ROW_CINEMAS),
                         row(ROW_LATEST_SHOWS, LATEST_SHOWS, "series", newest("series")), shelf("Popular Movies").named(ROW_POPULAR_MOVIES),
                         shelf("Popular Shows").named(ROW_POPULAR_SHOWS)) + addonRows())
@@ -1684,7 +1687,7 @@ class MainActivity : Activity() {
             fun shelf(title: String) = shelves.firstOrNull { it.title == title }
             val newMovies = shelf("New Movies")?.items.orEmpty()
             val newShows = shelf("New Shows")?.items.orEmpty()
-            return homeLineup(answer(trending["movie"]) ?: newMovies, answer(trending["series"]) ?: newShows, listOf(
+            return homeLineup(answer(trending["movie"]) ?: newMovies, answer(trending["series"]) ?: newShows, listOf(myListRow(),
                 row(ROW_LATEST_MOVIES, LATEST_MOVIES, "movie", answer(latest["movie"]) ?: newMovies),
                 row(ROW_LATEST_SHOWS, LATEST_SHOWS, "series", answer(latest["series"]) ?: newShows),
                 shelf("Featured Movies").named(ROW_FEATURED_MOVIES), shelf("Featured Shows").named(ROW_FEATURED_SHOWS),
@@ -3805,7 +3808,7 @@ class MainActivity : Activity() {
                 // The row opens on the episode to watch next.
                 val at = list.indexOfFirst { it.id == next.id }
                 if (at > 0) row.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
-                    override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                    override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, oright: Int, ob: Int) {
                         val card = row.getChildAt(at) ?: return
                         if (card.width == 0) return
                         row.removeOnLayoutChangeListener(this)
@@ -4197,9 +4200,7 @@ class MainActivity : Activity() {
                 if (saved?.identity != null) navigate { showSources(saved.identity) } else navigate { details(item) }
             }, margin(160, 38, right = 17))
             if (!split) actions.addView(button(getString(R.string.t_add_to_library)) {
-                val tracker = weTrakrClient()
-                if (tracker.connected()) load(generation, { tracker.setWatchlist(PlaybackIdentity(item.imdbId, item.type, item.title), true) }) { toast(getString(R.string.t_added_to_your_x_watchlist, tracker.name)) }
-                else { toast(getString(R.string.t_connect_a_tracker_to_save_titles)); navigate { weTrakrPage() } }
+                addToMyList(item)
             }.apply { background = rounded(withAlpha(panel, 90), 24) }, margin(159, 38))
             frame.addView(actions, FrameLayout.LayoutParams(dp(copyWidth), dp(38), Gravity.BOTTOM or Gravity.START).apply {
                 leftMargin = dp(left); bottomMargin = dp(actionBottom)
@@ -4237,7 +4238,7 @@ class MainActivity : Activity() {
         // Focus only once the widened menu has been laid out; until then its items have no size.
         if (!view.isLayoutRequested && view.width > 0) view.post(::attempt)
         else view.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
-            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, oright: Int, ob: Int) {
                 v.removeOnLayoutChangeListener(this); v.post(::attempt)
             }
         })
@@ -4304,7 +4305,8 @@ class MainActivity : Activity() {
         if (DeviceLayout.phone) copy.addView(ImageView(this).apply {
             adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_START; visibility = View.GONE; maxWidth = dp(240); maxHeight = dp(64)
         }, margin(-2, -2))
-        else copy.addView(FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START; visibility = View.GONE }, margin(350, if (compact) 72 else 88))
+        // Home's banner keeps its logo a little shorter, so three synopsis lines stay clear of Play / More Info / My List.
+        else copy.addView(FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START; visibility = View.GONE }, margin(350, if (compact) 64 else 88))
         copy.addView(text("", layout.titleSizeSp, ink, true).apply {
             tag = "feature-title"; typeface = Typeface.create(layout.titleTypeface, Typeface.BOLD); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
             setShadowLayer(dp(8).toFloat(), 0f, dp(1).toFloat(), 0xB0000000.toInt())
@@ -4334,7 +4336,8 @@ class MainActivity : Activity() {
         copy.addView(metaRow, margin(-1, -2, top = 10))
         copy.addView(text("", 13, 0xFFE6E6E6.toInt()).apply {
             tag = "feature-description"; setLineSpacing(dp(2).toFloat(), 1f)
-            if (showAction) { maxLines = if (compact && DeviceLayout.tv) 2 else 3; ellipsize = TextUtils.TruncateAt.END }
+            // Three lines on every TV banner (Home's compact one too: the space below the ratings holds a third).
+            if (showAction) { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
             else if (synopsisLines > 0) { maxLines = synopsisLines; ellipsize = TextUtils.TruncateAt.END }
             setShadowLayer(dp(4).toFloat(), 0f, 0f, 0xB0000000.toInt())
         }, margin(-1, -2, top = 8))
@@ -4344,7 +4347,7 @@ class MainActivity : Activity() {
             synopsisDialog(item.title, copy.findViewWithTag<TextView>("feature-description")?.text?.toString()?.ifBlank { null } ?: item.description)
         }.apply { gravity = Gravity.CENTER; tag = TvFocusController.SKIP_FIRST }, margin(90, 34, top = 10))
         if (DeviceLayout.phone) frame.addView(copy, FrameLayout.LayoutParams(if (DeviceLayout.wide) dp(DeviceLayout.PHONE_SHORT_SIDE) else -1, -2).apply { topMargin = dp(if (DeviceLayout.wide) PHONE_WIDE_COPY_TOP else PHONE_COPY_TOP) })
-        else frame.addView(copy, FrameLayout.LayoutParams(dp(if (showAction) 420 else 560), -2).apply { topMargin = dp(if (!showAction) 12 else if (compact) 24 else 30) })
+        else frame.addView(copy, FrameLayout.LayoutParams(dp(if (showAction) 420 else 560), -2).apply { topMargin = dp(if (!showAction) 12 else if (compact) 16 else 30) })
         if (showAction) {
             val actions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; tag = "feature-actions"; clipChildren = false }
             // Actions follow whichever title the rotating feature currently shows.
@@ -4366,9 +4369,7 @@ class MainActivity : Activity() {
             if ((extra == null || DeviceLayout.tv) && !item.imdbId.startsWith(KITSU_ITEM)) actions.addView(button(getString(R.string.t_my_list)) {
                 val item = shown()
                 if (AddonContent.isItem(item.imdbId)) { toast(getString(R.string.addon_title_no_tracker)); return@button }
-                val tracker = weTrakrClient()
-                if (tracker.connected()) load(generation, { tracker.setWatchlist(PlaybackIdentity(item.imdbId, item.type, item.title), true) }) { toast(getString(R.string.t_added_to_your_x_watchlist, tracker.name)) }
-                else { toast(getString(R.string.t_connect_a_tracker_to_save_titles)); navigate { weTrakrPage() } }
+                addToMyList(item)
             }.apply { gravity = Gravity.CENTER }, margin(if (DeviceLayout.phone) 108 else 122, 38))
             extra?.let { (label, action) ->
                 actions.addView(button(label, action).apply { gravity = Gravity.CENTER; maxLines = 1; tag = "feature-filter" },
@@ -4602,14 +4603,81 @@ class MainActivity : Activity() {
         }
         if (logo.visibility != View.VISIBLE && title.visibility != View.VISIBLE) logo.postDelayed(fallback, 1_500)
         frame.findViewWithTag<LinearLayout>("feature-ratings")?.let { heroRatings(it, item) }
-        frame.findViewWithTag<TextView>("feature-meta").text = listOf(item.year, item.genres.take(2).joinToString(" · "), item.runtime)
-            .filter(String::isNotBlank).joinToString("   ")
-        frame.findViewWithTag<TextView>("feature-description").apply {
-            text = HomeBannerStyle.cleanSynopsis(item.description)
-            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+        fun paintCopy(source: MediaItemData) {
+            frame.findViewWithTag<TextView>("feature-meta").text = listOf(source.year, source.genres.take(2).joinToString(" · "), source.runtime)
+                .filter(String::isNotBlank).joinToString("   ")
+            frame.findViewWithTag<TextView>("feature-description").apply {
+                val synopsis = HomeBannerStyle.cleanSynopsis(source.description)
+                text = synopsis
+                visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+                endOnSentence(this, synopsis)
+            }
+            // A longer description may now reach the shelf above the focused one.
+            if (featurePage && flixScrollTarget > 0) frame.post { if (featurePage && flixScrollTarget > 0) fadeShelvesAbove(maxOf(flixScrollTarget + featureCopyBottom(), flixShelfTop), flixShelfBottom) }
         }
-        // A longer description may now reach the shelf above the focused one.
-        if (featurePage && flixScrollTarget > 0) frame.post { if (featurePage && flixScrollTarget > 0) fadeShelvesAbove(maxOf(flixScrollTarget + featureCopyBottom(), flixShelfTop), flixShelfBottom) }
+        // Tracker rows (Continue Watching, Up Next, tracker and MDBList lists, My List) carry only a title and id:
+        // the details the details page loads (synopsis, year, genres) are looked up here too, once, and cached.
+        val known = if (item.description.isBlank()) cachedDetails(item) else null
+        paintCopy(known ?: item)
+        if (item.description.isBlank() && known == null && item.imdbId.isNotBlank()) nearWarmer.execute {
+            val found = lookUpDetails(item)?.takeIf { it.description.isNotBlank() } ?: return@execute
+            runOnUiThread { if (!isDestroyed && logo.getTag(R.id.pov_feature_item) == item) paintCopy(found) }
+        }
+    }
+
+    /** Details looked up ahead for cards that came without a synopsis (tracker rows, lists), so the banner has it at once. */
+    private val detailsWarmer = Executors.newFixedThreadPool(3)
+    /** The focused card's neighbours and the banner's own lookup: never queued behind the rows' bulk warming. */
+    private val nearWarmer = Executors.newFixedThreadPool(3)
+    private val warmedDetails = java.util.Collections.synchronizedSet(HashSet<String>())
+    private fun needsDetails(item: MediaItemData) = item.description.isBlank() && item.imdbId.startsWith("tt") && cachedDetails(item) == null
+    private fun warmDetails(item: MediaItemData) {
+        if (!needsDetails(item)) return
+        // At most WARM_DETAILS_MAX lookups per app run in the background; focus warms its own neighbours (warmNear).
+        if (warmedDetails.size >= WARM_DETAILS_MAX || !warmedDetails.add(detailsKey(item))) return
+        detailsWarmer.execute { lookUpDetails(item) }
+    }
+    /** One lookup per title at a time (detailsInFlight): a second asker waits for the first instead of asking again. */
+    private fun lookUpDetails(item: MediaItemData): MediaItemData? {
+        if (isDestroyed) return null
+        cachedDetails(item)?.let { return it }
+        val key = detailsKey(item)
+        if (!detailsInFlight.add(key)) {
+            repeat(80) { Thread.sleep(50); cachedDetails(item)?.let { return it }; if (key !in detailsInFlight) return cachedDetails(item) }
+            return null
+        }
+        return try { runCatching { fetchDetails(item) }.getOrNull() } finally { detailsInFlight.remove(key) }
+    }
+    /** A card got focus: the next cards of its row are looked up first, so moving on shows their synopsis at once. */
+    private fun warmNear(card: View) {
+        val row = card.parent as? ViewGroup ?: return
+        val at = row.indexOfChild(card)
+        for (i in at + 1..minOf(row.childCount - 1, at + NEAR_WARM)) {
+            val next = row.getChildAt(i).getTag(R.id.pov_tile_item) as? MediaItemData ?: continue
+            if (needsDetails(next)) nearWarmer.execute { lookUpDetails(next) }
+        }
+    }
+
+    /** A synopsis longer than its lines ends on its last whole sentence that fits, not mid-word ("mountain p…"). */
+    private fun endOnSentence(view: TextView, full: String) {
+        fun trim(): Boolean {
+            val layout = view.layout ?: return false
+            if (view.isLayoutRequested || view.width <= 0) return false
+            val last = view.maxLines - 1
+            if (view.text.toString() != full || last < 0 || layout.lineCount <= last || layout.getEllipsisCount(last) == 0) return true
+            val end = HomeBannerStyle.lastSentenceEnd(full, layout.getLineStart(last) + layout.getEllipsisStart(last))
+            if (end > 0) view.text = full.substring(0, end)
+            return true
+        }
+        // A banner built just now has no layout yet (the first title on Home kept "…end th…"): wait for its first one.
+        if (trim()) return
+        view.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, oright: Int, ob: Int) {
+                if (view.text.toString() != full) { view.removeOnLayoutChangeListener(this); return }
+                view.post { if (trim()) view.removeOnLayoutChangeListener(this) }
+            }
+        })
+        view.post { trim() }
     }
 
     private var warmedUp = false
@@ -4636,6 +4704,7 @@ class MainActivity : Activity() {
 
     private fun scheduleFeature(item: MediaItemData, card: View) {
         prefetchDetails(item)
+        warmNear(card)
         if (!flix || !featurePage) return
         heroTrailer?.stop()
         homeTrailerFocus = card
@@ -5056,8 +5125,14 @@ class MainActivity : Activity() {
         return y
     }
 
+    // Settings → Home → "Solid menu background" (off by default): the open menu is solid black under its labels.
+    // Off keeps the see-through shade, darkest at the left edge.
     private fun railBackground(expanded: Boolean) = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-        if (expanded) HomeBannerStyle.expandedRailColors() else intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT))
+        when {
+            !expanded -> intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT)
+            store.get(SOLID_MENU) == "true" -> HomeBannerStyle.expandedRailColors()
+            else -> intArrayOf(Color.BLACK, withAlpha(Color.BLACK, 235), withAlpha(Color.BLACK, 0))
+        })
 
     /**
      * The hidden menu slides and fades over the content as one piece (GPU only). It used to animate its width, which
@@ -5558,7 +5633,7 @@ class MainActivity : Activity() {
                     extra = "${tabNames.firstOrNull { it.first == type }?.second.orEmpty()}  ▾" to { animeFilters() })
                 featureShown = first
             }
-            val grid = column().apply { tag = "anime-grid"; clipChildren = false }; body.addView(grid)
+            val grid = column().apply { clipChildren = false }; body.addView(grid)
             fun rows(items: List<AnimeTitle>) = items.chunked(count).forEach { group ->
                 val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }; grid.addView(row, margin(-1, -2, top = 14))
                 group.forEach { title ->
@@ -6411,7 +6486,7 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -6454,7 +6529,7 @@ class MainActivity : Activity() {
         const val SETTINGS_SECTION = "settings.section"
         const val HOME_KEEP_MS = 15 * 60_000L
         const val HOME_BACKDROP_SCALE = 0.72f
-        const val HERO_ART_KEPT = 8
+        const val HERO_ART_KEPT = 2
         const val COMPACT_HERO_HEIGHT = 236
         val EASE_OUT = android.view.animation.DecelerateInterpolator(1.6f)
         const val DETAILS_KEEP_MS = 10 * 60_000L
@@ -6466,11 +6541,11 @@ class MainActivity : Activity() {
         const val LATEST_MOVIES = "Latest Releases · Movies"; const val LATEST_SHOWS = "Latest Releases · Shows"
         /** Home row ids (Settings → Home rows order and "See all" paging); never rename, saved orders refer to them. */
         const val ROW_TOP10_MOVIES = "top10:movie"; const val ROW_TOP10_SHOWS = "top10:series"; val TOP10_ROWS = setOf(ROW_TOP10_MOVIES, ROW_TOP10_SHOWS)
-        const val ROW_LATEST_MOVIES = "latest:movie"; const val ROW_LATEST_SHOWS = "latest:series"; const val ROW_CINEMAS = "tmdb:now_playing"
+        const val ROW_MY_LIST = "mylist"; const val ROW_LATEST_MOVIES = "latest:movie"; const val ROW_LATEST_SHOWS = "latest:series"; const val ROW_CINEMAS = "tmdb:now_playing"
         const val ROW_POPULAR_MOVIES = "popular:movie"; const val ROW_POPULAR_SHOWS = "popular:series"
         const val ROW_FEATURED_MOVIES = "featured:movie"; const val ROW_FEATURED_SHOWS = "featured:series"
         const val RESUME_CARD_WIDTH = 300; const val RESUME_CARDS = "home.resume_cards"; const val UP_NEXT_HOME = "home.up_next"
-        const val SYNOPSIS_MORE_CHARS = 220; const val CONTINUE_LIMIT = 30
+        const val SYNOPSIS_MORE_CHARS = 220; const val WARM_DETAILS_MAX = 300; const val NEAR_WARM = 8; const val PING_KEEP_MS = 5 * 60_000L; const val CONTINUE_LIMIT = 30
         const val PHONE_INLINE_VALUE = 18; const val BOTTOM_BAR_HEIGHT = 74; const val PILL_BAR_HEIGHT = 58; const val PHONE_BAR_COLOR = 0xFF0B0B0B.toInt()
         /** Where the phone's feature copy starts: over the foot of the 225-unit banner. */
         const val PHONE_COPY_TOP = 150
@@ -6674,7 +6749,8 @@ class MainActivity : Activity() {
     }
 
     private class CachedDetails(val result: MediaItemData, val at: Long)
-    private val detailsCache = LruCache<String, CachedDetails>(60)
+    // Room for what Home's rows look up ahead (WARM_DETAILS_MAX): at 60, early cards were pushed out before being reached.
+    private val detailsCache = LruCache<String, CachedDetails>(WARM_DETAILS_MAX + 60)
     private val detailsInFlight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val prefetchHandler = Handler(Looper.getMainLooper())
     private fun detailsKey(item: MediaItemData) = "${item.type}:${item.imdbId}"
@@ -6952,6 +7028,16 @@ class MainActivity : Activity() {
             actions.addView(button(getString(R.string.t_manage)) { mediaManagement(result, episode) }.apply {
                 gravity = Gravity.CENTER; tag = "details-manage"
             }, margin(150, 44, right = 8))
+        } else if (!tracker.signedIn() && (result.type == "movie" || result.type == "series") && !AddonContent.isItem(result.imdbId) && !result.imdbId.startsWith(KITSU_ITEM)) {
+            // No tracker: add to or remove from the My List saved on this device.
+            fun label() = getString(if (localList.contains(result.imdbId)) R.string.t_in_my_list else R.string.t_my_list)
+            var save: TextView? = null
+            save = button(label()) {
+                if (localList.contains(result.imdbId)) { localList.remove(result.imdbId); toast(getString(R.string.t_removed_from_my_list)) }
+                else addToMyList(result)
+                save?.text = label()
+            }.apply { gravity = Gravity.CENTER; tag = "details-mylist" }
+            actions.addView(save, margin(150, 44, right = 8))
         }
         if (!publicPreview && store.get(TMDB_KEY).isNotBlank()) actions.addView(button(getString(R.string.t_similar_titles)) {
             navigate { similarTitlesPage(result) }
@@ -7780,7 +7866,7 @@ class MainActivity : Activity() {
         val index = focusOn?.let { target -> items.indexOfFirst { it.first.season == target.season && it.first.episode == target.episode } } ?: -1
         // After the row is laid out (a post can run before that, when every card still sits at 0, leaving episode 1).
         if (index > 0) row.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
-            override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+            override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, oright: Int, ob: Int) {
                 val card = row.getChildAt(index) ?: return
                 if (card.width == 0) return
                 row.removeOnLayoutChangeListener(this)
@@ -9982,12 +10068,20 @@ class MainActivity : Activity() {
         current = { weTrakrPage() }
         destination = "wetrakr"; refreshNavigation()
         val tracker = weTrakrClient()
-        val id = page(getString(R.string.t_my_x, tracker.name), getString(R.string.t_your_watchlist_your_progress_your_next))
+        val local = !tracker.signedIn()
+        val id = page(if (local) getString(R.string.t_my_list_nav) else getString(R.string.t_my_x, tracker.name),
+            if (local) getString(R.string.t_my_list_subtitle) else getString(R.string.t_your_watchlist_your_progress_your_next))
         if (tracker.signedIn() && !tracker.enabled()) {
             body.addView(text(getString(R.string.t_x_is_switched_off_turn_it, tracker.name), 15, muted))
             body.addView(button(getString(R.string.t_open_settings)) { navigate { settings() } }, margin(210, 44, top = 10)); return
         }
         if (!tracker.connected()) {
+            // No tracker: My List is the list saved on this device; connecting one offers to copy it over.
+            val movies = localList.items("movie"); val shows = localList.items("series")
+            if (movies.isEmpty() && shows.isEmpty()) body.addView(text(getString(R.string.t_my_list_empty), 15, muted), margin(-1, -2, bottom = 14))
+            if (movies.isNotEmpty()) mediaRow(getString(R.string.t_movies), movies)
+            if (shows.isNotEmpty()) mediaRow(getString(R.string.t_shows), shows)
+            body.addView(text(getString(R.string.t_my_list_sync_hint, tracker.name), 14, muted), margin(-1, -2, top = 18, bottom = 8))
             body.addView(button(getString(R.string.t_connect_x, tracker.name)) { startWeTrakr() }, margin(210, 44))
             // My List uses navigate(), bypassing the sidebar's content focus request.
             if (DeviceLayout.tv) focusAfterRender(id)
@@ -10221,7 +10315,13 @@ class MainActivity : Activity() {
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)) }
             val copy = column()
             copy.addView(text("${index + 1}. $name", 14, if (on) ink else muted, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-            copy.addView(text(if (!linked) getString(R.string.t_not_connected) else if (on) getString(R.string.t_on) else getString(R.string.t_off_account_kept), 11, if (on) 0xFF46D369.toInt() else muted), margin(-1, -2, top = 2))
+            // A switched-on service also shows its API server's ping (cache checks and links come from there, not the video).
+            fun status() = listOfNotNull(if (!linked) getString(R.string.t_not_connected) else if (on) getString(R.string.t_on) else getString(R.string.t_off_account_kept),
+                if (on) debridApiHost(id)?.let { pingLabel(it, 443) } else null).joinToString(" · ")
+            val statusText = text(status(), 11, if (on) 0xFF46D369.toInt() else muted)
+            colorPings(statusText)
+            if (on) debridApiHost(id)?.let { host -> measurePing(host, 443, generation) { statusText.text = status(); colorPings(statusText) } }
+            copy.addView(statusText, margin(-1, -2, top = 2))
             line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
             fun control(label: String, tagName: String, description: String, width: Int, enabled: Boolean = true, action: () -> Unit) {
                 line.addView(button(label) { if (enabled) action() }.apply {
@@ -10280,6 +10380,55 @@ class MainActivity : Activity() {
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
+    /** Settings → Sources → Easynews: its account, web streaming and NNTP streaming (was one long dialog list). */
+    private fun easynewsPage(focusTag: String? = null) {
+        val keepScroll = scroller.scrollY
+        current = { easynewsPage() }
+        destination = "settings"; refreshNavigation()
+        val login = Easynews.credentials(store)
+        if (login == null) { settings(); return }
+        page(getString(R.string.rg_easynews_row), "")
+        val on = Easynews.enabled(store)
+        fun onOff(value: Boolean) = if (value) getString(R.string.t_on) else getString(R.string.t_off)
+        val account = settingsGroup(getString(R.string.t_account), "library")
+        settingsToggle(account, getString(R.string.t_easynews), getString(R.string.t_search_usenet_with_your_easynews_account), on) { now -> Easynews.setEnabled(store, now) }
+        // Change login and Disconnect in one menu, as the tracker rows do (no red Disconnect row).
+        settingsRow(account, getString(R.string.t_signed_in), login.first, getString(R.string.rg_account_row_hint)) {
+            val actions = listOf<Pair<String, () -> Unit>>(
+                getString(R.string.t_change_login) to { connectEasynews() },
+                getString(R.string.t_disconnect) to { confirm(getString(R.string.t_disconnect_easynews_on_this_device)) { Easynews.disconnect(store); Easynews.setEnabled(store, true); navigate { settings() } } })
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_easynews)).setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
+                .setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        val nntpOn = EasynewsNntp.enabled(store)
+        val web = settingsGroup(getString(R.string.rg_en_web), "library")
+        settingsRow(web, getString(R.string.rg_en_server), Easynews.serverLabel(store), getString(R.string.rg_en_web_hint)) { easynewsServer() }
+        settingsRow(web, getString(R.string.t_connections), "${Easynews.connections(store)}", getString(R.string.t_more_connections_stream_faster_1_a)) { easynewsConnections() }
+        val nntp = settingsGroup(getString(R.string.rg_en_nntp), "library")
+        settingsToggle(nntp, getString(R.string.rg_en_nntp), getString(R.string.rg_en_nntp_hint), nntpOn) { now ->
+            if (now) store.put(EasynewsNntp.ON, "true") else store.remove(EasynewsNntp.ON)
+            toast(if (now) getString(R.string.t_easynews_links_from_your_next_search) else getString(R.string.t_easynews_links_stream_from_the_web))
+            easynewsPage("toggle:" + getString(R.string.rg_en_nntp))
+        }
+        if (nntpOn) {
+            settingsRow(nntp, getString(R.string.t_nntp_connections), "${EasynewsNntp.connections(store)}", getString(R.string.t_easynews_allows_60_at_once_across)) {
+                NumberStepper.show(this, getString(R.string.t_nntp_connections), getString(R.string.t_easynews_allows_60_at_once_across),
+                    EasynewsNntp.connections(store), 1..EasynewsNntp.MAX_CONNECTIONS, { if (it == 1) L10n.tr(R.string.t_1_connection, "1 connection") else L10n.tr(R.string.t_x_connections, "%1\$s connections", it) }) { count ->
+                    store.put(EasynewsNntp.CONNECTIONS, count.toString()); refreshSettings()
+                }
+            }
+            settingsRow(nntp, getString(R.string.t_nntp_pipeline), "${EasynewsNntp.pipeline(store)}", getString(R.string.t_requests_kept_in_flight_per_connection, EasynewsNntp.DEFAULT_PIPELINE)) {
+                NumberStepper.show(this, getString(R.string.t_nntp_pipeline), getString(R.string.t_requests_kept_in_flight_per_connection, EasynewsNntp.DEFAULT_PIPELINE),
+                    EasynewsNntp.pipeline(store), 1..EasynewsNntp.MAX_PIPELINE, { getString(R.string.t_pipeline_x, it) }) { depth ->
+                    store.put(EasynewsNntp.PIPELINE, depth.toString()); refreshSettings()
+                }
+            }
+            settingsRow(nntp, getString(R.string.t_nntp_speed_test), "", "") { nntpSpeedTest() }
+        }
+        body.addView(View(this), margin(-1, 24))
+        if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
     private fun easynewsActions() {
         if (Easynews.credentials(store) == null) { connectEasynews(); return }
         val on = Easynews.enabled(store)
@@ -10324,62 +10473,160 @@ class MainActivity : Activity() {
 
     // ---- Settings → Sources → Usenet: news providers, indexers and the indexer headers ----
 
+    /** Ping per news provider "host:port": (ms or -1 for no answer, when measured). */
+    private val providerPings = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+    private val pingWorker = Executors.newFixedThreadPool(2)
+    private fun providerPingLabel(provider: dev.pov.tv.data.NewsProvider): String? =
+        if (!provider.enabled) null else pingLabel(provider.host, provider.port)
+    private fun pingLabel(host: String, port: Int): String? {
+        val ms = providerPings["$host:$port"]?.first ?: return null
+        return if (ms < 0) getString(R.string.rg_no_answer_ping) else getString(R.string.rg_ping, ms.toInt())
+    }
+    /**
+     * Times opening a connection to [host] (the name lookup not counted), unless measured in the last [PING_KEEP_MS];
+     * [done] runs on the main thread, only while the page that asked ([page]) is still shown.
+     */
+    private fun measurePing(host: String, port: Int, page: Int, done: () -> Unit) {
+        val known = providerPings["$host:$port"]
+        if (known != null && System.currentTimeMillis() - known.second < PING_KEEP_MS) return
+        pingWorker.execute {
+            val ms = runCatching {
+                val address = java.net.InetAddress.getByName(host)
+                val started = android.os.SystemClock.elapsedRealtime()
+                java.net.Socket().use { it.connect(java.net.InetSocketAddress(address, port), 4_000) }
+                android.os.SystemClock.elapsedRealtime() - started
+            }.getOrDefault(-1L)
+            providerPings["$host:$port"] = ms to System.currentTimeMillis()
+            runOnUiThread { if (!isDestroyed && generation == page) done() }
+        }
+    }
+    /**
+     * Paints every ping in [view] green ("ping 155 ms") and every "no answer" red, wherever a row shows one (news
+     * providers, indexers, debrid services).
+     */
+    private fun colorPings(view: TextView) {
+        val text = view.text?.toString() ?: return
+        val sample = getString(R.string.rg_ping, 0)
+        val pattern = Regex(Regex.escape(sample).replace("0", "\\E\\d+\\Q"))
+        val none = getString(R.string.rg_no_answer_ping)
+        val spans = android.text.SpannableString(text)
+        var painted = false
+        pattern.findAll(text).forEach { match ->
+            spans.setSpan(android.text.style.ForegroundColorSpan(0xFF46D369.toInt()), match.range.first, match.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); painted = true
+        }
+        var at = text.indexOf(none)
+        while (at >= 0) {
+            spans.setSpan(android.text.style.ForegroundColorSpan(0xFFE5484D.toInt()), at, at + none.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); painted = true
+            at = text.indexOf(none, at + none.length)
+        }
+        if (painted) view.text = spans
+    }
+
+    /** An indexer address's host and port (default 443 / 80), for its ping. */
+    private fun hostPort(url: String): Pair<String, Int>? = runCatching {
+        val uri = java.net.URI(url.trim()); val host = uri.host ?: return null
+        host to (if (uri.port > 0) uri.port else if (uri.scheme == "http") 80 else 443)
+    }.getOrNull()
+    /** Pings each switched-on indexer and rewrites its row's detail ([detail] builds it) when the answer comes. */
+    private fun pingIndexerRows(rows: List<Triple<String, String, () -> String>>) {
+        val page = generation
+        rows.forEach { (tag, url, detail) ->
+            val (host, port) = hostPort(url) ?: return@forEach
+            measurePing(host, port, page) {
+                val row = body.findViewWithTag<ViewGroup>(tag) ?: return@measurePing
+                ((row.getChildAt(0) as? ViewGroup)?.getChildAt(1) as? TextView)?.let { it.text = detail(); colorPings(it) }
+            }
+        }
+    }
+
+    /** The API server each debrid service answers cache checks and link requests on. */
+    private fun debridApiHost(id: String) = when (id) {
+        "realdebrid" -> "api.real-debrid.com"; "alldebrid" -> "api.alldebrid.com"; "torbox" -> "api.torbox.app"
+        "torrin" -> "api.torrin.app"; "debridlink" -> "debrid-link.com"; "offcloud" -> "offcloud.com"
+        "deepbrid" -> "www.deepbrid.com"; "premiumize" -> "www.premiumize.me"; else -> null
+    }
+
     private fun usenetPage(focusTag: String? = null) {
         val keepScroll = scroller.scrollY
         current = { usenetPage() }
         destination = "settings"; refreshNavigation()
-        page(getString(R.string.t_usenet), getString(R.string.t_search_your_indexers_and_stream_straight))
+        page(getString(R.string.t_usenet), getString(R.string.t_search_your_indexers_and_stream_straight) +
+            if (DeviceLayout.phone) " " + getString(R.string.t_cast_usenet_page) else "")
         val providers = try { NewsProviders(store).load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
+        // Adding comes first in each card: "Add news provider" / "Add indexer" were the last rows, under the settings.
         val providerCard = settingsGroup(getString(R.string.t_news_providers), "library")
+        settingsRow(providerCard, "+  " + getString(R.string.t_add_news_provider), "", getString(R.string.t_pick_yours_from_the_list_or)) { chooseNewsProviderPreset() }
         if (providers.isNotEmpty()) holdHint(providerCard, getString(R.string.t_a_provider))
+        fun providerValue(provider: dev.pov.tv.data.NewsProvider) = listOfNotNull(if (provider.backup) getString(R.string.t_backup) else getString(R.string.t_main),
+            providerPingLabel(provider)).joinToString(" · ")
+        fun providerDetail(provider: dev.pov.tv.data.NewsProvider) =
+            getString(R.string.t_x_x_x_x_connections_pipeline, provider.host, provider.port, if (provider.tls) "SSL" else L10n.tr(R.string.t_no_ssl, "No SSL"), provider.connections, provider.pipelineDepth)
         linkColumns(providers.map { provider ->
-            switchSettingsRow(providerCard, provider.name, if (provider.backup) getString(R.string.t_backup) else getString(R.string.t_main),
-                getString(R.string.t_x_x_x_x_connections_pipeline, provider.host, provider.port, if (provider.tls) "SSL" else L10n.tr(R.string.t_no_ssl, "No SSL"), provider.connections, provider.pipelineDepth),
+            switchSettingsRow(providerCard, provider.name, providerValue(provider), providerDetail(provider),
                 provider.enabled, "provider-switch",
                 toggle = { saveNewsProviders(providers.map { if (it.id == provider.id) it.copy(enabled = !provider.enabled) else it }, "provider-switch:${provider.name}") },
                 menu = { newsProviderActions(provider) })
         })
-        val warm = NewsProviders.warm { store.get(it) }
-        settingsRow(providerCard, getString(R.string.t_warm_connections), if (warm == 0) getString(R.string.t_off) else "$warm",
-            getString(R.string.t_signs_in_to_your_main_provider)) {
-            val next = NewsProviders.WARM_CHOICES[(NewsProviders.WARM_CHOICES.indexOf(warm) + 1) % NewsProviders.WARM_CHOICES.size]
-            store.put(NewsProviders.WARM_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_warm_connections))
-        }
-        // Only with more than one main provider: with one, its own connection number is the limit.
-        if (providers.count { it.enabled && !it.backup } > 1) {
-            val total = NewsProviders.total { store.get(it) }
-            settingsRow(providerCard, getString(R.string.t_total_connections), if (total == 0) getString(R.string.t_auto) else "$total",
-                getString(R.string.t_total_connections_hint)) {
-                val next = NewsProviders.TOTAL_CHOICES[(NewsProviders.TOTAL_CHOICES.indexOf(total) + 1) % NewsProviders.TOTAL_CHOICES.size]
-                store.put(NewsProviders.TOTAL_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_total_connections))
+
+        // Each switched-on provider's ping (time to open a connection), measured when the page opens, kept 5 minutes.
+        val pageGeneration = generation
+        providers.filter { it.enabled }.forEach { provider ->
+            measurePing(provider.host, provider.port, pageGeneration) {
+                val row = body.findViewWithTag<ViewGroup>("provider-switch:${provider.name}") ?: return@measurePing
+                ((row.getChildAt(0) as? ViewGroup)?.getChildAt(1) as? TextView)?.let {
+                    it.text = listOf(providerValue(provider), providerDetail(provider)).filter { part -> part.isNotBlank() }.joinToString(" \u00b7 "); colorPings(it) }
             }
         }
-        // The top link's NZB downloaded while the link list is on screen, so pressing play skips that step (1–2 s).
-        val prefetch = UsenetPlayback.prefetchEnabled(store)
-        settingsRow(providerCard, getString(R.string.t_prefetch_top_nzb), if (prefetch) getString(R.string.t_on) else getString(R.string.t_off),
-            getString(R.string.t_prefetch_top_nzb_hint)) {
-            UsenetPlayback.setPrefetch(store, !prefetch); usenetPage("setting:" + getString(R.string.t_prefetch_top_nzb))
-        }
-        // Releases posted under the title in the audio language (or tagged with it) are often missing from the id search.
-        val localSearch = dev.pov.tv.data.UsenetSearch.localSearchOn(store)
-        settingsRow(providerCard, getString(R.string.t_search_audio_language), if (localSearch) getString(R.string.t_on) else getString(R.string.t_off),
-            getString(R.string.t_search_audio_language_hint)) {
-            store.put(dev.pov.tv.data.UsenetSearch.LOCAL_SEARCH, (!localSearch).toString()); usenetPage("setting:" + getString(R.string.t_search_audio_language))
-        }
-        // An article lost on every provider becomes a short glitch instead of the end of the film (5 at most per video).
-        val fillHoles = store.get(dev.pov.tv.usenet.HoleFilling.SETTING) != "false"
-        settingsRow(providerCard, getString(R.string.t_fill_missing_pieces), if (fillHoles) getString(R.string.t_on) else getString(R.string.t_off),
-            getString(R.string.t_fill_missing_pieces_hint)) {
-            store.put(dev.pov.tv.usenet.HoleFilling.SETTING, (!fillHoles).toString()); usenetPage("setting:" + getString(R.string.t_fill_missing_pieces))
-        }
-        settingsRow(providerCard, getString(R.string.t_add_news_provider), "", getString(R.string.t_pick_yours_from_the_list_or)) { chooseNewsProviderPreset() }
+        fun addIndexerRow(card: LinearLayout) = settingsRow(card, "+  " + getString(R.string.t_add_indexer), "",
+            if (providers.none { it.enabled }) getString(R.string.t_add_a_news_provider_first_indexer) else getString(R.string.t_pick_a_known_indexer_and_enter)) { chooseIndexerPreset() }
+        val indexerPings = mutableListOf<Triple<String, String, () -> String>>()
+        val indexerConfig = NewznabIndexers(store)
+        val indexers = try { indexerConfig.load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
+        // One card per priority, saying when it is searched; without priorities, one card as before.
+        val nextTier = dev.pov.tv.data.UsenetSearch.nextTierQuality(store)
+        val prioritized = indexers.map { it.priority }.distinct().size > 1 || indexers.any { it.backupOnly }
+        val levels = indexers.sortedWith(compareBy({ it.backupOnly }, { it.priority })).groupBy { if (it.backupOnly) -1 else it.priority }
+        // With priorities the indexers are several cards: adding gets its own card above them, not inside Priority 1.
+        if (prioritized) settingsGroup(getString(R.string.t_indexers), "library").let { addIndexerRow(it); holdHint(it, getString(R.string.t_an_indexer)) }
+        linkColumns(levels.entries.flatMapIndexed { index, (level, group) ->
+            val title = when {
+                !prioritized -> getString(R.string.t_indexers)
+                level == -1 -> L10n.tr(R.string.t_indexers_backup_heading, "Backup · only if nothing was found above")
+                index == 0 -> L10n.tr(R.string.t_indexers_first_heading, "Priority %1\$s · searched first, all together", level)
+                else -> L10n.tr(R.string.t_indexers_next_heading, "Priority %1\$s · together, only if the ones above find %2\$s", level, nextTierShortfall(nextTier))
+            }
+            val card = settingsGroup(title, "library")
+            if (index == 0 && !prioritized) { addIndexerRow(card); holdHint(card, getString(R.string.t_an_indexer)) }
+            group.map { indexer ->
+                val host = if (EasynewsIndexer.isEasynews(indexer)) getString(R.string.eni_row_detail) else runCatching { java.net.URI(indexer.url).host }.getOrNull().orEmpty()
+                val today = indexerConfig.searchesToday(indexer.id)
+                val limit = if (indexer.dailyLimit > 0) L10n.tr(R.string.t_x_of_x_searches_today, "%1\$s of %2\$s searches today", today, indexer.dailyLimit) else ""
+                val grabs = if (indexer.dailyGrabLimit > 0) L10n.tr(R.string.t_x_of_x_grabs_today, "%1\$s of %2\$s grabs today", indexerConfig.grabsToday(indexer.id), indexer.dailyGrabLimit) else ""
+                val usage = indexerConfig.usage(indexer.id).takeIf { it.isNotBlank() }?.let { getString(R.string.t_today_x, it) }.orEmpty()
+                // Search time, as Source providers show it ("avg 1.2 s", "late 2× in a row").
+                val speed = SourceSearchPreferences(this).speedLabel(if (indexer.id == "easynews") "easynews" else "indexer:${indexer.id}")
+                val pingable = !EasynewsIndexer.isEasynews(indexer) && indexer.enabled
+                fun value() = listOfNotNull(host, hostPort(indexer.url)?.takeIf { pingable }?.let { (h, port) -> pingLabel(h, port) }).joinToString(" · ")
+                val rest = listOf(speed, limit, grabs, usage).filter { it.isNotBlank() }.joinToString(" · ")
+                if (pingable) indexerPings += Triple("indexer-switch:${indexer.name}", indexer.url) { listOf(value(), rest).filter(String::isNotBlank).joinToString(" \u00b7 ") }
+                switchSettingsRow(card, indexer.name, value(), listOf(speed, limit, grabs, usage).filter { it.isNotBlank() }.joinToString(" · "),
+                    indexer.enabled, "indexer-switch",
+                    toggle = { saveIndexers(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "indexer-switch:${indexer.name}") },
+                    menu = { indexerActions(indexer) })
+            }
+        })
+        pingIndexerRows(indexerPings)
+        if (indexers.isEmpty()) addIndexerRow(settingsGroup(getString(R.string.t_indexers), "library"))
+
+        // How Usenet links play: where from, and the connection settings.
+        val streamCard = settingsGroup(getString(R.string.rg_streaming), "library")
         // Play Usenet links with (TorBox and Deepbrid are experimental): the news providers, TorBox (Pro) or Deepbrid.
         fun routeLabel(value: String) = when (value) {
             dev.pov.tv.data.UsenetRoute.TORBOX -> getString(R.string.t_torbox_usenet)
             dev.pov.tv.data.UsenetRoute.DEEPBRID -> getString(R.string.t_deepbrid_usenet)
             else -> getString(R.string.t_your_news_providers)
         }
-        settingsRow(providerCard, getString(R.string.t_play_usenet_links_with), routeLabel(dev.pov.tv.data.UsenetRoute.get(store)),
+        settingsRow(streamCard, getString(R.string.t_play_usenet_links_with), routeLabel(dev.pov.tv.data.UsenetRoute.get(store)),
             getString(R.string.t_torbox_usenet_hint)) {
             val choices = dev.pov.tv.data.UsenetRoute.CHOICES
             AlertDialog.Builder(this).setTitle(getString(R.string.t_play_usenet_links_with))
@@ -10392,47 +10639,40 @@ class MainActivity : Activity() {
                     dialog.dismiss(); usenetPage("setting:" + getString(R.string.t_play_usenet_links_with))
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
-
-        val indexerConfig = NewznabIndexers(store)
-        val indexers = try { indexerConfig.load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
-        // One card per priority, saying when it is searched; without priorities, one card as before.
-        val nextTier = dev.pov.tv.data.UsenetSearch.nextTierQuality(store)
-        val prioritized = indexers.map { it.priority }.distinct().size > 1 || indexers.any { it.backupOnly }
-        val levels = indexers.sortedWith(compareBy({ it.backupOnly }, { it.priority })).groupBy { if (it.backupOnly) -1 else it.priority }
-        var indexerCard: LinearLayout? = null
-        linkColumns(levels.entries.flatMapIndexed { index, (level, group) ->
-            val title = when {
-                !prioritized -> getString(R.string.t_indexers)
-                level == -1 -> L10n.tr(R.string.t_indexers_backup_heading, "Backup · only if nothing was found above")
-                index == 0 -> L10n.tr(R.string.t_indexers_first_heading, "Priority %1\$s · searched first, all together", level)
-                else -> L10n.tr(R.string.t_indexers_next_heading, "Priority %1\$s · together, only if the ones above find %2\$s", level, nextTierShortfall(nextTier))
+        // Only with more than one main provider: with one, its own connection number is the limit.
+        if (providers.count { it.enabled && !it.backup } > 1) {
+            val total = NewsProviders.total { store.get(it) }
+            settingsRow(streamCard, getString(R.string.t_total_connections), if (total == 0) getString(R.string.t_auto) else "$total",
+                getString(R.string.t_total_connections_hint)) {
+                val next = NewsProviders.TOTAL_CHOICES[(NewsProviders.TOTAL_CHOICES.indexOf(total) + 1) % NewsProviders.TOTAL_CHOICES.size]
+                store.put(NewsProviders.TOTAL_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_total_connections))
             }
-            val card = settingsGroup(title, "library")
-            if (index == 0) { holdHint(card, getString(R.string.t_an_indexer)); indexerCard = card }
-            group.map { indexer ->
-                val host = if (EasynewsIndexer.isEasynews(indexer)) getString(R.string.eni_row_detail) else runCatching { java.net.URI(indexer.url).host }.getOrNull().orEmpty()
-                val today = indexerConfig.searchesToday(indexer.id)
-                val limit = if (indexer.dailyLimit > 0) L10n.tr(R.string.t_x_of_x_searches_today, "%1\$s of %2\$s searches today", today, indexer.dailyLimit) else ""
-                val grabs = if (indexer.dailyGrabLimit > 0) L10n.tr(R.string.t_x_of_x_grabs_today, "%1\$s of %2\$s grabs today", indexerConfig.grabsToday(indexer.id), indexer.dailyGrabLimit) else ""
-                val usage = indexerConfig.usage(indexer.id).takeIf { it.isNotBlank() }?.let { getString(R.string.t_today_x, it) }.orEmpty()
-                switchSettingsRow(card, indexer.name, host, listOf(limit, grabs, usage).filter { it.isNotBlank() }.joinToString(" · "),
-                    indexer.enabled, "indexer-switch",
-                    toggle = { saveIndexers(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "indexer-switch:${indexer.name}") },
-                    menu = { indexerActions(indexer) })
-            }
-        })
-        val optionsCard = if (prioritized || indexerCard == null) settingsGroup(L10n.tr(R.string.t_indexer_search_order, "Indexer search order"), "library") else indexerCard!!
-        settingsRow(optionsCard, L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"), nextTierLabel(nextTier),
-            L10n.tr(R.string.t_priority_how_it_works, "Hold an indexer to set its priority. Lower numbers are searched first; indexers with the same number are searched together. Backup indexers run only when nothing was found.")) {
-            val choices = dev.pov.tv.data.UsenetSearch.NEXT_TIER_CHOICES
-            store.put(dev.pov.tv.data.UsenetSearch.NEXT_TIER_QUALITY, choices[(choices.indexOf(nextTier) + 1) % choices.size].toString())
-            usenetPage("setting:" + L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"))
         }
-        val indexerOptions = optionsCard
+        val warm = NewsProviders.warm { store.get(it) }
+        settingsRow(streamCard, getString(R.string.t_warm_connections), if (warm == 0) getString(R.string.t_off) else "$warm",
+            getString(R.string.t_signs_in_to_your_main_provider)) {
+            val next = NewsProviders.WARM_CHOICES[(NewsProviders.WARM_CHOICES.indexOf(warm) + 1) % NewsProviders.WARM_CHOICES.size]
+            store.put(NewsProviders.WARM_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_warm_connections))
+        }
+        // The top link's NZB downloaded while the link list is on screen, so pressing play skips that step (1–2 s).
+        val prefetch = UsenetPlayback.prefetchEnabled(store)
+        settingsRow(streamCard, getString(R.string.t_prefetch_top_nzb), if (prefetch) getString(R.string.t_on) else getString(R.string.t_off),
+            getString(R.string.t_prefetch_top_nzb_hint)) {
+            UsenetPlayback.setPrefetch(store, !prefetch); usenetPage("setting:" + getString(R.string.t_prefetch_top_nzb))
+        }
+        // An article lost on every provider becomes a short glitch instead of the end of the film (5 at most per video).
+        val fillHoles = store.get(dev.pov.tv.usenet.HoleFilling.SETTING) != "false"
+        settingsRow(streamCard, getString(R.string.t_fill_missing_pieces), if (fillHoles) getString(R.string.t_on) else getString(R.string.t_off),
+            getString(R.string.t_fill_missing_pieces_hint)) {
+            store.put(dev.pov.tv.usenet.HoleFilling.SETTING, (!fillHoles).toString()); usenetPage("setting:" + getString(R.string.t_fill_missing_pieces))
+        }
+
+        // How indexers are searched. (Usenet stats has its own row under Settings → Sources.)
+        val searchCard = settingsGroup(getString(R.string.t_search), "library")
         // Usenet as a fallback: off, or searched only when the other links have nothing (at all, or at 4K / 1080p / 720p).
         val fallbackOnly = dev.pov.tv.data.UsenetSearch.fallbackOnly(store)
         val fallbackQuality = dev.pov.tv.data.UsenetSearch.fallbackQuality(store)
-        settingsRow(indexerOptions, getString(R.string.t_usenet_fallback), if (fallbackOnly) nextTierLabel(fallbackQuality) else getString(R.string.t_off),
+        settingsRow(searchCard, getString(R.string.t_usenet_fallback), if (fallbackOnly) nextTierLabel(fallbackQuality) else getString(R.string.t_off),
             getString(R.string.t_usenet_fallback_hint),
             status = fallbackOnly) {
             // Off → nothing found → no 4K → no 1080p → no 720p → off.
@@ -10442,12 +10682,18 @@ class MainActivity : Activity() {
             else { store.put(dev.pov.tv.data.UsenetSearch.FALLBACK_ONLY, "true"); store.put(dev.pov.tv.data.UsenetSearch.FALLBACK_QUALITY, next.toString()) }
             usenetPage("setting:" + getString(R.string.t_usenet_fallback))
         }
-        settingsRow(indexerOptions, getString(R.string.t_add_indexer), "", if (providers.none { it.enabled }) getString(R.string.t_add_a_news_provider_first_indexer)
-            else getString(R.string.t_pick_a_known_indexer_and_enter)) { chooseIndexerPreset() }
-
-        // How each indexer's releases and each provider have done lately (kept on this device only).
-        val statsCard = settingsGroup(getString(R.string.us_title), "library")
-        settingsRow(statsCard, getString(R.string.us_title), "", getString(R.string.us_row_hint)) { navigate { usenetStatsPage() } }
+        // Releases posted under the title in the audio language (or tagged with it) are often missing from the id search.
+        val localSearch = dev.pov.tv.data.UsenetSearch.localSearchOn(store)
+        settingsRow(searchCard, getString(R.string.t_search_audio_language), if (localSearch) getString(R.string.t_on) else getString(R.string.t_off),
+            getString(R.string.t_search_audio_language_hint)) {
+            store.put(dev.pov.tv.data.UsenetSearch.LOCAL_SEARCH, (!localSearch).toString()); usenetPage("setting:" + getString(R.string.t_search_audio_language))
+        }
+        if (indexers.size > 1) settingsRow(searchCard, L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"), nextTierLabel(nextTier),
+            L10n.tr(R.string.t_priority_how_it_works, "Hold an indexer to set its priority. Lower numbers are searched first; indexers with the same number are searched together. Backup indexers run only when nothing was found.")) {
+            val choices = dev.pov.tv.data.UsenetSearch.NEXT_TIER_CHOICES
+            store.put(dev.pov.tv.data.UsenetSearch.NEXT_TIER_QUALITY, choices[(choices.indexOf(nextTier) + 1) % choices.size].toString())
+            usenetPage("setting:" + L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"))
+        }
 
         val headerCard = settingsGroup(getString(R.string.t_indexer_headers), "library")
         val checked = store.get(UsenetHeaders.CHECKED).toLongOrNull()
@@ -11264,7 +11510,15 @@ class MainActivity : Activity() {
         val nextTier = TorznabIndexers.nextTierQuality { store.get(it) }
         val prioritized = indexers.map { it.priority }.distinct().size > 1 || indexers.any { it.backupOnly }
         val levels = indexers.sortedWith(compareBy({ it.backupOnly }, { it.priority })).groupBy { if (it.backupOnly) -1 else it.priority }
-        var firstCard: LinearLayout? = null
+        // The first card starts with adding (it was the last row, under the options), then all on / off right above the list.
+        val pinged = mutableListOf<Triple<String, String, () -> String>>()
+        val hasProwlarr = indexers.any { dev.pov.tv.data.ProwlarrSync.serverOf(it) != null }
+        fun topRows(card: LinearLayout) {
+            settingsRow(card, "+  " + getString(R.string.tz_add), "", getString(R.string.tz_add_desc)) { chooseTorznabKind() }
+            if (indexers.size > 1) allOnOff(card, indexers.count { it.enabled }, indexers.size, "torznab-all") { on -> saveTorznab(indexers.map { it.copy(enabled = on) }, "torznab-all-" + if (on) "on" else "off") }
+        }
+        // With priorities the list is several cards: adding and all on / off get their own card above them.
+        if (prioritized) topRows(settingsGroup(getString(R.string.t_indexers), "library"))
         linkColumns(levels.entries.flatMapIndexed { index, (level, group) ->
             val title = when {
                 !prioritized -> getString(R.string.t_indexers)
@@ -11273,17 +11527,22 @@ class MainActivity : Activity() {
                 else -> L10n.tr(R.string.t_indexers_next_heading, "Priority %1\$s · together, only if the ones above find %2\$s", level, nextTierShortfall(nextTier))
             }
             val card = settingsGroup(title, "library")
-            if (index == 0) { holdHint(card, getString(R.string.t_an_indexer)); firstCard = card }
+            if (index == 0) { if (!prioritized) topRows(card); holdHint(card, getString(R.string.t_an_indexer)) }
             group.map { indexer ->
                 val host = runCatching { java.net.URI(indexer.url).host }.getOrNull().orEmpty()
-                switchSettingsRow(card, indexer.name, host, torznabKindName(indexer.kind), indexer.enabled, "torznab-switch",
+                fun value() = listOfNotNull(host, hostPort(indexer.url)?.takeIf { indexer.enabled }?.let { (h, port) -> pingLabel(h, port) }).joinToString(" · ")
+                val more = listOf(torznabKindName(indexer.kind), SourceSearchPreferences(this).speedLabel("torznab:${indexer.id}")).filter(String::isNotBlank).joinToString(" · ")
+                if (indexer.enabled) pinged += Triple("torznab-switch:${indexer.name}", indexer.url) { listOf(value(), more).filter(String::isNotBlank).joinToString(" \u00b7 ") }
+                switchSettingsRow(card, indexer.name, value(), more, indexer.enabled, "torznab-switch",
                     toggle = { saveTorznab(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "torznab-switch:${indexer.name}") },
                     menu = { torznabActions(indexer) })
             }
         })
-        val options = if (prioritized || firstCard == null) settingsGroup(L10n.tr(R.string.t_indexer_search_order, "Indexer search order"), "library") else firstCard!!
+        if (indexers.isEmpty()) topRows(settingsGroup(getString(R.string.t_indexers), "library"))
+        // How the indexers are searched.
+        val options = settingsGroup(getString(R.string.t_search), "library")
         val nextLabel = L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when")
-        settingsRow(options, nextLabel, nextTierLabel(nextTier),
+        if (indexers.size > 1) settingsRow(options, nextLabel, nextTierLabel(nextTier),
             L10n.tr(R.string.t_priority_how_it_works, "Hold an indexer to set its priority. Lower numbers are searched first; indexers with the same number are searched together. Backup indexers run only when nothing was found.")) {
             val choices = UsenetSearch.NEXT_TIER_CHOICES
             store.put(TorznabIndexers.NEXT_TIER_QUALITY, choices[(choices.indexOf(nextTier) + 1) % choices.size].toString())
@@ -11300,13 +11559,13 @@ class MainActivity : Activity() {
             store.put(dev.pov.tv.data.TorrentFiles.SETTING, (!lookupOn).toString())
             torznabPage("setting:" + getString(R.string.tz_private_links))
         }
-        if (indexers.any { dev.pov.tv.data.ProwlarrSync.serverOf(it) != null })
-            settingsRow(options, getString(R.string.tz_refresh_prowlarr), "", getString(R.string.tz_refresh_prowlarr_desc)) { syncProwlarr(quiet = false) }
-        settingsRow(options, getString(R.string.tz_add), "", getString(R.string.tz_add_desc)) { chooseTorznabKind() }
+        // Prowlarr's list is brought in step whenever this page opens; this asks again now.
+        if (hasProwlarr) settingsRow(options, getString(R.string.tz_refresh_prowlarr), "", getString(R.string.tz_refresh_prowlarr_desc)) { syncProwlarr(quiet = false) }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
         // Indexers added or deleted in Prowlarr since: brought in step whenever this page opens.
-        if (focusTag == null && indexers.any { dev.pov.tv.data.ProwlarrSync.serverOf(it) != null }) syncProwlarr(quiet = true)
+        pingIndexerRows(pinged)
+        if (focusTag == null && hasProwlarr) syncProwlarr(quiet = true)
     }
 
     /** Matches the Torznab indexers to their Prowlarr servers; [quiet] (page opened) says something only when it changed them. */
@@ -11617,30 +11876,52 @@ class MainActivity : Activity() {
                 settingsRow(card, getString(R.string.t_backup_server), java.net.URI(cloud.server).host.orEmpty(),
                     getString(R.string.t_where_backups_are_kept_change_it)) { accountDialogs.backupServer() }
             } else {
-                settingsRow(card, getString(R.string.t_signed_in), cloud.email, getString(R.string.t_debrid_keys_add_ons_and_logins), status = true) {}
-                settingsToggle(card, getString(R.string.t_automatic_backup), getString(R.string.t_backs_up_when_you_leave_the), cloud.autoBackup) { on ->
-                    cloud.autoBackup = on; if (on) accountDialogs.backupNow()
-                }
-                val last = cloud.lastBackup
-                settingsRow(card, getString(R.string.t_back_up_now), if (last > 0) getString(R.string.t_last_x, android.text.format.DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(), 60_000)) else getString(R.string.t_never)) {
-                    accountDialogs.backupNow()
-                }
-                settingsRow(card, getString(R.string.t_change_password)) { accountDialogs.changePassword() }
-                settingsRow(card, getString(R.string.t_sign_out), "", getString(R.string.t_this_device_keeps_its_settings_and)) { accountDialogs.signOut() }
-                settingsRow(card, getString(R.string.t_delete_account), danger = true) { accountDialogs.deleteAccount() }
+                settingsRow(card, getString(R.string.t_signed_in), cloud.email, getString(R.string.rg_account_row_hint), status = true) { navigate { nabrioAccountPage() } }
             }
+            trackingSettings()
+            infoServices()
+            subtitleServices(settingsGroup(getString(R.string.rg_subtitle_services), "series"))
                 }
                 "home" -> {
-            val home = settingsGroup(getString(R.string.t_home_appearance), "home")
-            settingsRow(home, getString(R.string.t_language), AppLanguage.label(this, getString(R.string.t_device_language)), getString(R.string.t_the_language_of_menus_and_settings)) { chooseLanguage() }
+            // Home & Display: the app's languages first, then what Home shows, then cards and posters.
+            val langs = settingsGroup(getString(R.string.rg_language_region), "series")
+            settingsRow(langs, getString(R.string.rg_app_language), AppLanguage.label(this, getString(R.string.t_device_language)), getString(R.string.t_the_language_of_menus_and_settings)) { chooseLanguage() }
+            if (store.get(TMDB_KEY).isNotBlank()) settingsRow(langs, getString(R.string.t_metadata_language),
+                dev.pov.tv.data.MetadataLanguage.name(store.get(dev.pov.tv.data.MetadataLanguage.KEY)) ?: getString(R.string.t_same_as_app_language),
+                getString(R.string.t_titles_and_descriptions_from_tmdb_in)) { chooseMetadataLanguage() }
+            settingsRow(langs, getString(R.string.t_cinema_country), countryName(tmdbRegion()), getString(R.string.t_used_for_now_playing_in_cinemas)) {
+                val countries = java.util.Locale.getISOCountries().map { it to countryName(it) }.sortedBy { it.second }
+                AlertDialog.Builder(this).setTitle(getString(R.string.t_now_playing_in_cinemas_country))
+                    .setSingleChoiceItems(countries.map { it.second }.toTypedArray(), countries.indexOfFirst { it.first == tmdbRegion() }) { dialog, index ->
+                        store.put(TMDB_REGION, countries[index].first); dialog.dismiss(); refreshSettings()
+                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
+            }
+            val home = settingsGroup(getString(R.string.rg_home_group), "home")
+            settingsRow(home, getString(R.string.t_home_rows), "", getString(R.string.t_reorder_or_hide_the_rows_after)) { navigate { homeRowsPage() } }
+            // Trailers in other languages: one press from Settings, right above the Trailers page.
+            settingsRow(home, getString(R.string.t_trailer_language), TrailerLanguage.label(this), getString(R.string.t_trailer_language_hint)) {
+                showTrailerLanguageDialog(this) { dialog, code ->
+                    TrailerLanguage.set(this, code); heroTrailer?.stop(); dialog.dismiss(); refreshSettings()
+                }
+            }
             settingsRow(home, getString(R.string.t_trailers), if (!heroTrailersEnabled()) getString(R.string.t_off) else listOf(getString(R.string.t_on), if (heroTrailerSoundEnabled()) getString(R.string.t_sound_on) else "muted", if (heroTrailerHighQuality()) getString(R.string.t_high_quality) else getString(R.string.t_standard_quality)).plus(listOfNotNull(TrailerLanguage.get(this).takeIf { it.isNotEmpty() }?.let { TrailerLanguage.label(this, it) })).joinToString(" · "),
                     getString(if (DeviceLayout.phone) R.string.t_trailers_phone_settings else R.string.t_trailers_on_details_pages_and_focused)) { navigate { playbackPage("trailers") } }
+            settingsToggle(home, getString(R.string.t_resume_cards), getString(R.string.t_continue_watching_as_wide_cards_with),
+                store.get(RESUME_CARDS) != "false") { on -> store.put(RESUME_CARDS, on.toString()) }
+            settingsToggle(home, getString(R.string.t_up_next_on_home), getString(R.string.t_up_next_on_home_hint),
+                upNextOnHome()) { on -> store.put(UP_NEXT_HOME, on.toString()) }
+            if (DeviceLayout.tv) settingsToggle(home, getString(R.string.t_solid_menu), getString(R.string.t_solid_menu_hint),
+                store.get(SOLID_MENU) == "true") { on -> store.put(SOLID_MENU, on.toString()) }
             if (DeviceLayout.tv) {
                 settingsToggle(home, getString(R.string.t_tv_home_continue_watching), getString(R.string.t_show_resume_cards_on_supported_tv), TvContinueWatching.enabled(this)) { enabled ->
                     TvContinueWatching.setEnabled(this,enabled)
                 }
             }
-            settingsRow(home, getString(R.string.t_cast_crew_cards), if (roundCast()) getString(R.string.t_round) else getString(R.string.t_large_portraits),
+            val looks = settingsGroup(getString(R.string.rg_cards_posters), "home")
+            settingsRow(looks, getString(R.string.cs_title), cardShapeLabel(), getString(R.string.cs_row_detail)) { chooseCardShape() }
+            settingsRow(looks, getString(R.string.ps_title), posterServiceLabel(), getString(R.string.ps_row_detail)) { choosePosterService() }
+            settingsRow(looks, getString(R.string.pq_title), posterQualityLabel(), getString(R.string.pq_row_detail)) { choosePosterQuality() }
+            settingsRow(looks, getString(R.string.t_cast_crew_cards), if (roundCast()) getString(R.string.t_round) else getString(R.string.t_large_portraits),
                 getString(R.string.t_how_the_cast_and_crew_look)) {
                 val styles = listOf("large" to getString(R.string.t_large_portraits), "round" to getString(R.string.t_round))
                 AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_crew_cards))
@@ -11648,93 +11929,18 @@ class MainActivity : Activity() {
                         store.put(CAST_STYLE, styles[index].first); dialog.dismiss(); refreshSettings()
                     }.setNegativeButton(getString(R.string.t_cancel), null).show()
             }
-            val tmdbKey = store.get(TMDB_KEY)
-            settingsRow(home, "TMDB", if (tmdbKey.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
-                getString(R.string.t_your_own_free_tmdb_key_adds),
-                status = tmdbKey.isNotBlank()) {
-                inputSetting(getString(R.string.t_tmdb_api_key), getString(R.string.t_tmdb_api_key_or_api_read), "", secret = true, openKeyboardOnCenter = DeviceLayout.tv) { key ->
-                    load(generation, { TmdbCatalog(this, key, tmdbRegion()).validate() }) { store.put(TMDB_KEY, key); toast(getString(R.string.t_tmdb_connected_home_now_uses_tmdb)); refreshSettings() }
-                }
-            }
-            val tvdbKey = store.get(TVDB_KEY)
-            settingsRow(home, "TVDB", if (tvdbKey.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
-                getString(R.string.t_your_own_tvdb_key_gives_shows),
-                status = tvdbKey.isNotBlank()) {
-                inputSetting(getString(R.string.t_tvdb_api_key), getString(R.string.t_tvdb_api_key_thetvdb_com_account), "", secret = true) { key ->
-                    load(generation, { TvdbApi(this, key).validate() }) { store.put(TVDB_KEY, key); forgetDetails(); toast(getString(R.string.t_tvdb_connected_show_pages_now_use)); refreshSettings() }
-                }
-            }
-            val mdbKey = store.get(dev.pov.tv.data.MdbListRatings.KEY)
-            settingsRow(home, "MDBList", if (mdbKey.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
-                getString(R.string.mdb_row_detail), status = mdbKey.isNotBlank()) {
-                inputSetting(getString(R.string.mdb_key_title), getString(R.string.mdb_key_hint), "", secret = true) { key ->
-                    load(generation, { dev.pov.tv.data.MdbListRatings().validate(key) }) {
-                        store.put(dev.pov.tv.data.MdbListRatings.KEY, key.trim()); mdbRatings.evictAll(); toast(getString(R.string.mdb_connected)); refreshSettings()
-                    }
-                }
-            }
-            val ai = aiSetup()
-            settingsRow(home, getString(R.string.ai_title),
-                ai?.let { "${if (it.provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) getString(R.string.ai_custom) else it.provider.label} · ${it.model}" } ?: getString(R.string.t_not_set),
-                getString(R.string.ai_row_detail), status = ai != null) { chooseAiSearch() }
-            if (tvdbKey.isNotBlank()) settingsToggle(home, getString(R.string.t_use_tvdb_for_shows), getString(R.string.t_seasons_episode_titles_stills_and_synopses),
-                store.get(TVDB_SHOWS) != "false", contentLabel = getString(R.string.t_use_tvdb_for_shows)) { on -> store.put(TVDB_SHOWS, on.toString()); forgetDetails() }
-            settingsRow(home, getString(R.string.t_search_and_details), metadataSource?.name ?: MetadataSource.fromJson(store.get(MetadataSource.KEY))?.let { getString(R.string.t_cinemeta_x_off, it.name) } ?: getString(R.string.t_cinemeta),
-                getString(R.string.t_use_one_of_your_catalog_add)) { chooseMetadataSource() }
-            if (tmdbKey.isNotBlank()) settingsRow(home, getString(R.string.t_metadata_language),
-                dev.pov.tv.data.MetadataLanguage.name(store.get(dev.pov.tv.data.MetadataLanguage.KEY)) ?: getString(R.string.t_same_as_app_language),
-                getString(R.string.t_titles_and_descriptions_from_tmdb_in)) { chooseMetadataLanguage() }
-            settingsRow(home, getString(R.string.ps_title), posterServiceLabel(), getString(R.string.ps_row_detail)) { choosePosterService() }
-            settingsRow(home, getString(R.string.pq_title), posterQualityLabel(), getString(R.string.pq_row_detail)) { choosePosterQuality() }
-            settingsRow(home, getString(R.string.cs_title), cardShapeLabel(), getString(R.string.cs_row_detail)) { chooseCardShape() }
-            settingsRow(home, getString(R.string.t_cinema_country), countryName(tmdbRegion()), getString(R.string.t_used_for_now_playing_in_cinemas)) {
-                val countries = java.util.Locale.getISOCountries().map { it to countryName(it) }.sortedBy { it.second }
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_now_playing_in_cinemas_country))
-                    .setSingleChoiceItems(countries.map { it.second }.toTypedArray(), countries.indexOfFirst { it.first == tmdbRegion() }) { dialog, index ->
-                        store.put(TMDB_REGION, countries[index].first); dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            settingsRow(home, getString(R.string.t_home_rows), "", getString(R.string.t_reorder_or_hide_the_rows_after)) { navigate { homeRowsPage() } }
-            settingsToggle(home, getString(R.string.t_resume_cards), getString(R.string.t_continue_watching_as_wide_cards_with),
-                store.get(RESUME_CARDS) != "false") { on -> store.put(RESUME_CARDS, on.toString()) }
-            settingsToggle(home, getString(R.string.t_up_next_on_home), getString(R.string.t_up_next_on_home_hint),
-                upNextOnHome()) { on -> store.put(UP_NEXT_HOME, on.toString()) }
-            if (tmdbKey.isNotBlank()) settingsRow(home, getString(R.string.t_remove_tmdb_key), danger = true) {
-                confirm(getString(R.string.t_remove_your_tmdb_key_home_will)) { store.remove(TMDB_KEY); refreshSettings() }
-            }
-            if (mdbKey.isNotBlank()) settingsRow(home, getString(R.string.mdb_remove), danger = true) {
-                confirm(getString(R.string.mdb_remove_confirm)) { store.remove(dev.pov.tv.data.MdbListRatings.KEY); mdbRatings.evictAll(); refreshSettings() }
-            }
-            if (ai != null) settingsRow(home, getString(R.string.ai_remove), danger = true) {
-                confirm(getString(R.string.ai_remove_confirm)) {
-                    listOf(dev.pov.tv.data.AiSearch.PROVIDER_KEY, dev.pov.tv.data.AiSearch.SECRET_KEY, dev.pov.tv.data.AiSearch.MODEL_KEY,
-                        dev.pov.tv.data.AiSearch.ADDRESS_KEY).forEach(store::remove)
-                    searchAi = false; aiSearchCache.clear(); refreshSettings()
-                }
-            }
-            if (tvdbKey.isNotBlank()) settingsRow(home, getString(R.string.t_remove_tvdb_key), danger = true) {
-                confirm(getString(R.string.t_remove_your_tvdb_key_shows_will)) { store.remove(TVDB_KEY); forgetDetails(); refreshSettings() }
-            }
                 }
                 "playback" -> {
-            val playback = settingsGroup(getString(R.string.t_playback), "nowplaying")
-            // Playback opens three short pages instead of one long list of switches.
-            settingsRow(playback, getString(R.string.t_links_sorting), SourceSortPreferences(this).label,
-                getString(R.string.t_sort_order_badge_style_compact_list)) { navigate { playbackPage("links") } }
+            // Starting a video first, then the player's own settings in short groups (once a page of their own).
+            val playback = settingsGroup(getString(R.string.rg_starting), "nowplaying")
             val autoplaySearch = SourceSearchPreferences(this)
             val autoplayMode = autoplaySearch.mode(store.get(AUTOPLAY_FIRST) == "true")
             val autoplayOn = autoplayMode != SourceSearchPreferences.OFF
             settingsRow(playback, getString(R.string.t_auto_play), if (!autoplayOn) getString(R.string.t_off) else if (store.get(AUTOPLAY_LIMIT_ON) == "true") getString(R.string.t_x_up_to_x_mbps, autoplaySearch.modeLabel(autoplayMode), autoplayMaxMbps()) else autoplaySearch.modeLabel(autoplayMode),
                 getString(R.string.t_auto_play_the_first_link_its)) { navigate { playbackPage("autoplay") } }
-            settingsRow(playback, getString(R.string.t_player), if (MiniPlayerPreferences(this).enabled) getString(R.string.t_mini_player_on) else getString(R.string.t_mini_player_off),
-                getString(R.string.t_mini_player_skip_buttons_seek_previews)) { navigate { playbackPage("player") } }
-            fun connectionsLabel(count: Int) = if (count == 4) getString(R.string.t_connections_x_default, count) else getString(R.string.t_connections_x, count)
-            settingsRow(playback, getString(R.string.t_connections_per_video), connectionsLabel(PlaybackConnections.count(this)), getString(R.string.t_connections_per_video_hint)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_connections_per_video))
-                    .setSingleChoiceItems(PlaybackConnections.CHOICES.map(::connectionsLabel).toTypedArray(), PlaybackConnections.CHOICES.indexOf(PlaybackConnections.count(this))) { dialog, index ->
-                        PlaybackConnections.set(this, PlaybackConnections.CHOICES[index]); dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
+            settingsRow(playback, getString(R.string.t_links_sorting), SourceSortPreferences(this).label,
+                getString(R.string.t_sort_order_badge_style_compact_list)) { navigate { playbackPage("links") } }
+            playerSettings()
                 }
                 "captions" -> {
             // Two cards: audio, then subtitles, each with its own English fallback.
@@ -11781,36 +11987,49 @@ class MainActivity : Activity() {
                 getString(R.string.t_font_size_text_and_outline_colors)) {
                 navigate { subtitleStylePage() }
             }
-            val wyzie = store.get(InAppPlaybackSession.WYZIE_KEY)
-            settingsRow(captions, getString(R.string.t_wyzie_subs), if (wyzie.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
-                getString(R.string.t_optional_your_own_free_wyzie_key), status = wyzie.isNotBlank()) {
-                inputSetting(getString(R.string.t_wyzie_subs_api_key), getString(R.string.t_paste_your_free_wyzie_key), "", secret = true) { key ->
-                    store.put(InAppPlaybackSession.WYZIE_KEY, key.trim()); toast(getString(R.string.t_wyzie_subs_added)); refreshSettings()
-                }
-            }
-            if (wyzie.isNotBlank()) settingsRow(captions, getString(R.string.t_remove_wyzie_key), danger = true) {
-                confirm(getString(R.string.t_remove_your_wyzie_subs_key)) { store.remove(InAppPlaybackSession.WYZIE_KEY); refreshSettings() }
-            }
-            val subdl = store.get(InAppPlaybackSession.SUBDL_KEY)
-            settingsRow(captions, getString(R.string.t_subdl), if (subdl.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
-                getString(R.string.t_optional_your_own_free_subdl_key),
-                status = subdl.isNotBlank()) {
-                inputSetting(getString(R.string.t_subdl_api_key), getString(R.string.t_paste_your_free_subdl_key), "", secret = true) { key ->
-                    store.put(InAppPlaybackSession.SUBDL_KEY, key.trim()); toast(getString(R.string.t_subdl_added)); refreshSettings()
-                }
-            }
-            if (subdl.isNotBlank()) settingsRow(captions, getString(R.string.t_remove_subdl_key), danger = true) {
-                confirm(getString(R.string.t_remove_your_subdl_key)) { store.remove(InAppPlaybackSession.SUBDL_KEY); refreshSettings() }
-            }
             settingsRow(captions, getString(R.string.t_subtitle_position), subtitlePreferences.positionLabel) {
                 SubtitlePositionPicker.show(this, liveVideo = false,
                     changed = { InAppPlaybackSession.refreshSubtitleStyle() }, dismissed = { refreshSettings() })
             }
                 }
                 "sources" -> {
+            val scrapers = settingsGroup(getString(R.string.rg_scrapers), "library")
+            val providerList = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
+            settingsRow(scrapers, getString(R.string.t_source_providers), if (providerList.isEmpty()) getString(R.string.t_none_added) else getString(R.string.t_x_of_x_on, providerList.count { it.enabled }, providerList.size),
+                getString(R.string.t_your_stremio_scraper_add_ons_such),
+                status = providerList.any { it.enabled }) { navigate { sourceProvidersPage() } }
+            val torznab = runCatching { TorznabIndexers(store).load() }.getOrDefault(emptyList())
+            settingsRow(scrapers, getString(R.string.tz_torznab), if (torznab.isEmpty()) getString(R.string.t_not_set_up) else getString(R.string.t_x_of_x_on, torznab.count { it.enabled }, torznab.size),
+                getString(R.string.tz_row_desc), status = torznab.any { it.enabled } && DebridServices.connected(store).isNotEmpty()) { navigate { torznabPage() } }
+            val sources = settingsGroup(getString(R.string.t_debrid_services), "library")
+            val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
+            settingsRow(sources, getString(R.string.t_debrid_services), if (linkedDebrids.isEmpty()) getString(R.string.t_none_connected) else getString(R.string.t_x_of_x_on, activeDebrids.size, linkedDebrids.size),
+                if (activeDebrids.isEmpty()) getString(R.string.t_connect_offcloud_torbox_real_debrid_and)
+                else getString(R.string.t_cached_links_play_from_x, activeDebrids.joinToString(" → ") { DebridServices.name(it) }), status = activeDebrids.isNotEmpty()) { navigate { debridServicesPage() } }
+            val mediaFlow = MediaFlowProxy(store).load()
+            settingsRow(sources, getString(R.string.t_mediaflow_proxy),
+                if (!mediaFlow.ready) getString(R.string.t_off) else getString(R.string.t_mediaflow_x_items, mediaFlow.debrid.size, mediaFlow.addons.size),
+                getString(R.string.t_mediaflow_row_desc), status = mediaFlow.ready && (mediaFlow.debrid.isNotEmpty() || mediaFlow.addons.isNotEmpty())) { navigate { mediaFlowPage() } }
+            val usenetGroup = settingsGroup(getString(R.string.t_usenet), "library")
+            val easynewsLinked = Easynews.credentials(store) != null
+            settingsRow(usenetGroup, getString(R.string.rg_easynews_row), if (!easynewsLinked) getString(R.string.t_not_connected) else if (Easynews.enabled(store)) getString(R.string.t_on) else getString(R.string.t_off),
+                getString(R.string.t_search_usenet_with_your_easynews_account),
+                status = Easynews.active(store)) { if (Easynews.credentials(store) == null) connectEasynews() else navigate { easynewsPage() } }
+            val newsOn = runCatching { NewsProviders(store).load().count { it.enabled } }.getOrDefault(0)
+            val indexersOn = runCatching { NewznabIndexers(store).load().count { it.enabled } }.getOrDefault(0)
+            settingsRow(usenetGroup, getString(R.string.t_usenet), if (newsOn == 0 && indexersOn == 0) getString(R.string.t_not_set_up) else "$newsOn ${if (newsOn == 1) "provider" else "providers"} · $indexersOn ${if (indexersOn == 1) "indexer" else "indexers"}",
+                getString(R.string.t_stream_straight_from_your_news_providers),
+                status = newsOn > 0 && indexersOn > 0) { navigate { usenetPage() } }
+            if (newsOn > 0) settingsRow(usenetGroup, getString(R.string.us_title), "", getString(R.string.us_row_hint)) { navigate { usenetStatsPage() } }
+            else settingsRow(usenetGroup, getString(R.string.us_title), getString(R.string.t_not_set_up), getString(R.string.rg_stats_setup_hint)) {
+                AlertDialog.Builder(this).setTitle(getString(R.string.us_title)).setMessage(getString(R.string.rg_stats_setup_message))
+                    .setPositiveButton(getString(R.string.rg_set_up_usenet)) { _, _ -> navigate { usenetPage() } }
+                    .setNegativeButton(getString(R.string.t_cancel), null).show()
+            }
+            p2pSettings()
             // One switch per kind of link: off hides every link of that kind and skips its searches, while the
             // services, add-ons and indexers behind it stay set up for when it is turned back on.
-            val kinds = settingsGroup(getString(R.string.t_link_types), "library")
+            val kinds = settingsGroup(getString(R.string.rg_links_to_show), "library")
             listOf(SourceKinds.DEBRID to (R.string.t_debrid_links to R.string.t_debrid_links_hint),
                 SourceKinds.USENET to (R.string.t_usenet_links to R.string.t_usenet_links_hint),
                 SourceKinds.DIRECT to (R.string.t_direct_links to R.string.t_direct_links_hint)).forEach { (kind, text) ->
@@ -11830,73 +12049,12 @@ class MainActivity : Activity() {
             settingsToggle(kinds, getString(R.string.iptv_vod_links), getString(R.string.iptv_vod_links_hint), IptvAccounts.vodOn(store)) { on ->
                 store.put(IptvAccounts.VOD_OFF, if (on) "false" else "true")
             }
-            p2pSettings()
-            val sources = settingsGroup(getString(R.string.t_sources), "library")
-            val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
-            settingsRow(sources, getString(R.string.t_debrid_services), if (linkedDebrids.isEmpty()) getString(R.string.t_none_connected) else getString(R.string.t_x_of_x_on, activeDebrids.size, linkedDebrids.size),
-                if (activeDebrids.isEmpty()) getString(R.string.t_connect_offcloud_torbox_real_debrid_and)
-                else getString(R.string.t_cached_links_play_from_x, activeDebrids.joinToString(" → ") { DebridServices.name(it) }), status = activeDebrids.isNotEmpty()) { navigate { debridServicesPage() } }
-            val mediaFlow = MediaFlowProxy(store).load()
-            settingsRow(sources, getString(R.string.t_mediaflow_proxy),
-                if (!mediaFlow.ready) getString(R.string.t_off) else getString(R.string.t_mediaflow_x_items, mediaFlow.debrid.size, mediaFlow.addons.size),
-                getString(R.string.t_mediaflow_row_desc), status = mediaFlow.ready && (mediaFlow.debrid.isNotEmpty() || mediaFlow.addons.isNotEmpty())) { navigate { mediaFlowPage() } }
-            val easynewsLinked = Easynews.credentials(store) != null
-            settingsRow(sources, getString(R.string.t_easynews), if (!easynewsLinked) getString(R.string.t_not_connected) else if (Easynews.enabled(store)) getString(R.string.t_on) else getString(R.string.t_off),
-                getString(R.string.t_search_usenet_with_your_easynews_account),
-                status = Easynews.active(store)) { easynewsActions() }
-            val newsOn = runCatching { NewsProviders(store).load().count { it.enabled } }.getOrDefault(0)
-            val indexersOn = runCatching { NewznabIndexers(store).load().count { it.enabled } }.getOrDefault(0)
-            settingsRow(sources, getString(R.string.t_usenet), if (newsOn == 0 && indexersOn == 0) getString(R.string.t_not_set_up) else "$newsOn ${if (newsOn == 1) "provider" else "providers"} · $indexersOn ${if (indexersOn == 1) "indexer" else "indexers"}",
-                getString(R.string.t_stream_straight_from_your_news_providers),
-                status = newsOn > 0 && indexersOn > 0) { navigate { usenetPage() } }
-            val torznab = runCatching { TorznabIndexers(store).load() }.getOrDefault(emptyList())
-            settingsRow(sources, getString(R.string.tz_torznab), if (torznab.isEmpty()) getString(R.string.t_not_set_up) else getString(R.string.t_x_of_x_on, torznab.count { it.enabled }, torznab.size),
-                getString(R.string.tz_row_desc), status = torznab.any { it.enabled } && activeDebrids.isNotEmpty()) { navigate { torznabPage() } }
-            val providerList = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
-            settingsRow(sources, getString(R.string.t_source_providers), if (providerList.isEmpty()) getString(R.string.t_none_added) else getString(R.string.t_x_of_x_on, providerList.count { it.enabled }, providerList.size),
-                getString(R.string.t_your_stremio_scraper_add_ons_such),
-                status = providerList.any { it.enabled }) { navigate { sourceProvidersPage() } }
                 }
-                "tracking" -> {
-            val tracking = settingsGroup(getString(R.string.t_tracking), "wetrakr")
-            settingsRow(tracking, getString(R.string.t_service), if (trackerShowsName(trackerChoice)) wetrakr.name else "", getString(R.string.t_wetrakr_trakt_or_simkl),
-                valueLogo = trackerLogo(trackerChoice)) { chooseTracker() }
-            settingsRow(tracking, getString(R.string.t_account), if (wetrakr.signedIn()) getString(R.string.t_connected) else getString(R.string.t_not_connected),
-                if (wetrakr.signedIn()) getString(R.string.t_select_to_sign_in_again) else wetrakr.relinkMessage() ?: getString(R.string.t_sign_in_with_a_code_to), status = wetrakr.signedIn()) { startWeTrakr() }
-            if (wetrakr.signedIn()) settingsToggle(tracking, getString(R.string.t_use_x, wetrakr.name), getString(R.string.t_off_keeps_you_signed_in_but),
-                wetrakr.enabled(), contentLabel = getString(R.string.t_use_x, wetrakr.name)) { on ->
-                wetrakr.setEnabled(on); wetrakrOutbox.clearPending(); remoteProgress.clear(); retainedHome = null; refreshWatched(force = on)
-            }
-            settingsToggle(tracking, getString(R.string.t_scrobbling), getString(R.string.t_automatic_playback_updates_your_library_continue),
-                wetrakr.scrobblingEnabled(), contentLabel = "${wetrakr.name} scrobbling") { on -> wetrakr.setScrobblingEnabled(on); wetrakrOutbox.clearPending() }
-            if (wetrakr.supportsLists) settingsToggle(tracking, getString(R.string.t_liked_lists_on_home), getString(R.string.t_shows_your_liked_x_lists_as, wetrakr.name),
-                store.get("wetrakr.home_liked_opt_in") == "true", contentLabel = getString(R.string.t_x_liked_lists_on_home, wetrakr.name)) { on -> store.put("wetrakr.home_liked_opt_in", on.toString()) }
-            if (wetrakr.signedIn()) settingsRow(tracking, getString(R.string.t_disconnect_x, wetrakr.name), danger = true) {
-                confirm(getString(R.string.t_disconnect_x_on_this_device, wetrakr.name)) { wetrakr.disconnect(); wetrakrOutbox.clearPending(); remoteProgress.clear(); refreshWatched(); refreshSettings() }
-            }
-            // The other services: sign in to keep their watch history too (and show their liked lists on Home).
-            Trackers.ALL.filter { it != trackerChoice }.forEach { id ->
-                val other = trackerApi(id)
-                if (!other.signedIn()) settingsRow(tracking, getString(R.string.t_connect_x, other.name), "", other.relinkMessage() ?: getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name)) {
-                    authorize(other.name, { other.startDeviceAuth() }, { other.pollDeviceAuth(it) }, cancel = { other.cancelDeviceAuth(it) })
-                } else {
-                    settingsToggle(tracking, getString(R.string.t_send_watch_history_to_x, other.name), getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name),
-                        Trackers.sendsHistory(store, id), contentLabel = getString(R.string.t_send_watch_history_to_x, other.name)) { on ->
-                        store.put(Trackers.historyKey(id), on.toString()); if (!on) trackerOutbox(id).clearPending()
-                    }
-                    settingsRow(tracking, getString(R.string.t_disconnect_x, other.name), danger = true) {
-                        confirm(getString(R.string.t_disconnect_x_on_this_device, other.name)) { other.disconnect(); trackerOutbox(id).clearPending(); retainedHome = null; refreshSettings() }
-                    }
-                }
-            }
-                }
-                "updates" -> {
+                "about" -> {
             val updates = settingsGroup(getString(R.string.t_updates), "settings")
             settingsRow(updates, getString(R.string.t_check_for_updates), "${BuildConfig.APP_NAME} ${packageManager.getPackageInfo(packageName, 0).versionName.orEmpty().removeSuffix("-rajput")}") { startActivity(Intent(this, UpdateActivity::class.java)) }
             settingsToggle(updates, getString(R.string.t_check_on_startup), getString(R.string.t_looks_for_a_newer_signed_release),
                 store.get("updates.startup") != "false", contentLabel = getString(R.string.t_check_for_updates_on_startup)) { on -> store.put("updates.startup", on.toString()) }
-                }
-                "about" -> {
             val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty().removeSuffix("-rajput")
             // The app: icon, name and version, then help and feedback, then the services it uses as a grid.
             val app = settingsGroup(getString(R.string.t_app), null, heading = false)
@@ -11987,6 +12145,287 @@ class MainActivity : Activity() {
     }
 
     /**
+     * A row for a service that needs a key: not connected, OK asks for the key; connected, OK offers Change or
+     * Remove, so no separate "Remove key" row is needed in the list.
+     */
+    private fun keyActions(title: String, connected: Boolean, change: () -> Unit, remove: () -> Unit) {
+        if (!connected) { change(); return }
+        AlertDialog.Builder(this).setTitle(title)
+            .setItems(arrayOf(getString(R.string.rg_change), getString(R.string.rg_remove))) { _, which -> if (which == 0) change() else remove() }
+            .setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** Settings → Account & Services → the signed-in Nabrio account: backup, password, sign out, delete. */
+    private fun nabrioAccountPage() {
+        current = { nabrioAccountPage() }
+        destination = "settings"; refreshNavigation()
+        // Signed out from here (or the account deleted): back to the Account & Services tab.
+        if (!cloud.signedIn) { settings(); return }
+        page(getString(R.string.t_x_account_backup, BuildConfig.APP_SHORT), cloud.email)
+        val card = settingsGroup(getString(R.string.t_x_account_backup, BuildConfig.APP_SHORT), "account")
+        settingsRow(card, getString(R.string.t_signed_in), cloud.email, getString(R.string.t_debrid_keys_add_ons_and_logins), status = true) {}
+        settingsToggle(card, getString(R.string.t_automatic_backup), getString(R.string.t_backs_up_when_you_leave_the), cloud.autoBackup) { on ->
+            cloud.autoBackup = on; if (on) accountDialogs.backupNow()
+        }
+        val last = cloud.lastBackup
+        settingsRow(card, getString(R.string.t_back_up_now), if (last > 0) getString(R.string.t_last_x, android.text.format.DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(), 60_000)) else getString(R.string.t_never)) {
+            accountDialogs.backupNow()
+        }
+        settingsRow(card, getString(R.string.t_change_password)) { accountDialogs.changePassword() }
+        settingsRow(card, getString(R.string.t_sign_out), "", getString(R.string.t_this_device_keeps_its_settings_and)) { accountDialogs.signOut() }
+        settingsRow(card, getString(R.string.t_delete_account), danger = true) { accountDialogs.deleteAccount() }
+    }
+
+    /** Settings → Account & Services: the trackers, in a group of their own (once a tab of their own). */
+    private fun trackingSettings() {
+        val tracking = settingsGroup(getString(R.string.t_tracking), "wetrakr")
+        settingsRow(tracking, getString(R.string.t_service), if (trackerShowsName(trackerChoice)) wetrakr.name else "", getString(R.string.t_wetrakr_trakt_or_simkl),
+            valueLogo = trackerLogo(trackerChoice)) { chooseTracker() }
+        settingsRow(tracking, getString(R.string.t_account), if (wetrakr.signedIn()) getString(R.string.t_connected) else getString(R.string.t_not_connected),
+            if (wetrakr.signedIn()) getString(R.string.t_select_to_sign_in_again) else wetrakr.relinkMessage() ?: getString(R.string.t_sign_in_with_a_code_to), status = wetrakr.signedIn()) {
+            if (!wetrakr.signedIn()) startWeTrakr()
+            else AlertDialog.Builder(this).setTitle(wetrakr.name)
+                .setItems(arrayOf(getString(R.string.rg_sign_in_again), getString(R.string.t_disconnect_x, wetrakr.name))) { _, which ->
+                    if (which == 0) startWeTrakr()
+                    else confirm(getString(R.string.t_disconnect_x_on_this_device, wetrakr.name)) { wetrakr.disconnect(); wetrakrOutbox.clearPending(); remoteProgress.clear(); refreshWatched(); refreshSettings() }
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        if (wetrakr.signedIn()) settingsToggle(tracking, getString(R.string.t_use_x, wetrakr.name), getString(R.string.t_off_keeps_you_signed_in_but),
+            wetrakr.enabled(), contentLabel = getString(R.string.t_use_x, wetrakr.name)) { on ->
+            wetrakr.setEnabled(on); wetrakrOutbox.clearPending(); remoteProgress.clear(); retainedHome = null; refreshWatched(force = on)
+        }
+        settingsToggle(tracking, getString(R.string.t_scrobbling), getString(R.string.t_automatic_playback_updates_your_library_continue),
+            wetrakr.scrobblingEnabled(), contentLabel = "${wetrakr.name} scrobbling") { on -> wetrakr.setScrobblingEnabled(on); wetrakrOutbox.clearPending() }
+        if (wetrakr.supportsLists) settingsToggle(tracking, getString(R.string.t_liked_lists_on_home), getString(R.string.t_shows_your_liked_x_lists_as, wetrakr.name),
+            store.get("wetrakr.home_liked_opt_in") == "true", contentLabel = getString(R.string.t_x_liked_lists_on_home, wetrakr.name)) { on -> store.put("wetrakr.home_liked_opt_in", on.toString()) }
+        // The other services: sign in to keep their watch history too (and show their liked lists on Home).
+        Trackers.ALL.filter { it != trackerChoice }.forEach { id ->
+            val other = trackerApi(id)
+            if (!other.signedIn()) settingsRow(tracking, getString(R.string.t_connect_x, other.name), "", other.relinkMessage() ?: getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name)) {
+                authorize(other.name, { other.startDeviceAuth() }, { other.pollDeviceAuth(it) }, cancel = { other.cancelDeviceAuth(it) })
+            } else {
+                val sending = Trackers.sendsHistory(store, id)
+                settingsRow(tracking, other.name, getString(if (sending) R.string.rg_connected_sending else R.string.rg_connected_not_sending),
+                    getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name), status = sending) {
+                    AlertDialog.Builder(this).setTitle(other.name)
+                        .setItems(arrayOf(getString(if (sending) R.string.rg_stop_sending_history else R.string.rg_send_history),
+                            getString(R.string.t_disconnect_x, other.name))) { _, which ->
+                            if (which == 0) {
+                                store.put(Trackers.historyKey(id), (!sending).toString()); if (sending) trackerOutbox(id).clearPending(); refreshSettings()
+                            } else confirm(getString(R.string.t_disconnect_x_on_this_device, other.name)) {
+                                other.disconnect(); trackerOutbox(id).clearPending(); retainedHome = null; refreshSettings()
+                            }
+                        }.setNegativeButton(getString(R.string.t_cancel), null).show()
+                }
+            }
+        }
+    }
+
+    /** Settings → Account & Services: the services that add details, ratings and search, each with its key. */
+    private fun infoServices() {
+        val info = settingsGroup(getString(R.string.rg_info_services), "library")
+        val tmdbKey = store.get(TMDB_KEY)
+        settingsRow(info, "TMDB", if (tmdbKey.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
+            getString(R.string.t_your_own_free_tmdb_key_adds), status = tmdbKey.isNotBlank()) {
+            keyActions("TMDB", tmdbKey.isNotBlank(), change = {
+                inputSetting(getString(R.string.t_tmdb_api_key), getString(R.string.t_tmdb_api_key_or_api_read), "", secret = true, openKeyboardOnCenter = DeviceLayout.tv) { key ->
+                    load(generation, { TmdbCatalog(this, key, tmdbRegion()).validate() }) { store.put(TMDB_KEY, key); toast(getString(R.string.t_tmdb_connected_home_now_uses_tmdb)); refreshSettings() }
+                }
+            }) { confirm(getString(R.string.t_remove_your_tmdb_key_home_will)) { store.remove(TMDB_KEY); refreshSettings() } }
+        }
+        val tvdbKey = store.get(TVDB_KEY)
+        settingsRow(info, "TVDB", if (tvdbKey.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
+            getString(R.string.t_your_own_tvdb_key_gives_shows), status = tvdbKey.isNotBlank()) {
+            keyActions("TVDB", tvdbKey.isNotBlank(), change = {
+                inputSetting(getString(R.string.t_tvdb_api_key), getString(R.string.t_tvdb_api_key_thetvdb_com_account), "", secret = true) { key ->
+                    load(generation, { TvdbApi(this, key).validate() }) { store.put(TVDB_KEY, key); forgetDetails(); toast(getString(R.string.t_tvdb_connected_show_pages_now_use)); refreshSettings() }
+                }
+            }) { confirm(getString(R.string.t_remove_your_tvdb_key_shows_will)) { store.remove(TVDB_KEY); forgetDetails(); refreshSettings() } }
+        }
+        if (tvdbKey.isNotBlank()) settingsToggle(info, getString(R.string.t_use_tvdb_for_shows), getString(R.string.t_seasons_episode_titles_stills_and_synopses),
+            store.get(TVDB_SHOWS) != "false", contentLabel = getString(R.string.t_use_tvdb_for_shows)) { on -> store.put(TVDB_SHOWS, on.toString()); forgetDetails() }
+        val mdbKey = store.get(dev.pov.tv.data.MdbListRatings.KEY)
+        settingsRow(info, "MDBList", if (mdbKey.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
+            getString(R.string.mdb_row_detail), status = mdbKey.isNotBlank()) {
+            keyActions("MDBList", mdbKey.isNotBlank(), change = {
+                inputSetting(getString(R.string.mdb_key_title), getString(R.string.mdb_key_hint), "", secret = true) { key ->
+                    load(generation, { dev.pov.tv.data.MdbListRatings().validate(key) }) {
+                        store.put(dev.pov.tv.data.MdbListRatings.KEY, key.trim()); mdbRatings.evictAll(); toast(getString(R.string.mdb_connected)); refreshSettings()
+                    }
+                }
+            }) { confirm(getString(R.string.mdb_remove_confirm)) { store.remove(dev.pov.tv.data.MdbListRatings.KEY); mdbRatings.evictAll(); refreshSettings() } }
+        }
+        val ai = aiSetup()
+        settingsRow(info, getString(R.string.ai_title),
+            ai?.let { "${if (it.provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) getString(R.string.ai_custom) else it.provider.label} · ${it.model}" } ?: getString(R.string.t_not_set),
+            getString(R.string.ai_row_detail), status = ai != null) {
+            keyActions(getString(R.string.ai_title), ai != null, change = { chooseAiSearch() }) {
+                confirm(getString(R.string.ai_remove_confirm)) {
+                    listOf(dev.pov.tv.data.AiSearch.PROVIDER_KEY, dev.pov.tv.data.AiSearch.SECRET_KEY, dev.pov.tv.data.AiSearch.MODEL_KEY,
+                        dev.pov.tv.data.AiSearch.ADDRESS_KEY).forEach(store::remove)
+                    searchAi = false; aiSearchCache.clear(); refreshSettings()
+                }
+            }
+        }
+        settingsRow(info, getString(R.string.t_search_and_details), metadataSource?.name ?: MetadataSource.fromJson(store.get(MetadataSource.KEY))?.let { getString(R.string.t_cinemeta_x_off, it.name) } ?: getString(R.string.t_cinemeta),
+            getString(R.string.t_use_one_of_your_catalog_add)) { chooseMetadataSource() }
+    }
+
+    /** Settings → Account & Services: the subtitle services that need a key of their own. */
+    private fun subtitleServices(card: LinearLayout) {
+        val wyzie = store.get(InAppPlaybackSession.WYZIE_KEY)
+        settingsRow(card, getString(R.string.t_wyzie_subs), if (wyzie.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
+            getString(R.string.t_optional_your_own_free_wyzie_key), status = wyzie.isNotBlank()) {
+            keyActions(getString(R.string.t_wyzie_subs), wyzie.isNotBlank(), change = {
+                inputSetting(getString(R.string.t_wyzie_subs_api_key), getString(R.string.t_paste_your_free_wyzie_key), "", secret = true) { key ->
+                    store.put(InAppPlaybackSession.WYZIE_KEY, key.trim()); toast(getString(R.string.t_wyzie_subs_added)); refreshSettings()
+                }
+            }) { confirm(getString(R.string.t_remove_your_wyzie_subs_key)) { store.remove(InAppPlaybackSession.WYZIE_KEY); refreshSettings() } }
+        }
+        val subdl = store.get(InAppPlaybackSession.SUBDL_KEY)
+        settingsRow(card, getString(R.string.t_subdl), if (subdl.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
+            getString(R.string.t_optional_your_own_free_subdl_key), status = subdl.isNotBlank()) {
+            keyActions(getString(R.string.t_subdl), subdl.isNotBlank(), change = {
+                inputSetting(getString(R.string.t_subdl_api_key), getString(R.string.t_paste_your_free_subdl_key), "", secret = true) { key ->
+                    store.put(InAppPlaybackSession.SUBDL_KEY, key.trim()); toast(getString(R.string.t_subdl_added)); refreshSettings()
+                }
+            }) { confirm(getString(R.string.t_remove_your_subdl_key)) { store.remove(InAppPlaybackSession.SUBDL_KEY); refreshSettings() } }
+        }
+    }
+
+    /** Settings → Playback: the player's settings in short groups (screens, episodes, video and engine, streaming). */
+    private fun playerSettings() {
+        val screens = settingsGroup(getString(R.string.rg_player_screens), "nowplaying")
+        settingsToggle(screens, getString(R.string.t_mini_player), getString(R.string.t_leaving_the_player_keeps_the_video),
+            MiniPlayerPreferences(this).enabled) { on -> MiniPlayerPreferences(this).enabled = on }
+        settingsToggle(screens, getString(R.string.t_pause_info_screen), getString(R.string.t_pause_info_screen_hint),
+            PauseInfoPreferences(this).enabled) { on -> PauseInfoPreferences(this).enabled = on }
+        val skipStep = SkipStepPreferences(this)
+        settingsRow(screens, getString(R.string.t_skip_step), getString(R.string.t_x_seconds_short, skipStep.seconds), getString(R.string.t_skip_step_hint)) {
+            val options = SkipStepPreferences.OPTIONS
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_skip_step))
+                .setSingleChoiceItems(options.map { getString(R.string.t_x_seconds_short, it) }.toTypedArray(), options.indexOf(skipStep.seconds)) { dialog, index ->
+                    SkipStepPreferences(this).seconds = options[index]; dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+
+        val episodes = settingsGroup(getString(R.string.rg_episodes), "series")
+        settingsToggle(episodes, getString(R.string.t_skip_buttons_2), getString(R.string.t_skip_intro_skip_recap_and_skip) +
+            getString(R.string.t_times_come_from_theintrodb_skipdb_and_aniskip),
+            SkipButtonPreferences(this).enabled) { on -> SkipButtonPreferences(this).enabled = on }
+        settingsToggle(episodes, getString(R.string.t_auto_play_next_episode), getString(R.string.t_when_an_episode_s_credits_start) +
+            getString(R.string.t_in_the_last_12_seconds_when),
+            SkipButtonPreferences(this).autoNext) { on -> SkipButtonPreferences(this).autoNext = on }
+
+        val video = settingsGroup(getString(R.string.rg_video_engine), "nowplaying")
+        settingsRow(video, getString(R.string.t_player_engine), PlayerEngine.label(this),
+            getString(R.string.t_player_engine_hint)) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_player_engine))
+                .setSingleChoiceItems(PlayerEngine.CHOICES.map { PlayerEngine.label(this, it) }.toTypedArray(), PlayerEngine.CHOICES.indexOf(PlayerEngine.get(this))) { dialog, index ->
+                    PlayerEngine.set(this, PlayerEngine.CHOICES[index]); dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        settingsToggle(video, getString(R.string.t_auto_fallback), getString(R.string.t_auto_fallback_hint),
+            PlaybackFallback.enabled(this)) { on -> PlaybackFallback.setEnabled(this, on) }
+        settingsRow(video, getString(R.string.t_start_timeout), PlaybackFallback.timeoutLabel(this),
+            getString(R.string.t_start_timeout_hint)) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_start_timeout))
+                .setSingleChoiceItems(PlaybackFallback.TIMEOUTS.map { PlaybackFallback.timeoutLabel(this, it) }.toTypedArray(),
+                    PlaybackFallback.TIMEOUTS.indexOf(PlaybackFallback.timeoutSeconds(this))) { dialog, index ->
+                    PlaybackFallback.setTimeoutSeconds(this, PlaybackFallback.TIMEOUTS[index]); dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        settingsRow(video, getString(R.string.t_play_videos_with), ExternalPlayer.label(this),
+            getString(R.string.t_play_videos_with_hint)) {
+            val apps = ExternalPlayer.players(this)
+            val values = listOf(ExternalPlayer.BUILT_IN, ExternalPlayer.ASK) + apps.map { it.first }
+            val labels = listOf(getString(R.string.t_built_in_player), getString(R.string.t_ask_each_time)) + apps.map { it.second }
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_play_videos_with))
+                .setSingleChoiceItems(labels.toTypedArray(), values.indexOf(ExternalPlayer.choice(this)).coerceAtLeast(0)) { dialog, index ->
+                    ExternalPlayer.set(this, values[index]); dialog.dismiss(); refreshSettings()
+                    // Kodi and Dune stay open after a video: coming back to Nabrio by itself needs this permission.
+                    if (values[index] != ExternalPlayer.BUILT_IN && !ExternalPlayer.canReturn(this)) {
+                        AlertDialog.Builder(this).setTitle(getString(R.string.t_come_back_to_nabrio))
+                            .setMessage(getString(R.string.t_come_back_to_nabrio_hint))
+                            .setPositiveButton(getString(R.string.t_open_settings)) { _, _ ->
+                                if (!ExternalPlayer.openReturnSettings(this)) toast(getString(R.string.t_this_device_has_no_display_over))
+                            }.setNegativeButton(getString(R.string.t_not_now), null).show()
+                    }
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        val videoPreferences = VideoCompatibilityPreferences(this)
+        settingsRow(video, getString(R.string.t_dolby_vision), videoPreferences.mode.label,
+            getString(R.string.t_applies_to_the_next_video_uses)) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_dolby_vision_compatibility))
+                .setSingleChoiceItems(DolbyVisionMode.entries.map { it.label }.toTypedArray(), videoPreferences.mode.ordinal) { dialog, index ->
+                    videoPreferences.mode = DolbyVisionMode.entries[index]; dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        fun frameRateLabel(value: String) = when (value) {
+            FrameRateMatch.OFF -> getString(R.string.t_off)
+            FrameRateMatch.ALWAYS -> getString(R.string.t_always)
+            else -> getString(R.string.t_only_when_seamless)
+        }
+        settingsRow(video, getString(R.string.t_match_frame_rate), frameRateLabel(FrameRateMatch.mode(this)),
+            getString(R.string.t_switches_the_tv_to_the_video_s)) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_match_frame_rate))
+                .setSingleChoiceItems(FrameRateMatch.CHOICES.map(::frameRateLabel).toTypedArray(), FrameRateMatch.CHOICES.indexOf(FrameRateMatch.mode(this))) { dialog, index ->
+                    FrameRateMatch.set(this, FrameRateMatch.CHOICES[index]); dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        val streaming = settingsGroup(getString(R.string.rg_streaming), "library")
+        val readAhead = ReadAheadPreferences(this)
+        settingsRow(streaming, getString(R.string.t_read_ahead), readAhead.mode.label,
+            getString(R.string.t_how_far_ahead_the_player_downloads)) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_read_ahead))
+                .setSingleChoiceItems(ReadAhead.entries.map { it.label }.toTypedArray(), readAhead.mode.ordinal) { dialog, index ->
+                    readAhead.mode = ReadAhead.entries[index]; dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        fun connectionsLabel(count: Int) = if (count == 4) getString(R.string.t_connections_x_default, count) else getString(R.string.t_connections_x, count)
+        settingsRow(streaming, getString(R.string.t_connections_per_video), connectionsLabel(PlaybackConnections.count(this)), getString(R.string.t_connections_per_video_hint)) {
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_connections_per_video))
+                .setSingleChoiceItems(PlaybackConnections.CHOICES.map(::connectionsLabel).toTypedArray(), PlaybackConnections.CHOICES.indexOf(PlaybackConnections.count(this))) { dialog, index ->
+                    PlaybackConnections.set(this, PlaybackConnections.CHOICES[index]); dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        // Seek previews last: the Seekr card carries a QR code, which sits better at the end of the tab.
+        val previews = settingsGroup(getString(R.string.rg_seek_previews), "nowplaying")
+        settingsToggle(previews, getString(R.string.t_seek_previews_seekr), getString(R.string.t_shows_a_thumbnail_of_the_scene),
+            SeekrPreferences(this).enabled) { on -> SeekrPreferences(this).enabled = on }
+        // Built-in previews, made on this device from the video itself (for titles Seekr doesn't have).
+        val builtIn = BuiltInPreviewPreferences(this)
+        settingsToggle(previews, getString(R.string.t_built_in_seek_previews), getString(R.string.t_built_in_seek_previews_hint),
+            builtIn.enabled) { on -> BuiltInPreviewPreferences(this).enabled = on; refreshSettings() }
+        if (builtIn.enabled) settingsRow(previews, getString(R.string.t_start_playback_when), getString(R.string.t_x_of_previews_ready, builtIn.startAt),
+            getString(R.string.t_start_playback_when_hint)) {
+            val steps = BuiltInPreviewPreferences.STEPS
+            AlertDialog.Builder(this).setTitle(getString(R.string.t_start_playback_when))
+                .setSingleChoiceItems(steps.map { if (it == 0) getString(R.string.t_at_once) else getString(R.string.t_x_of_previews_ready, it) }.toTypedArray(),
+                    steps.indexOf(builtIn.startAt)) { dialog, index ->
+                    BuiltInPreviewPreferences(this).startAt = steps[index]; dialog.dismiss(); refreshSettings()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        seekrInfo(previews)
+        val seekr = store.get(SeekrPreferences.KEY)
+        val seekrBuilt = BuildConfig.SEEKR_KEY.isNotBlank()
+        settingsRow(previews, getString(R.string.t_seekr_api_key), if (seekr.isNotBlank()) getString(R.string.t_connected) else if (seekrBuilt) getString(R.string.t_built_in) else getString(R.string.t_not_set),
+            getString(R.string.t_put_your_api_key_from_seekr),
+            status = seekr.isNotBlank() || seekrBuilt) {
+            keyActions(getString(R.string.t_seekr_api_key), seekr.isNotBlank(), change = {
+                inputSetting(getString(R.string.t_seekr_api_key), getString(R.string.t_paste_your_key_from_seekr_tv), "", secret = true) { key ->
+                    store.put(SeekrPreferences.KEY, key.trim()); refreshSettings()
+                    // Ask Seekr whether it accepts the key, so a typo is caught here rather than as missing previews later.
+                    Thread {
+                        val ok = runCatching { kotlinx.coroutines.runBlocking { tv.seekr.previews.android.Seekr.create(key.trim()).validateKey() } }.getOrNull()
+                        runOnUiThread { toast(when (ok) { true -> getString(R.string.t_seekr_key_saved_seekr_accepts_the); false -> getString(R.string.t_seekr_key_saved_but_seekr_doesn); null -> getString(R.string.t_seekr_key_saved_couldn_t_reach) }) }
+                    }.start()
+                }
+            }) { confirm(getString(R.string.t_remove_your_seekr_key)) { store.remove(SeekrPreferences.KEY); refreshSettings() } }
+        }
+    }
+
+    /**
      * After a settings sub-page redraws itself for a change made on it: the same scroll position, and focus back on
      * the control that was pressed ([tag]) on the TV. Runs once the new rows are laid out. If the pressed control
      * comes back disabled (a row moved to the first or last place), focus goes to the first enabled control on
@@ -12019,13 +12458,14 @@ class MainActivity : Activity() {
         return null
     }
 
-    // Short names fit seven cards across the TV; each section's own headings keep the full names.
-    private val settingsSections = listOf("account" to R.string.t_account, "home" to R.string.t_home, "playback" to R.string.t_playback,
-        "captions" to R.string.t_audio_subtitles, "sources" to R.string.t_sources, "tracking" to R.string.t_tracking,
-        "updates" to R.string.t_updates, "about" to R.string.t_about)
+    // Short tab names fit the TV in one bar; the page headings inside each tab keep the full names.
+    private val settingsSections = listOf("account" to R.string.rg_tab_accounts, "home" to R.string.rg_tab_home, "playback" to R.string.t_playback,
+        "captions" to R.string.t_audio_subtitles, "sources" to R.string.t_sources, "about" to R.string.t_about)
     /** The Settings section shown under the cards, remembered between visits. */
     private var settingsSection: String
-        get() = store.get(SETTINGS_SECTION).takeIf { saved -> settingsSections.any { it.first == saved } } ?: "home"
+        // Tracking and Updates were tabs of their own: they now sit in Account & Services and About.
+        get() = when (val saved = store.get(SETTINGS_SECTION)) { "tracking" -> "account"; "updates" -> "about"; else -> saved }
+            .takeIf { saved -> settingsSections.any { it.first == saved } } ?: "home"
         set(value) { store.put(SETTINGS_SECTION, value) }
     private var settingsContent: LinearLayout? = null
     /** Where settingsGroup adds its cards while a section is being built (null: the page body). */
@@ -12116,6 +12556,14 @@ class MainActivity : Activity() {
             strip.addView(tab, LinearLayout.LayoutParams(-2, -2))
         }
         mark()
+        if (DeviceLayout.tv) row.post {
+            strip.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val room = row.width - dp(8); val need = strip.measuredWidth + bar.paddingLeft + bar.paddingRight
+            if (!isDestroyed && room > 0 && need > room) {
+                val k = room.toFloat() / need
+                tabs.values.forEach { it.textSize = 15f * k; it.setPadding((dp(18) * k).toInt(), dp(9), (dp(18) * k).toInt(), dp(9)) }
+            }
+        }
         val chosenTab = tabs[selected]
         if (row is android.widget.HorizontalScrollView) row.post { chosenTab?.let { row.scrollTo((it.left - dp(24)).coerceAtLeast(0), 0) } }
         // Opening Settings puts focus on the chosen section's tab (a refresh or Back restores the row that was focused).
@@ -12356,122 +12804,8 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            settingsToggle(playback, getString(R.string.t_auto_play_next_episode), getString(R.string.t_when_an_episode_s_credits_start) +
-                getString(R.string.t_in_the_last_12_seconds_when),
-                SkipButtonPreferences(this).autoNext) { on -> SkipButtonPreferences(this).autoNext = on }
             }
-            else -> {
-            val readAhead = ReadAheadPreferences(this)
-            settingsRow(playback, getString(R.string.t_read_ahead), readAhead.mode.label,
-                getString(R.string.t_how_far_ahead_the_player_downloads)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_read_ahead))
-                    .setSingleChoiceItems(ReadAhead.entries.map { it.label }.toTypedArray(), readAhead.mode.ordinal) { dialog, index ->
-                        readAhead.mode = ReadAhead.entries[index]; dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            settingsRow(playback, getString(R.string.t_player_engine), PlayerEngine.label(this),
-                getString(R.string.t_player_engine_hint)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_player_engine))
-                    .setSingleChoiceItems(PlayerEngine.CHOICES.map { PlayerEngine.label(this, it) }.toTypedArray(), PlayerEngine.CHOICES.indexOf(PlayerEngine.get(this))) { dialog, index ->
-                        PlayerEngine.set(this, PlayerEngine.CHOICES[index]); dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            settingsToggle(playback, getString(R.string.t_auto_fallback), getString(R.string.t_auto_fallback_hint),
-                PlaybackFallback.enabled(this)) { on -> PlaybackFallback.setEnabled(this, on) }
-            settingsRow(playback, getString(R.string.t_start_timeout), PlaybackFallback.timeoutLabel(this),
-                getString(R.string.t_start_timeout_hint)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_start_timeout))
-                    .setSingleChoiceItems(PlaybackFallback.TIMEOUTS.map { PlaybackFallback.timeoutLabel(this, it) }.toTypedArray(),
-                        PlaybackFallback.TIMEOUTS.indexOf(PlaybackFallback.timeoutSeconds(this))) { dialog, index ->
-                        PlaybackFallback.setTimeoutSeconds(this, PlaybackFallback.TIMEOUTS[index]); dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            settingsRow(playback, getString(R.string.t_play_videos_with), ExternalPlayer.label(this),
-                getString(R.string.t_play_videos_with_hint)) {
-                val apps = ExternalPlayer.players(this)
-                val values = listOf(ExternalPlayer.BUILT_IN, ExternalPlayer.ASK) + apps.map { it.first }
-                val labels = listOf(getString(R.string.t_built_in_player), getString(R.string.t_ask_each_time)) + apps.map { it.second }
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_play_videos_with))
-                    .setSingleChoiceItems(labels.toTypedArray(), values.indexOf(ExternalPlayer.choice(this)).coerceAtLeast(0)) { dialog, index ->
-                        ExternalPlayer.set(this, values[index]); dialog.dismiss(); refreshSettings()
-                        // Kodi and Dune stay open after a video: coming back to Nabrio by itself needs this permission.
-                        if (values[index] != ExternalPlayer.BUILT_IN && !ExternalPlayer.canReturn(this)) {
-                            AlertDialog.Builder(this).setTitle(getString(R.string.t_come_back_to_nabrio))
-                                .setMessage(getString(R.string.t_come_back_to_nabrio_hint))
-                                .setPositiveButton(getString(R.string.t_open_settings)) { _, _ ->
-                                    if (!ExternalPlayer.openReturnSettings(this)) toast(getString(R.string.t_this_device_has_no_display_over))
-                                }.setNegativeButton(getString(R.string.t_not_now), null).show()
-                        }
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            val videoPreferences = VideoCompatibilityPreferences(this)
-            settingsRow(playback, getString(R.string.t_dolby_vision), videoPreferences.mode.label,
-                getString(R.string.t_applies_to_the_next_video_uses)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_dolby_vision_compatibility))
-                    .setSingleChoiceItems(DolbyVisionMode.entries.map { it.label }.toTypedArray(), videoPreferences.mode.ordinal) { dialog, index ->
-                        videoPreferences.mode = DolbyVisionMode.entries[index]; dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            fun frameRateLabel(value: String) = when (value) {
-                FrameRateMatch.OFF -> getString(R.string.t_off)
-                FrameRateMatch.ALWAYS -> getString(R.string.t_always)
-                else -> getString(R.string.t_only_when_seamless)
-            }
-            settingsRow(playback, getString(R.string.t_match_frame_rate), frameRateLabel(FrameRateMatch.mode(this)),
-                getString(R.string.t_switches_the_tv_to_the_video_s)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_match_frame_rate))
-                    .setSingleChoiceItems(FrameRateMatch.CHOICES.map(::frameRateLabel).toTypedArray(), FrameRateMatch.CHOICES.indexOf(FrameRateMatch.mode(this))) { dialog, index ->
-                        FrameRateMatch.set(this, FrameRateMatch.CHOICES[index]); dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-
-            val skipStep = SkipStepPreferences(this)
-            settingsRow(playback, getString(R.string.t_skip_step), getString(R.string.t_x_seconds_short, skipStep.seconds), getString(R.string.t_skip_step_hint)) {
-                val options = SkipStepPreferences.OPTIONS
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_skip_step))
-                    .setSingleChoiceItems(options.map { getString(R.string.t_x_seconds_short, it) }.toTypedArray(), options.indexOf(skipStep.seconds)) { dialog, index ->
-                        SkipStepPreferences(this).seconds = options[index]; dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            settingsToggle(playback, getString(R.string.t_mini_player), getString(R.string.t_leaving_the_player_keeps_the_video),
-                MiniPlayerPreferences(this).enabled) { on -> MiniPlayerPreferences(this).enabled = on }
-            settingsToggle(playback, getString(R.string.t_skip_buttons_2), getString(R.string.t_skip_intro_skip_recap_and_skip) +
-                getString(R.string.t_times_come_from_theintrodb_skipdb_and_aniskip),
-                SkipButtonPreferences(this).enabled) { on -> SkipButtonPreferences(this).enabled = on }
-            settingsToggle(playback, getString(R.string.t_seek_previews_seekr), getString(R.string.t_shows_a_thumbnail_of_the_scene),
-                SeekrPreferences(this).enabled) { on -> SeekrPreferences(this).enabled = on }
-            // Built-in previews, made on this device from the video itself (for titles Seekr doesn't have).
-            val builtIn = BuiltInPreviewPreferences(this)
-            settingsToggle(playback, getString(R.string.t_built_in_seek_previews), getString(R.string.t_built_in_seek_previews_hint),
-                builtIn.enabled) { on -> BuiltInPreviewPreferences(this).enabled = on; refreshSettings() }
-            if (builtIn.enabled) settingsRow(playback, getString(R.string.t_start_playback_when), getString(R.string.t_x_of_previews_ready, builtIn.startAt),
-                getString(R.string.t_start_playback_when_hint)) {
-                val steps = BuiltInPreviewPreferences.STEPS
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_start_playback_when))
-                    .setSingleChoiceItems(steps.map { if (it == 0) getString(R.string.t_at_once) else getString(R.string.t_x_of_previews_ready, it) }.toTypedArray(),
-                        steps.indexOf(builtIn.startAt)) { dialog, index ->
-                        BuiltInPreviewPreferences(this).startAt = steps[index]; dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            seekrInfo(playback)
-            val seekr = store.get(SeekrPreferences.KEY)
-            val seekrBuilt = BuildConfig.SEEKR_KEY.isNotBlank()
-            settingsRow(playback, getString(R.string.t_seekr_api_key), if (seekr.isNotBlank()) getString(R.string.t_connected) else if (seekrBuilt) getString(R.string.t_built_in) else getString(R.string.t_not_set),
-                getString(R.string.t_put_your_api_key_from_seekr),
-                status = seekr.isNotBlank() || seekrBuilt) {
-                inputSetting(getString(R.string.t_seekr_api_key), getString(R.string.t_paste_your_key_from_seekr_tv), "", secret = true) { key ->
-                    store.put(SeekrPreferences.KEY, key.trim()); refreshSettings()
-                    // Ask Seekr whether it accepts the key, so a typo is caught here rather than as missing previews later.
-                    Thread {
-                        val ok = runCatching { kotlinx.coroutines.runBlocking { tv.seekr.previews.android.Seekr.create(key.trim()).validateKey() } }.getOrNull()
-                        runOnUiThread { toast(when (ok) { true -> getString(R.string.t_seekr_key_saved_seekr_accepts_the); false -> getString(R.string.t_seekr_key_saved_but_seekr_doesn); null -> getString(R.string.t_seekr_key_saved_couldn_t_reach) }) }
-                    }.start()
-                }
-            }
-            if (seekr.isNotBlank()) settingsRow(playback, getString(R.string.t_remove_seekr_key), danger = true) {
-                confirm(getString(R.string.t_remove_your_seekr_key)) { store.remove(SeekrPreferences.KEY); refreshSettings() }
-            }
-            }
+            else -> playerSettings()
         }
         body.addView(View(this), margin(-1, 24))
         focusAfterRender(generation)
@@ -12976,7 +13310,7 @@ class MainActivity : Activity() {
             // The redrawn page may not be laid out yet; scroll once it is tall enough again.
             scroller.scrollTo(0, scroll)
             body.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
-                override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, oright: Int, ob: Int) {
                     v.removeOnLayoutChangeListener(this); if (!isDestroyed && destination == "settings") scroller.scrollTo(0, scroll)
                 }
             })
@@ -13137,7 +13471,7 @@ class MainActivity : Activity() {
         val copy = column()
         copy.addView(text(label, 14, if (on) ink else muted, true))
         val detail = listOf(value, description).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
-        if (detail.isNotBlank()) copy.addView(text(detail, 11, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 4))
+        if (detail.isNotBlank()) copy.addView(text(detail, 11, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; colorPings(this) }, margin(-1, -2, top = 4))
         row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(text(if (on) getString(R.string.t_on) else getString(R.string.t_off), 13, if (on) 0xFF46D369.toInt() else muted, true), margin(-2, -2).apply { leftMargin = dp(16) })
         row.setOnFocusChangeListener { view, focused ->
@@ -13158,6 +13492,19 @@ class MainActivity : Activity() {
             margin(-1, -2).apply { setMargins(dp(14), dp(2), dp(14), dp(6)) })
     }
 
+    /** "x of y on" with Turn all on / Turn all off buttons (tags [tagPrefix]-on / -off), for a card of switchable rows. */
+    private fun allOnOff(card: LinearLayout, onCount: Int, total: Int, tagPrefix: String, setAll: (Boolean) -> Unit) {
+        val all = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)) }
+        all.addView(text(getString(R.string.t_x_of_x_on, onCount, total), 13, muted, true), LinearLayout.LayoutParams(0, -2, 1f))
+        all.addView(button(getString(R.string.t_turn_all_on)) { setAll(true) }.apply {
+            gravity = Gravity.CENTER; tag = "$tagPrefix-on"; alpha = if (onCount == total) 0.4f else 1f
+        }, margin(-2, 38).apply { leftMargin = dp(6) })
+        all.addView(button(getString(R.string.t_turn_all_off)) { setAll(false) }.apply {
+            gravity = Gravity.CENTER; tag = "$tagPrefix-off"; alpha = if (onCount == 0) 0.4f else 1f
+        }, margin(-2, 38).apply { leftMargin = dp(6) })
+        card.addView(all, margin(-1, -2))
+    }
+
     private fun sourceProvidersPage(focusTag: String? = null) {
         val keepScroll = scroller.scrollY
         current = { sourceProvidersPage() }
@@ -13168,23 +13515,13 @@ class MainActivity : Activity() {
         val list = settingsGroup(getString(R.string.t_providers), "library")
         if (providers.size > 1) {
             // Every add-on on or off in one press, instead of one by one.
-            val all = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)) }
-            val onCount = providers.count { it.enabled }
-            all.addView(text(getString(R.string.t_x_of_x_on, onCount, providers.size), 13, muted, true), LinearLayout.LayoutParams(0, -2, 1f))
-            fun setAll(enabled: Boolean, tagName: String) {
+            allOnOff(list, providers.count { it.enabled }, providers.size, "providers-all") { enabled ->
                 try {
                     config.save(providers.map { it.copy(enabled = enabled) })
                     toast(if (enabled) getString(R.string.t_all_source_providers_on) else getString(R.string.t_all_source_providers_off))
-                    sourceProvidersPage(tagName)
+                    sourceProvidersPage("providers-all-" + if (enabled) "on" else "off")
                 } catch (error: Exception) { toast(uiErrorMessage(error)) }
             }
-            all.addView(button(getString(R.string.t_turn_all_on)) { setAll(true, "providers-all-on") }.apply {
-                gravity = Gravity.CENTER; tag = "providers-all-on"; alpha = if (onCount == providers.size) 0.4f else 1f
-            }, margin(-2, 38).apply { leftMargin = dp(6) })
-            all.addView(button(getString(R.string.t_turn_all_off)) { setAll(false, "providers-all-off") }.apply {
-                gravity = Gravity.CENTER; tag = "providers-all-off"; alpha = if (onCount == 0) 0.4f else 1f
-            }, margin(-2, 38).apply { leftMargin = dp(6) })
-            list.addView(all, margin(-1, -2))
         }
         val columns = mutableListOf<List<View?>>()
         providers.forEachIndexed { index, provider ->
@@ -13507,6 +13844,48 @@ class MainActivity : Activity() {
     /** WeTrakr's logo is its wordmark (it already spells the name); Trakt and Simkl show their mark with the name. */
     private fun trackerShowsName(id: String) = id != Trackers.WETRAKR
     /** Sign-in to the chosen tracker with an on-screen code and QR; both apps' public Client IDs are built in. */
+    private val localList by lazy { LocalList(this) }
+
+    /** "My List" in the menu while no tracker is signed in; the tracker's name once one is. */
+    private fun myListLabel() = if (wetrakr.signedIn()) wetrakr.name else getString(R.string.t_my_list_nav)
+
+    /** My List: the tracker's watchlist when one is connected, otherwise the list saved on this device. */
+    private fun addToMyList(item: MediaItemData) {
+        if (AddonContent.isItem(item.imdbId)) { toast(getString(R.string.addon_title_no_tracker)); return }
+        val tracker = weTrakrClient()
+        if (tracker.connected()) {
+            load(generation, { tracker.setWatchlist(PlaybackIdentity(item.imdbId, item.type, item.title), true) }) { toast(getString(R.string.t_added_to_your_x_watchlist, tracker.name)) }
+            return
+        }
+        // Signed in but switched off: the tracker still owns My List, so nothing is saved on the side.
+        if (tracker.signedIn()) { toast(getString(R.string.t_x_is_switched_off_turn_it, tracker.name)); return }
+        if (item.type != "movie" && item.type != "series") { toast(getString(R.string.t_connect_a_tracker_to_save_titles)); return }
+        toast(getString(if (localList.add(item)) R.string.t_added_to_my_list else R.string.t_already_in_my_list))
+    }
+
+    /** After a tracker connects: offer once to copy the titles saved on this device to its watchlist. */
+    private fun offerMyListCopy() {
+        val tracker = wetrakr
+        val saved = localList.items()
+        if (isDestroyed || !tracker.connected() || saved.isEmpty()) return
+        AlertDialog.Builder(this).setTitle(getString(R.string.t_copy_my_list_title))
+            .setMessage(getString(R.string.t_copy_my_list_message, saved.size.toString(), tracker.name))
+            .setPositiveButton(getString(R.string.t_copy_my_list_yes)) { _, _ ->
+                Thread {
+                    // Oldest first, so the tracker's newest-first order matches the saved list.
+                    val copied = saved.asReversed().filter { item ->
+                        runCatching { tracker.setWatchlist(PlaybackIdentity(item.imdbId, item.type, item.title), true) }.isSuccess
+                    }
+                    copied.forEach { localList.remove(it.imdbId) }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        toast(if (copied.size == saved.size) getString(R.string.t_copied_to_x, tracker.name) else getString(R.string.t_copy_my_list_partial, copied.size.toString(), saved.size.toString()))
+                        if (destination == "wetrakr") current()
+                    }
+                }.start()
+            }.setNegativeButton(getString(R.string.t_copy_my_list_no), null).show()
+    }
+
     private fun startWeTrakr() {
         val tracker = wetrakr
         authorize(tracker.name, { tracker.startDeviceAuth() }, { tracker.pollDeviceAuth(it) },
@@ -13555,7 +13934,7 @@ class MainActivity : Activity() {
                           cancel: (DeviceAuth?) -> Unit = {}, configure: (() -> Unit)? = null) {
         if (authorization?.isShowing == true) return
         authorization = DeviceAuthorizationDialog(this, name, authWorker, start, poll, onConnected = {
-            if (name == wetrakr.name) { wetrakrOutbox.clearPending(); remoteProgress.clear(); refreshWatched(force = true) } else retainedHome = null
+            if (name == wetrakr.name) { wetrakrOutbox.clearPending(); remoteProgress.clear(); refreshWatched(force = true); body.post { offerMyListCopy() } } else retainedHome = null
             toast("$name connected"); if (destination == "settings") refreshSettings() else current()
         }, onCancel = cancel, configure = configure).also { it.show() }
     }
@@ -13633,7 +14012,12 @@ class MainActivity : Activity() {
         val adapter = android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, mutableListOf())
         val hint = TextView(this).apply { text = getString(R.string.t_cast_looking); textSize = 14f; setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val list = android.widget.ListView(this).apply { this.adapter = adapter }
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(hint); addView(list) }
+        // Usenet and Easynews links cast through this phone (ExternalPlayer.serveForCast on the Wi-Fi): few apps can, so say so here.
+        val usenetToo = TextView(this).apply {
+            text = getString(R.string.t_cast_usenet_too); textSize = 12f; setTextColor(0xFFB3B3B3.toInt())
+            setPadding(dp(24), dp(2), dp(24), dp(8)); setLineSpacing(dp(1).toFloat(), 1f)
+        }
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(hint); addView(list); addView(usenetToo) }
         val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_to_a_tv)).setView(content)
             .setNegativeButton(getString(R.string.t_cancel), null).create()
         list.setOnItemClickListener { _, _, position, _ ->
@@ -13893,6 +14277,7 @@ class MainActivity : Activity() {
 
     /** Same height as every shelf, wider: artwork on the left, then title, episode, time left with a play mark, and progress. */
     private fun resumeCard(item: MediaItemData, progress: Double, detail: String, timeLeft: String, action: () -> Unit): View {
+        warmDetails(item)
         val radius = dp(6).toFloat()
         val idle = rounded(panel, 6); val lifted = rounded(0xFF3A3A40.toInt(), 6)
         val frame = FrameLayout(this).apply {
@@ -14155,6 +14540,7 @@ class MainActivity : Activity() {
 
     /** [info]: where the hold menu's More info goes when a press does something else (Up Next plays the episode). */
     private fun tile(item: MediaItemData, progress: Double? = null, caption: String = "", wide: Boolean = false, info: (() -> Unit)? = null, action: () -> Unit): View {
+        warmDetails(item)
         val shape = if (wide) CardFormat.LANDSCAPE else theme.layout.cards
         val frame = FrameLayout(this).apply {
             background = rounded(panel, theme.layout.cornerRadiusDp); isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true

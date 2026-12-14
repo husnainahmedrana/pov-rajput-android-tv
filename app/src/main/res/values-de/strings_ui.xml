@@ -1069,7 +1069,7 @@
     <string name="t_search_movies_tv_2">Filme &amp; Serien suchen</string>
     <string name="t_search_movies_tv_shows">Filme und Serien suchen</string>
     <string name="t_search_title">Titel suchen</string>
-    <string name="t_search_usenet_with_your_easynews_account">Durchsuche das Usenet mit deinem Easynews-Konto. Die Ergebnisse spielen direkt und stehen neben den Links deiner Add-ons. Experimentell: nutzt die Mitglieder-Website von Easynews.</string>
+    <string name="t_search_usenet_with_your_easynews_account">Durchsuche das Usenet mit deinem Easynews-Konto. Die Ergebnisse spielen direkt und stehen neben den Links deiner Add-ons.</string>
     <string name="t_search_x_x">%1$s%2$s suchen</string>
     <string name="t_search_your_indexers_and_stream_straight">Durchsuche deine Indexer und streame direkt von deinen News-Anbietern. Vorher wird nichts heruntergeladen; die Artikelliste wird erst beim Abspielen eines Links geholt.</string>
     <string name="t_searching">Suche…</string>
@@ -1225,7 +1225,7 @@
     <string name="t_stopped_best_per_quality_found">"Gestoppt: Bester pro Qualität gefunden · "</string>
     <string name="t_stopped_x_good_links_found">"Gestoppt: %1$s gute Links gefunden · "</string>
     <string name="t_story">Story</string>
-    <string name="t_stream_straight_from_your_news_providers">Streame direkt von deinen News-Anbietern (Newshosting, Easynews, jeder Server) mit Links aus deinen eigenen Indexern. Experimentell.</string>
+    <string name="t_stream_straight_from_your_news_providers">Streame direkt von deinen News-Anbietern (Newshosting, Easynews, jeder Server) mit Links aus deinen eigenen Indexern.</string>
     <string name="t_streamnzb">StreamNZB</string>
     <string name="t_streamnzb_has_no_playable_link_for">StreamNZB hat gerade keinen abspielbaren Link für diese Release.</string>
     <string name="t_streamnzb_library">StreamNZB-Bibliothek</string>
@@ -1983,4 +1983,20 @@
     <string name="t_direct_links_hint">Add-ons, die Weblinks selbst streamen, ohne Debrid oder Usenet (PenguPlay, CNCVerse…). Aus blendet sie aus; dein IPTV hat unten einen eigenen Schalter.</string>
     <string name="t_all_link_types_off">Alle Linkarten deiner Quellen sind ausgeschaltet. Schalte eine unter Einstellungen → Quellen → Linkarten ein.</string>
     <string name="t_usenet_fallback_hint">Aus: Deine Indexer werden mit allem anderen durchsucht. Sonst warten sie und werden nur durchsucht, wenn die anderen Links gar nichts oder nichts in der angezeigten Qualität haben.</string>
+    <string name="t_solid_menu">Menü mit festem Hintergrund</string>
+    <string name="t_solid_menu_hint">Das geöffnete Seitenmenü bekommt einen schwarzen Hintergrund, damit kein Bannertext durchscheint.</string>
+    <string name="t_my_list_nav">Meine Liste</string>
+    <string name="t_my_list_subtitle">Filme und Serien, die du auf diesem Gerät gespeichert hast.</string>
+    <string name="t_added_to_my_list">Zu Meine Liste hinzugefügt</string>
+    <string name="t_already_in_my_list">Schon in Meine Liste</string>
+    <string name="t_removed_from_my_list">Aus Meine Liste entfernt</string>
+    <string name="t_in_my_list">"✓  Meine Liste"</string>
+    <string name="t_my_list_empty">Noch nichts gespeichert. Drücke bei einem Film oder einer Serie auf ＋ Meine Liste.</string>
+    <string name="t_my_list_sync_hint">Nur auf diesem Gerät gespeichert. Verbinde %1$s, um Liste, Fortschritt und Als Nächstes auf allen Geräten zu haben.</string>
+    <string name="t_copy_my_list_title">Meine Liste kopieren?</string>
+    <string name="t_copy_my_list_message">Deine %1$s gespeicherten Titel auf deine %2$s-Merkliste kopieren?</string>
+    <string name="t_copy_my_list_yes">Kopieren</string>
+    <string name="t_copy_my_list_no">Nicht jetzt</string>
+    <string name="t_copied_to_x">Auf deine %1$s-Merkliste kopiert</string>
+    <string name="t_copy_my_list_partial">%1$s von %2$s Titeln kopiert. Der Rest bleibt in Meine Liste.</string>
 </resources>

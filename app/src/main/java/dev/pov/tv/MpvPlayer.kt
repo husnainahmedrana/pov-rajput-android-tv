@@ -169,7 +169,10 @@ internal class MpvPlayer(
             mpv.setOptionString("gpu-context", "android")
             mpv.setOptionString("opengl-es", "yes")
             // Hardware decoding straight to the picture where the chip can, copied back where it can't; software after that.
-            mpv.setOptionString("hwdec", "mediacodec,mediacodec-copy")
+            // Phones and tablets, and anything on Android 15+, use the copy mode only: mpv's direct path (AImageReader)
+            // hands a frame's sync fence back the wrong way, and Android 16's fd checker kills the app for it (Infinix
+            // NOTE 60 Pro: "fdsan: failed to exchange ownership" in Fence::unflatten the moment mpv took over).
+            mpv.setOptionString("hwdec", MpvHwdec.choice(DeviceLayout.tv, android.os.Build.VERSION.SDK_INT))
             mpv.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
             mpv.setOptionString("ao", "audiotrack,opensles")
             mpv.setOptionString("audio-set-media-role", "yes")
