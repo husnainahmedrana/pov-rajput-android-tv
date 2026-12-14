@@ -117,6 +117,7 @@ object InAppPlaybackSession {
     private var lastSyncAt = 0L
     /** Titles finished (watched) in the player since Home last looked: Home marks them ✓ and re-reads the tracker. */
     val finished = java.util.concurrent.ConcurrentLinkedQueue<dev.pov.tv.data.PlaybackIdentity>()
+    private var tvRecovery = TvPlaybackRecovery(false)
     private var resumeAfterBackground = false
     private var backgroundPause = false
     private val listeners = linkedSetOf<() -> Unit>()
@@ -204,6 +205,8 @@ object InAppPlaybackSession {
     private var seekTargetMs = 0L
     /** The Usenet player's load control, told of seeks so resuming there needs less buffered (null: not Usenet). */
     private var loadGuard: RebufferGuard? = null
+    /** Repeated post-ready stalls: when the delivery rate cannot keep up, the player screen shows advice (TV-012). */
+    internal val slowDelivery = SlowDeliveryAdvisor()
     private var quietRetries = 0
     /** Quiet retries after a source error in the foreground; reset once the video is playing again. */
     private var sourceRetries = 0
@@ -271,7 +274,16 @@ object InAppPlaybackSession {
     /** The intent the playing link was started with (the first link, or one picked in Streams): mpv reopens it. */
     @Volatile var startIntent: Intent? = null; private set
 
-    internal fun start(context: Context, intent: Intent, saved: Bundle? = null): Boolean {
+    internal fun start(context: Context, intent: Intent, saved: Bundle? = null, replacingPausedTv: Boolean? = null): Boolean {
+        // Read the old session before stopInternal clears errors and its background resume flag.
+        if (replacingPausedTv != null && DeviceLayout.tv) {
+            intent.putExtra("playWhenReady", replacementShouldPlay(replacingPausedTv,
+                error != null || player?.playerError != null, resumeAfterBackground))
+        }
+        val mpvFallback = intent.getBooleanExtra("engine_mpv", false)
+        if (DeviceLayout.tv && mpvFallback && saved == null && player != null) {
+            tvRecovery.applyToMpv(intent)
+        }
         startIntent = intent
         initialize(context)
         val address = intent.getStringExtra("url").orEmpty()
@@ -321,6 +333,7 @@ object InAppPlaybackSession {
         remotePercent = saved?.getDouble("remotePercent") ?: if (position == 0L) intent.getDoubleExtra("resume_percent", 0.0) else 0.0
         if (!remotePercent.isFinite() || remotePercent !in 0.0..100.0) remotePercent = 0.0
         val shouldPlay = saved?.getBoolean("playWhenReady", true) ?: intent.getBooleanExtra("playWhenReady", true)
+        tvRecovery = TvPlaybackRecovery(shouldPlay)
         val parameters = try { saved?.getBundle("tracks")?.let(TrackSelectionParameters::fromBundle) } catch (_: RuntimeException) { null }
         releasing = false
         error = null
@@ -408,14 +421,16 @@ object InAppPlaybackSession {
         proxied = routed.proxied
         // Debrid and Usenet-backed links can take well over the default 8 s to send their first bytes.
         // AIOStreams (Usenet especially) fetches a seek's new spot from the news server first: it gets twice as long.
+        // Publish the response size to this player's loading thread before the UI handler runs.
+        val fileBytes = java.util.concurrent.atomic.AtomicReference<Long?>(mediaSize)
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(if (cachedReplay) CACHED_CONNECT_TIMEOUT_MS else 15_000).setReadTimeoutMs(if (aioStreams) 60_000 else 30_000)
-            .setTransferListener(sizeFromServer(playing, routed.url))
+            .setTransferListener(sizeFromServer(playing, routed.url, fileBytes))
             .setDefaultRequestProperties(routed.headers)
         // Debrid and direct videos over several connections: one connection to a far CDN is often capped below the
         // film's bitrate (Kodi, asking in parallel through Nabrio, played the same Offcloud remux smoothly).
         val fast = ParallelHttpDataSource.Factory(http, routed.headers, connections = PlaybackConnections.count(application!!),
-            listener = sizeFromServer(playing, routed.url),
+            listener = sizeFromServer(playing, routed.url, fileBytes),
             // A server that sends the whole file for a range request can't seek: its links are hidden from then on.
             // Only the link's own host is noted; a proxy in between would otherwise hide every link it carries.
             noRanges = { if (!routed.proxied) dev.pov.tv.data.UnseekableHosts.learn(playing) })
@@ -434,19 +449,31 @@ object InAppPlaybackSession {
             })
         // Settings → Playback → Player engine mpv, or the Auto switch after this player couldn't play the file: mpv
         // behind the same player interface, reading the link through a loopback server built from the same sources.
-        usingMpv = intent.getBooleanExtra("engine_mpv", false) || PlayerEngine.get(application!!) == PlayerEngine.MPV
+        usingMpv = mpvFallback || PlayerEngine.get(application!!) == PlayerEngine.MPV
         mpvServer?.close(); mpvServer = null
         if (usingMpv) {
             val name = mediaName.substringBefore(" · ").lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { title }
             mpvServer = try { LocalStreamServer(playerSources, Uri.parse(routed.url), name) { android.util.Log.i("PovMpv", it) } }
                 catch (failure: Exception) { android.util.Log.w("PovMpv", "local server failed", failure); usingMpv = false; null }
         }
-        val exo: Player = if (usingMpv) MpvPlayer(application!!) { UsenetPlayback.refusal(playing) } else ExoPlayer.Builder(application!!, renderers)
+        slowDelivery.reset()
+        // Eligible before the build (back buffer is fixed at construction): TV, positively http/https, not live,
+        // not adaptive, not Usenet. LONG/MAXIMUM gates the guard below; STANDARD keeps 10 s inside loadControl.
+        val usenetPlaying = dev.pov.tv.data.UsenetLinks.isNzb(playing)
+        val readAhead = ReadAheadPreferences(application!!)
+        val tvProgressiveFile = DeviceLayout.tv && !liveStream && !usenetPlaying &&
+            ReadAheadPreferences.isHttpUrl(playing) && !ReadAheadPreferences.isAdaptiveStreamingUrl(playing)
+        val remuxGuard = tvProgressiveFile && readAhead.mode != ReadAhead.STANDARD
+        loadGuard = null
+        val exo: Player = if (usingMpv) MpvPlayer(application!!, extendedReadAhead = remuxGuard) { UsenetPlayback.refusal(playing) } else ExoPlayer.Builder(application!!, renderers)
             .setMediaSourceFactory(mediaSources)
             // A bigger cushion after each stall (Kodi-like) for links that only just keep up with the film's bitrate.
-            .setLoadControl(RebufferGuard(ReadAheadPreferences(application!!).loadControl(usenet = dev.pov.tv.data.UsenetLinks.isNzb(playing)),
-                quickStartMs = RebufferGuard.USENET_QUICK_START_MS.takeIf { dev.pov.tv.data.UsenetLinks.isNzb(playing) },
-                quickStartIf = ::heavyVideo).also { guard -> loadGuard = guard.takeIf { dev.pov.tv.data.UsenetLinks.isNzb(playing) } })
+            .setLoadControl(RebufferGuard(readAhead.loadControl(usenet = usenetPlaying, tvProgressiveFile = tvProgressiveFile),
+                quickStartMs = RebufferGuard.USENET_QUICK_START_MS.takeIf { usenetPlaying },
+                quickStartIf = ::heavyVideo,
+                fileSizeBytes = if (remuxGuard) fileBytes::get else null,
+                highBitrateStartMs = if (remuxGuard) RebufferGuard.HIGH_BITRATE_START_MS else 0L)
+                .also { guard -> loadGuard = guard.takeIf { usenetPlaying || remuxGuard } })
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(SkipStepPreferences(application!!).milliseconds).setSeekForwardIncrementMs(SkipStepPreferences(application!!).milliseconds).build()
@@ -502,6 +529,7 @@ object InAppPlaybackSession {
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!isCurrent(exo)) return
+                tvRecovery.changed(playWhenReady, backgroundPause || inBackground, error != null)
                 if (playWhenReady && enforceVideoCompatibility(exo)) return
                 // Another app taking audio focus while POV is away is not a user pause: coming back still resumes.
                 if (!backgroundPause && !playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) resumeAfterBackground = false
@@ -518,12 +546,16 @@ object InAppPlaybackSession {
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (!isCurrent(exo) || reason != Player.DISCONTINUITY_REASON_SEEK) return
                 seekStartedAt = android.os.SystemClock.elapsedRealtime(); seekTargetMs = newPosition.positionMs
+                slowDelivery.seeked()
                 // Only a seek once the video has played: the jump to the resume point at a start keeps the start's buffer.
-                if (lastLinkSaved) { loadGuard?.seeked(); dev.pov.tv.usenet.UsenetStream.seekPending = true }
+                if (lastLinkSaved) { loadGuard?.seeked(alreadyReady = exo.playbackState == Player.STATE_READY); dev.pov.tv.usenet.UsenetStream.seekPending = true }
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (state == Player.STATE_BUFFERING) slowDelivery.bufferingStarted(nowMs)
+                if (state == Player.STATE_READY || state == Player.STATE_ENDED) slowDelivery.bufferingEnded(nowMs)
                 if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
                 // seeks between builds and apps. A seek inside what is already buffered never leaves READY: not logged.
@@ -569,7 +601,7 @@ object InAppPlaybackSession {
                     val parameters = exo.trackSelectionParameters
                     exo.trackSelectionParameters = parameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
                     exo.prepare()
-                    handler.post { if (isCurrent(exo)) { exo.trackSelectionParameters = parameters; exo.play() } }
+                    handler.post { if (isCurrent(exo)) { exo.trackSelectionParameters = parameters; resumeAfterRendererRecovery(exo) } }
                     return
                 }
                 // "Player stuck playing with no progress": the player had started, then the next data came late (one
@@ -580,7 +612,7 @@ object InAppPlaybackSession {
                     stuckRetries++
                     android.util.Log.w("PovPlayer", "Player stuck with no progress; re-opening at the same spot ($stuckRetries of $MAX_STUCK_RETRIES)")
                     if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) dev.pov.tv.UsenetLog.i("player was stuck with no progress; re-opening at the same spot")
-                    exo.prepare(); exo.play()
+                    retrySource(exo)
                     notifyChanged()
                     return
                 }
@@ -591,7 +623,7 @@ object InAppPlaybackSession {
                     saveLocal()
                     if (inBackground) networkRetryPending = true
                     else handler.postDelayed({
-                        if (isCurrent(exo) && exo.playerError != null && error == null) { exo.prepare(); exo.play() }
+                        if (isCurrent(exo) && exo.playerError != null && error == null) retrySource(exo)
                     }, QUIET_RETRY_DELAY_MS)
                     notifyChanged()
                     return
@@ -601,13 +633,13 @@ object InAppPlaybackSession {
                 // point, quietly and a few times in a row, waiting a little longer each time. The link itself is asked
                 // for again, so a provider's fresh redirect token is used.
                 val failureKind = (failure as? androidx.media3.exoplayer.ExoPlaybackException)?.type
-                if (liveStream && error == null && liveRetries < MAX_LIVE_RETRIES &&
+                if (liveStream && error == null && liveRetries < MAX_LIVE_RETRIES && !refusedUsenet(failure) &&
                     (failureKind == androidx.media3.exoplayer.ExoPlaybackException.TYPE_SOURCE || isNetworkFailure(failure) ||
                         failure.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)) {
                     liveRetries++
                     android.util.Log.w("PovPlayer", "Live stream dropped (${failure.errorCodeName}); re-opening at the live point ($liveRetries of $MAX_LIVE_RETRIES)")
                     handler.postDelayed({
-                        if (isCurrent(exo) && exo.playerError != null && error == null) { exo.seekToDefaultPosition(); exo.prepare(); exo.play() }
+                        if (isCurrent(exo) && exo.playerError != null && error == null) retrySource(exo, atLiveEdge = true)
                     }, LIVE_RETRY_DELAY_MS * liveRetries)
                     notifyChanged()
                     return
@@ -632,7 +664,7 @@ object InAppPlaybackSession {
                     }
                     android.util.Log.w("PovPlayer", "Source error ${failure.errorCodeName}; quiet retry $sourceRetries of $maxRetries", failure)
                     handler.postDelayed({
-                        if (isCurrent(exo) && exo.playerError != null && error == null) { exo.prepare(); exo.play() }
+                        if (isCurrent(exo) && exo.playerError != null && error == null) retrySource(exo)
                     }, if (aioStreams) AIO_RETRY_DELAY_MS else SOURCE_RETRY_DELAY_MS)
                     notifyChanged()
                     return
@@ -655,7 +687,12 @@ object InAppPlaybackSession {
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build())
         exo.seekTo(position)
         exo.prepare()
-        exo.playWhenReady = shouldPlay
+        if (DeviceLayout.tv && inBackground && (replacingPausedTv != null || mpvFallback)) {
+            exo.playWhenReady = false
+            resumeAfterBackground = shouldPlay
+        } else {
+            exo.playWhenReady = shouldPlay
+        }
         restartCheckpoint()
         notifyChanged()
         return true
@@ -702,6 +739,26 @@ object InAppPlaybackSession {
         if (targetView?.get() === view) targetView = null
         if (view.player != null) view.player = null
         view.keepScreenOn = false
+    }
+
+    private fun resumeAfterRendererRecovery(exo: Player) {
+        if (DeviceLayout.phone) { exo.play(); return }
+        tvRecovery.rendererReady(exo, inBackground) { resumeAfterBackground = it }
+    }
+
+    private fun retrySource(exo: Player, atLiveEdge: Boolean = false) {
+        // Phone VOD keeps its immediate prepare-and-play. A phone live retry goes through the same
+        // deferral as TV: seek now, and if Home was pressed during the delay, the foreground gate
+        // prepares and plays only when the latest pause choice (tracked in tvRecovery) asked to play.
+        if (DeviceLayout.phone && !atLiveEdge) {
+            exo.prepare()
+            exo.play()
+            return
+        }
+        tvRecovery.retry(exo, inBackground, atLiveEdge) { resume ->
+            networkRetryPending = true
+            resumeAfterBackground = resume
+        }
     }
 
     fun retry() {
@@ -870,7 +927,7 @@ object InAppPlaybackSession {
         val parameters = exo.trackSelectionParameters
         exo.trackSelectionParameters = parameters.buildUpon().setTrackTypeDisabled(trackType, true).build()
         exo.prepare()
-        handler.postDelayed({ if (isCurrent(exo)) { exo.trackSelectionParameters = parameters; exo.play() } },
+        handler.postDelayed({ if (isCurrent(exo)) { exo.trackSelectionParameters = parameters; resumeAfterRendererRecovery(exo) } },
             if (code == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED || code == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) 800L else 0L)
         notifyChanged()
         return true
@@ -937,16 +994,16 @@ object InAppPlaybackSession {
      * Without a known size (a link saved before sizes were kept), the size the server reports for the video file
      * itself fills the badge. Playlists and subtitles are other addresses, and anything under 50 MB is ignored.
      */
-    private fun sizeFromServer(playing: String, opened: String = playing) = object : androidx.media3.datasource.TransferListener {
+    private fun sizeFromServer(playing: String, opened: String, fileBytes: java.util.concurrent.atomic.AtomicReference<Long?>) = object : androidx.media3.datasource.TransferListener {
         override fun onTransferInitializing(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
         override fun onTransferStart(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {
-            if (mediaSize != null || dataSpec.uri.toString() != opened) return
+            if (fileBytes.get() != null || dataSpec.uri.toString() != opened) return
             val headers = (source as? androidx.media3.datasource.HttpDataSource)?.responseHeaders ?: return
             fun header(name: String) = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
             // "Content-Range: bytes 0-1023/4567890" carries the whole file's size; otherwise a full response's length.
             val total = header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull()
                 ?: header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { dataSpec.position == 0L }
-            if (total == null || total < MIN_SERVER_SIZE) return
+            if (total == null || total < MIN_SERVER_SIZE || !fileBytes.compareAndSet(null, total)) return
             handler.post { if (sourceUrl == playing && mediaSize == null) { mediaSize = total; notifyChanged() } }
         }
         override fun onBytesTransferred(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean, bytesTransferred: Int) {}

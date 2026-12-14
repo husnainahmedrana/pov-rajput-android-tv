@@ -268,6 +268,98 @@ class UsenetStreamTest {
     private fun mkv(size: Int, seed: Int) = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) + Random(seed).nextBytes(size - 4)
 
     // ---- tests ----
+    @Test fun `scrambled sample led RAR ignores trailing sidecar when retrying by article name`() {
+        val server = server()
+        val movie = mkv(450_000, 71)
+        val parts = rar5Set(listOf("sample.mkv" to mkv(100_000, 1),
+            "Film.mkv" to movie), 100_000)
+        val files = parts.mapIndexed { i, bytes ->
+            server.post(bytes, even(bytes.size, 40_000), "movie.part%02d.rar".format(i + 1), "hidden $i")
+        } + server.post(ByteArray(100), listOf(100), "info.nfo", "hidden info")
+        val opened = UsenetMedia.open(pool(server, 4), Nzb(files, null))
+        assertEquals("Film.mkv", opened.name)
+        assertReadsLike(movie, opened.source, 3)
+    }
+
+    @Test fun `missing episode after a sample reports an episode error`() {
+        val server = server()
+        val parts = rar5Set(listOf("sample.mkv" to mkv(100_000, 1),
+            "Series.S01E01.mkv" to mkv(200_000, 71)), 100_000)
+        val files = parts.mapIndexed { i, bytes ->
+            server.post(bytes, even(bytes.size, 40_000), "series.part%02d.rar".format(i + 1))
+        }
+        try {
+            UsenetMedia.open(pool(server, 4), Nzb(files, null), episode = 1 to 2)
+            fail("Missing episode should be rejected")
+        } catch (error: UnsupportedSetException) {
+            assertTrue(error.message.orEmpty(), error.message.orEmpty().contains("episode"))
+        }
+    }
+
+    @Test fun `inner movie starts on a later volume after a teaser`() {
+        val movie = mkv(450_000, 71)
+        val inner = rar5Set(listOf("teaser.mp4" to mkv(130_000, 72),
+            "Trailer.Park.Boys.2006.mkv" to movie), 100_000)
+        checkFeature(inner.mapIndexed { i, bytes -> "movie.part%02d.rar".format(i + 1) to bytes }, 180_000, movie)
+    }
+
+    @Test fun `7z keeps the requested episode ahead of a larger matching trailer and other episodes`() {
+        val directory = java.nio.file.Files.createTempDirectory("archive-video").toFile()
+        try {
+            val movie = mkv(310_000, 41)
+            val archive = java.io.File(directory, "series.7z")
+            org.apache.commons.compress.archivers.sevenz.SevenZOutputFile(archive).use { out ->
+                out.setContentCompression(org.apache.commons.compress.archivers.sevenz.SevenZMethod.COPY)
+                fun put(name: String, bytes: ByteArray) {
+                    val entry = org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry()
+                    entry.name = name
+                    out.putArchiveEntry(entry)
+                    out.write(bytes)
+                    out.closeArchiveEntry()
+                }
+                put("Show.S01E01.mkv", mkv(500_000, 42))
+                put("Trailers/Show.S01E02.mkv", mkv(400_000, 43))
+                put("Show.S01E02.mkv", movie)
+            }
+            val server = server()
+            val bytes = archive.readBytes()
+            val nzb = Nzb(listOf(server.post(bytes, even(bytes.size, 40_000), archive.name)), null)
+            val opened = UsenetMedia.open(pool(server, 4), nzb, directory, episode = 1 to 2)
+            assertEquals("Show.S01E02.mkv", opened.name)
+            assertReadsLike(movie, opened.source, 3)
+        } finally { directory.deleteRecursively() }
+    }
+
+    private fun checkFeature(files: List<Pair<String, ByteArray>>, partSize: Int, movie: ByteArray) {
+        val server = server()
+        val outer = rar5Set(files, perVolume = partSize)
+        val nzb = Nzb(outer.mapIndexed { i, bytes ->
+            server.post(bytes, even(bytes.size, 40_000), "repack.part%02d.rar".format(i + 1))
+        }, null)
+        val opened = UsenetMedia.open(pool(server, 4), nzb)
+        assertEquals("Trailer.Park.Boys.2006.mkv", opened.name)
+        assertReadsLike(movie, opened.source, 8)
+    }
+
+    @Test fun `outer trailer does not hide a movie in a nested RAR`() {
+        val movie = mkv(450_000, 71)
+        val inner = rar5(movie, "Trailer.Park.Boys.2006.mkv", perVolume = 100_000)
+        checkFeature(listOf("Movie.TRAILER.1080p.mp4" to mkv(60_000, 72)) +
+            inner.mapIndexed { i, bytes -> "movie.part%02d.rar".format(i + 1) to bytes }, 180_000, movie)
+    }
+
+    @Test fun `movie can begin after a sample spans RAR volumes`() {
+        val movie = mkv(450_000, 71)
+        checkFeature(listOf("Sample/clip.mkv" to mkv(130_000, 72),
+            "Trailer.Park.Boys.2006.mkv" to movie), 100_000, movie)
+    }
+
+    @Test fun `larger trailer does not outrank direct feature`() {
+        val movie = mkv(450_000, 71)
+        checkFeature(listOf("Movie-trailer.mkv" to mkv(500_000, 72),
+            "Trailer.Park.Boys.2006.mkv" to movie), 1_000_000, movie)
+    }
+
 
     @Test fun `RAR volumes inside a RAR set play straight from the outer volumes`() {
         val video = mkv(1_300_000, 71)

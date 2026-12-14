@@ -7,7 +7,6 @@
     <string name="live_all_channels">Toutes les chaînes</string>
     <string name="live_no_channels">Aucune chaîne dans cette catégorie pour le moment.</string>
     <string name="live_more_channels">Plus de chaînes</string>
-    <string name="live_more_failed">Impossible de charger plus de chaînes. Appuyez sur « Plus de chaînes » pour réessayer.</string>
     <string name="live_no_more_channels">Ce sont toutes les chaînes.</string>
     <string name="live_favourite">"★  Ajouter aux favoris"</string>
     <string name="live_unfavourite">Retirer des favoris</string>

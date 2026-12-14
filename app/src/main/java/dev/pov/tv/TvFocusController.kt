@@ -169,6 +169,12 @@ internal class TvFocusController(
         return targets.groupBy(::owner).map { (row, items) -> FocusRow(row, items) }
     }
 
+    fun rememberCurrent() {
+        val snapshot = capture()
+        lastKey = snapshot.key
+        lastOccurrence = snapshot.occurrence
+    }
+
     fun first(): Boolean {
         val target = lastKey?.let { find(it, lastOccurrence) } ?: leaves().firstOrNull() ?: return false
         return select(target)

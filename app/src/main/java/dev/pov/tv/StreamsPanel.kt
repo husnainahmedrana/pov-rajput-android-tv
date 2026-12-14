@@ -22,12 +22,29 @@ import kotlin.math.roundToInt
 /**
  * The player's Streams panel: a see-through layer over the playing video, the title and a column of sources on the
  * left (All, then each add-on with its count), and the links on the right with the playing one pinned first.
- * Moving onto a source filters the links straight away; Right goes into them, Left back to the sources, and Back
- * shows all links again before it closes the panel. On a phone the sources are tapped.
+ * Moving onto a source filters the links straight away; Right lands on the first link from that source, Left
+ * goes back to the sources, and Back closes the panel. On a phone the sources are tapped.
  */
 internal object StreamsPanel {
     /** One link: the add-ons that returned it (a file several found is one link), its row, and whether it is playing. */
     data class Entry(val sources: List<String>, val choice: PlayerSheetChoice, val playing: Boolean)
+
+    /** Whether [entry] shows under [filter]: the playing link stays pinned whatever the filter. */
+    internal fun isEntryVisible(entry: Entry, filter: String?): Boolean =
+        filter.isNullOrEmpty() || filter in entry.sources || entry.playing
+
+    /**
+     * The link Right from a source row should land on: the first link from the filtered source, even though the
+     * playing link from another source stays pinned above it. With no filter (or no match) it is the first
+     * visible link, or -1 when there is none.
+     */
+    internal fun entryFocusIndex(entries: List<Entry>, filter: String?): Int {
+        if (!filter.isNullOrEmpty()) {
+            val matching = entries.indexOfFirst { filter in it.sources }
+            if (matching >= 0) return matching
+        }
+        return entries.indexOfFirst { isEntryVisible(it, filter) }
+    }
 
     fun create(context: Context, title: String, entries: List<Entry>): Dialog {
         val density = context.resources.displayMetrics.density
@@ -66,11 +83,11 @@ internal object StreamsPanel {
         var filter: String? = null
         val sourceRows = mutableListOf<TextView>()
         val painters = mutableListOf<() -> Unit>()
-        fun firstVisibleLink(): View? = linkViews.firstOrNull { it.visibility == View.VISIBLE }
+        fun linkToFocus(): View? = linkViews.getOrNull(entryFocusIndex(entries, filter))
         fun apply(next: String?) {
             filter = next
             // The playing link stays pinned at the top whatever the filter.
-            entries.forEachIndexed { index, entry -> linkViews[index].visibility = if (next == null || next in entry.sources || entry.playing) View.VISIBLE else View.GONE }
+            entries.forEachIndexed { index, entry -> linkViews[index].visibility = if (isEntryVisible(entry, next)) View.VISIBLE else View.GONE }
             painters.forEach { it() }
             scroll.scrollTo(0, 0)
         }
@@ -89,7 +106,7 @@ internal object StreamsPanel {
             row.setOnFocusChangeListener { _, focused -> if (focused && DeviceLayout.tv) apply(key.ifEmpty { null }) else painters.forEach { it() } }
             row.setOnClickListener { apply(if (!DeviceLayout.tv && key.isNotEmpty() && filter == key) null else key.ifEmpty { null }) }
             row.setOnKeyListener { _, keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) { firstVisibleLink()?.requestFocus(); true } else false
+                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) { linkToFocus()?.requestFocus(); true } else false
             }
             return row
         }
@@ -106,10 +123,8 @@ internal object StreamsPanel {
             }
         }
         dialog.setOnKeyListener { _, keyCode, event ->
-            // Back shows all links again first, then closes the panel.
-            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && filter != null) {
-                apply(null); sourceRows.first().let { row -> if (row.isFocused) row.requestFocus() }; true
-            } else keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && filter != null
+            // Back leaves the panel straight away, filtered or not; Left is the way back to the sources.
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) { dialog.dismiss(); true } else false
         }
 
         val frame = FrameLayout(context)

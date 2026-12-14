@@ -31,9 +31,9 @@ internal object SevenZipMedia {
                 .setMaxMemoryLimitKiB(64 * 1024).setPassword(password).get() }
             log("7z: directory read in ${ms()} ms (${channel.readCalls} reads), ${archive.entries.count()} entries")
             archivesInside(source, archive, channel, log, wanted, cache, password)?.let { return it }
-            val entry = archive.entries.filter { !it.isDirectory && it.name.orEmpty().substringAfterLast('.').lowercase() in videos &&
+            val candidates = archive.entries.filter { !it.isDirectory && it.name.orEmpty().substringAfterLast('.').lowercase() in videos &&
                 (wanted == null || wanted(it.name.orEmpty().substringAfterLast('/'))) }
-                .maxByOrNull { it.size } ?: throw IOException(if (wanted != null) L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link.")
+            val entry = ArchiveVideo.best(candidates, { it.name.orEmpty() }, { it.size }) ?: throw IOException(if (wanted != null) L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link.")
                     else L10n.tr(R.string.t_the_7z_archive_contains_no_video, "The 7z archive contains no video."))
             if (entry.size <= 0) throw IOException(L10n.tr(R.string.t_the_7z_video_is_empty, "The 7z video is empty."))
             SevenZipAes.open(source, archive, entry, password)?.also { log("7z: encrypted video, key ready at ${ms()} ms") }?.let { direct ->
@@ -99,7 +99,7 @@ internal object SevenZipMedia {
         fun leaf(entry: SevenZArchiveEntry) = entry.name.orEmpty().substringAfterLast('/').substringAfterLast('\\')
         val inner = data.filter { NestedArchive.isArchiveName(leaf(it)) }
         if (inner.isEmpty()) return null
-        val video = data.filter { leaf(it).substringAfterLast('.').lowercase() in videos }.maxOfOrNull { it.size } ?: 0L
+        val video = data.filter { leaf(it).substringAfterLast('.').lowercase() in videos && !ArchiveVideo.isExtra(it.name.orEmpty()) }.maxOfOrNull { it.size } ?: 0L
         val held = inner.sumOf { it.size }
         if (held < video * 4) return null
         val copy = org.apache.commons.compress.archivers.sevenz.SevenZMethod.COPY

@@ -7,7 +7,6 @@
     <string name="live_all_channels">Alle zenders</string>
     <string name="live_no_channels">Er zijn nu geen zenders in deze categorie.</string>
     <string name="live_more_channels">Meer zenders</string>
-    <string name="live_more_failed">Kon geen extra zenders laden. Druk op ‘Meer zenders’ om het opnieuw te proberen.</string>
     <string name="live_no_more_channels">Dat zijn alle zenders.</string>
     <string name="live_favourite">"★  Toevoegen aan Favorieten"</string>
     <string name="live_unfavourite">Verwijderen uit Favorieten</string>

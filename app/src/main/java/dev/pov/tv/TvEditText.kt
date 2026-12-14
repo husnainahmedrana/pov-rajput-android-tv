@@ -7,12 +7,32 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 /** A text field whose Back press closes the TV keyboard and hands focus to the dialog's actions. */
-internal class TvEditText(context: Context) : EditText(context) {
+internal class TvEditText(context: Context, private val openKeyboardOnCenter: Boolean = false) : EditText(context) {
     var onBack: (() -> Unit)? = null
 
+    private var keyboardPressDownTime: Long? = null
+
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (openKeyboardOnCenter && keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val keyboardVisible = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                keyboardPressDownTime = if (keyboardVisible) null else event.downTime
+            }
+            if (keyboardPressDownTime == event.downTime) {
+                // Keep the whole opening press away from the IME, including the release.
+                if (event.action == KeyEvent.ACTION_UP) {
+                    keyboardPressDownTime = null
+                    if (!event.isCanceled) {
+                        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(this, 0)
+                    }
+                }
+                return true
+            }
+        }
         val handler = onBack
         // Phones keep the standard Back: close the keyboard, then the search or dialog.
         if (keyCode == KeyEvent.KEYCODE_BACK && handler != null && DeviceLayout.tv) {

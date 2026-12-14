@@ -1858,6 +1858,7 @@
     <string name="t_status_checking_release">Checking the release is complete</string>
     <string name="t_status_first_data">Getting ready to play</string>
     <string name="t_status_buffering">Buffering</string>
+    <string name="t_slow_delivery_advice">Connection too slow for this stream — buffering keeps interrupting. Try a wired connection, move closer to the router, or pick a lower-bitrate link in Streams.</string>
     <string name="t_status_video_server">the video server</string>
     <string name="t_play_videos_with">Play videos with</string>
     <string name="t_play_videos_with_hint">Applies to the next video. Another player on this device, such as Kodi or Dune HD Media Center, can play Dolby Vision Profile 7 and lossless audio with its own video and audio pipeline. Nabrio serves every link to it, Usenet and Easynews too, and keeps Continue Watching and Trakt or Simkl up to date.</string>

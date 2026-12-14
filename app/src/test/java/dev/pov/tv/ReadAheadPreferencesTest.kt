@@ -2,6 +2,8 @@ package dev.pov.tv
 
 import androidx.media3.exoplayer.DefaultLoadControl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReadAheadPreferencesTest {
@@ -18,5 +20,31 @@ class ReadAheadPreferencesTest {
         assertEquals((384 * mb / 4).toInt(), ReadAheadPreferences.usenetBudgetBytes(384 * mb, 50))
         assertEquals(50_000_000, ReadAheadPreferences.usenetBudgetBytes(384 * mb, 20))
         assertEquals((24 * mb).toInt(), ReadAheadPreferences.usenetBudgetBytes(64 * mb, 50))
+    }
+
+    @Test fun `only an eligible TV progressive file retains three seconds`() {
+        // TV, progressive HTTP file, LONG/MAXIMUM, not Usenet: 3 s instead of 10 s (TV-012).
+        assertEquals(3_000, ReadAheadPreferences.retainedBackBufferMs(false, ReadAhead.LONG, true))
+        assertEquals(3_000, ReadAheadPreferences.retainedBackBufferMs(false, ReadAhead.MAXIMUM, true))
+        // Usenet, STANDARD, and every non-eligible route (phone, live, adaptive) keep 10 s.
+        assertEquals(10_000, ReadAheadPreferences.retainedBackBufferMs(true, ReadAhead.LONG, true))
+        assertEquals(10_000, ReadAheadPreferences.retainedBackBufferMs(false, ReadAhead.STANDARD, true))
+        assertEquals(10_000, ReadAheadPreferences.retainedBackBufferMs(false, ReadAhead.LONG, false))
+        assertEquals(ReadAheadPreferences.BACK_BUFFER_MS, ReadAheadPreferences.retainedBackBufferMs(true, ReadAhead.MAXIMUM, false))
+    }
+
+    @Test fun `only a positively verified http scheme counts as HTTP`() {
+        assertTrue(ReadAheadPreferences.isHttpUrl("http://cdn.example/movie.mkv"))
+        assertTrue(ReadAheadPreferences.isHttpUrl("HTTPS://cdn.example/movie.mkv"))
+        assertFalse(ReadAheadPreferences.isHttpUrl("ftp://cdn.example/movie.mkv"))
+        assertFalse(ReadAheadPreferences.isHttpUrl("//cdn.example/movie.mkv"))
+        assertFalse(ReadAheadPreferences.isHttpUrl("movie.mkv"))
+    }
+
+    @Test fun `adaptive manifest URLs are not progressive files`() {
+        assertTrue(ReadAheadPreferences.isAdaptiveStreamingUrl("https://cdn.example/master.m3u8?token=1"))
+        assertTrue(ReadAheadPreferences.isAdaptiveStreamingUrl("https://cdn.example/video.MPD#t=10"))
+        assertFalse(ReadAheadPreferences.isAdaptiveStreamingUrl("https://cdn.example/movie.mkv"))
+        assertFalse(ReadAheadPreferences.isAdaptiveStreamingUrl("https://cdn.example/movie.mp4?next=.m3u8"))
     }
 }

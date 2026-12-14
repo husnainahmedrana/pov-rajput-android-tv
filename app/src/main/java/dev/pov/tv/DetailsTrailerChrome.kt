@@ -39,7 +39,16 @@ internal class DetailsTrailerChrome(private val eligible: () -> Boolean,
         if (event.action != KeyEvent.ACTION_DOWN) return code in revealKeys
         if (!playing || !eligible()) { restore(); return code in revealKeys }
         held += code; handler.removeCallbacks(idle)
-        if (hidden) { revealKeys += code; restore() }
+        if (hidden) {
+            // Restore before dispatch. Navigation moves immediately, but a hidden OK must
+            // never activate a title that the viewer could not see.
+            when (code) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> restore()
+                else -> { revealKeys += code; restore() }
+            }
+        }
         return code in revealKeys
     }
     private var touchReveal = false
