@@ -100,6 +100,8 @@ class MainActivity : Activity() {
     private lateinit var scroller: ScrollView
     private val navigationViews = mutableMapOf<String, View>()
     private var destination = "home"
+    /** The update version dismissed with Later in this session, kept across a rebuild (recreate). */
+    private var dismissedUpdateVersion: String? = null
     private var isHome = false
     /** Home and the Movies/Shows tabs: the focused title fills the pinned feature (synopsis, backdrop, trailer). */
     private var featurePage = false
@@ -255,6 +257,7 @@ class MainActivity : Activity() {
     private val featureHandler = Handler(Looper.getMainLooper())
     private val rotationHandler = Handler(Looper.getMainLooper())
     private var heroRotation: Runnable? = null
+    private val heroRotationGate = HeroRotationGate()
 
     /** Phone title page: the trailer shown full screen in landscape (null when it isn't). */
     private var trailerFullscreen: FrameLayout? = null
@@ -408,7 +411,8 @@ class MainActivity : Activity() {
         dev.pov.tv.data.Newznab.diskDir = java.io.File(cacheDir, "season-search")
         if (savedInstanceState == null && !publicPreview && !sourcePreview) showSplash()
         if (!publicPreview) refreshWatched()
-        shell(); if (sourcePreview) sourceChoiceAudit() else home(); body.post { openLauncherResume(intent); openAddonLink(intent) }; if (!publicPreview) { retrySync(); remindRelink(); checkStartupUpdate() }
+        dismissedUpdateVersion = savedInstanceState?.getString(StartupRestore.KEY_DISMISSED_UPDATE)
+        shell(); if (sourcePreview) sourceChoiceAudit() else if (StartupRestore.destinationToRestore(savedInstanceState?.getString(StartupRestore.KEY_DESTINATION)) == "settings") settings() else home(); body.post { openLauncherResume(intent); openAddonLink(intent) }; if (!publicPreview) { retrySync(); remindRelink(); checkStartupUpdate() }
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener(contentFocusChanged)
         if (!publicPreview) watchSettings(true)
         // A restore reopens the app; say what happened once it is back.
@@ -617,6 +621,12 @@ class MainActivity : Activity() {
             navigate { showSources(finished.copy(season = next.season, episode = next.episode), autoplayNext = true) }
         }
     }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(StartupRestore.KEY_DESTINATION, destination)
+        outState.putString(StartupRestore.KEY_DISMISSED_UPDATE, dismissedUpdateVersion)
+    }
+
     override fun onPause() {
         // Keep the outgoing target until the incoming fullscreen view can attach first.
         heroTrailer?.stop()
@@ -819,8 +829,16 @@ class MainActivity : Activity() {
     private var externalOverlay: ExternalOpeningOverlay? = null
     @Volatile private var externalCancelled = false
 
+    private val catalogFilters = CatalogFilterMenu()
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         lastInputAt = android.os.SystemClock.elapsedRealtime()
+        // The next press can still reach this window while the filter dialog takes focus.
+        if (catalogFilters.key(event)) return true
+        // TV-008: a directional press is the intent that freezes the rotating billboard on its actions.
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in setOf(
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT))
+            heroRotationGate.onDirectionalKey()
         if (trailerFullscreen != null && (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)) {
             if (event.action == KeyEvent.ACTION_UP) exitTrailerFullscreen()
             return true
@@ -941,11 +959,24 @@ class MainActivity : Activity() {
                         val match = if (time == null || cells == null) null
                             else guideCellAtTime((0 until cells.childCount).map(cells::getChildAt), time)
                         match ?: target
-                    } else if ((direction == View.FOCUS_DOWN && targetTag?.startsWith("season:") == true) ||
-                        (direction == View.FOCUS_UP && targetTag?.startsWith("addon-season:") == true)) {
+                    } else if (targetTag?.startsWith("season:") == true || targetTag?.startsWith("addon-season:") == true) {
+                        // Returning to the season tabs (Down from the episodes, or Up from Cast below them) restores
+                        // the tab that had focus: a boundary row otherwise always enters at its first item, Season 1.
+                        // From Cast the focused view sits outside the episode host, so fall back to the page-level tab.
+                        // On first entry no tab has had focus yet, so fall back to the active (selected) season's tab.
                         val episodes = generateSequence(focused) { it.parent as? View }
                             .filterIsInstance<ShowSeasonEpisodes>().firstOrNull()
-                        episodes?.lastFocusedSeason?.takeIf { it.parent === target.parent }
+                        val restored = (episodes?.lastFocusedSeason ?: lastFocusedSeasonTab)?.takeIf { it.parent === target.parent }
+                            ?: selectedSeasonTab(targetTag, target)
+                        // Up onto the tabs from below (Cast, whose cards carry cast:/crew: tags, or anything under
+                        // the tabs): put the page back where it was before that was entered (captured when the tabs
+                        // lost focus). Posted so the focus reveal for the restored tab cannot scroll it away.
+                        // Down from the episodes and routine Left/Right tab moves never touch the scroll.
+                        if (restored != null && direction == View.FOCUS_UP) {
+                            val y = scrollBeforeCast
+                            body.post { if (body.isAttachedToWindow) restoreAfterCast(y) }
+                        }
+                        restored
                     } else null
                 }
             }
@@ -3793,16 +3824,18 @@ class MainActivity : Activity() {
                     tag = "addon-season:$number"
                 }
                 tab.setOnFocusChangeListener { view, focused ->
-                    if (focused) tvEpisodes?.lastFocusedSeason = view
+                    if (focused) { tvEpisodes?.lastFocusedSeason = view; lastFocusedSeasonTab = view }
+                    else scrollBeforeCast = scroller.scrollY
                     paintSeasonTab(tab, number == season, focused)
                 }
                 tab.setOnClickListener {
                     if (number == season) return@setOnClickListener
-                    season = number; selectedSeasons[key] = number
+                    season = number; selectedSeasons[key] = number; selectedAddonSeasonTab = tab
                     views.forEach { (value, view) -> paintSeasonTab(view, value == season, view.hasFocus()) }
                     render()
                 }
                 paintSeasonTab(tab, number == season, false)
+                if (number == season) selectedAddonSeasonTab = tab
                 views += number to tab
                 tabs.addView(tab, margin(-2, 36, right = 8))
             }
@@ -4194,6 +4227,11 @@ class MainActivity : Activity() {
         val view = rail ?: return false
         // While a video plays, the menu opens on Now playing so it is one press away.
         val target = navigationViews["nowplaying"] ?: navigationViews[destination] ?: navigationViews["home"] ?: return false
+        // Native horizontal moves bypass TvFocusController.move(). Save the poster we actually leave.
+        if (DeviceLayout.tv && backStack.isEmpty() && (destination == "movie" || destination == "series") &&
+            (body.findFocus()?.parent as? View)?.tag == "media-grid-row") {
+            focusController.rememberCurrent()
+        }
         setRailExpanded(true, animate = false)
         fun attempt() { if (!target.requestFocus()) setRailExpanded(false) }
         // Focus only once the widened menu has been laid out; until then its items have no size.
@@ -4361,6 +4399,7 @@ class MainActivity : Activity() {
 
     /** Cycles the billboard through the Top 10 titles every five seconds while no shelf is in use. */
     private fun rotateFeature(frame: FrameLayout, rotation: List<MediaItemData>) {
+        heroRotationGate.reset()
         heroRotation?.let(rotationHandler::removeCallbacks)
         var index = rotation.indexOfFirst { it.imdbId == (frame.getTag(R.id.pov_feature_item) as? MediaItemData)?.imdbId }.coerceAtLeast(0)
         lateinit var step: Runnable
@@ -4387,9 +4426,13 @@ class MainActivity : Activity() {
             override fun run() {
                 if (heroRotation !== this || isDestroyed) return
                 rotationHandler.postDelayed(this, FEATURE_INTERVAL_MS)
-                val focus = currentFocus
+                // Page focus first (as TvFocusController reads it); window focus only matters outside the body.
+                val focus = body.findFocus() ?: currentFocus
                 val inShelves = focus != null && within(focus, body) && !within(focus, frame)
-                if (!resumed || !flix || featureHero() !== frame || inShelves) return
+                // TV-008: after a directional key lands focus on a banner action, hold that title still.
+                val actions = frame.findViewWithTag<View>("feature-actions") ?: frame
+                val inActions = focus != null && within(focus, actions)
+                if (!resumed || !flix || featureHero() !== frame || inShelves || !heroRotationGate.allowsTimedRotation(inActions)) return
                 // Phone: the title waits while its trailer loads or plays; the trailer's end moves it on.
                 if (DeviceLayout.phone && heroTrailer?.status in PHONE_TRAILER_BUSY) return
                 move(1)
@@ -4561,7 +4604,10 @@ class MainActivity : Activity() {
         frame.findViewWithTag<LinearLayout>("feature-ratings")?.let { heroRatings(it, item) }
         frame.findViewWithTag<TextView>("feature-meta").text = listOf(item.year, item.genres.take(2).joinToString(" · "), item.runtime)
             .filter(String::isNotBlank).joinToString("   ")
-        frame.findViewWithTag<TextView>("feature-description").apply { text = item.description; visibility = if (item.description.isBlank()) View.GONE else View.VISIBLE }
+        frame.findViewWithTag<TextView>("feature-description").apply {
+            text = HomeBannerStyle.cleanSynopsis(item.description)
+            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+        }
         // A longer description may now reach the shelf above the focused one.
         if (featurePage && flixScrollTarget > 0) frame.post { if (featurePage && flixScrollTarget > 0) fadeShelvesAbove(maxOf(flixScrollTarget + featureCopyBottom(), flixShelfTop), flixShelfBottom) }
     }
@@ -4910,7 +4956,7 @@ class MainActivity : Activity() {
         running?.cancel()
         val start = (carried + offset).coerceIn(-2f * expandedWidth(), 2f * expandedWidth())
         fun apply(value: Float) { for (index in 0 until row.childCount) row.getChildAt(index).translationX = if (index > focused) value else 0f }
-        if (start == 0f) { apply(0f); return }
+        if (start == 0f || !ValueAnimator.areAnimatorsEnabled()) { apply(0f); return }
         apply(start)
         shelfSlides[row] = ValueAnimator.ofFloat(start, 0f).apply {
             val (time, curve) = shelfMotion(); duration = time; interpolator = curve
@@ -4928,6 +4974,10 @@ class MainActivity : Activity() {
         rowGlides.remove(strip)?.cancel()
         val from = strip.scrollX
         if (from == x) return
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            strip.scrollTo(x, 0)
+            return
+        }
         rowGlides[strip] = ValueAnimator.ofInt(from, x).apply {
             val (time, curve) = shelfMotion(); duration = time; interpolator = curve
             addUpdateListener { strip.scrollTo(it.animatedValue as Int, 0) }
@@ -4976,6 +5026,17 @@ class MainActivity : Activity() {
         for (index in 0 until body.childCount) {
             val child = body.getChildAt(index)
             if (child.tag == "featured-hero") continue
+            // Anime keeps all pages in one host above its footer. Fading the host hides
+            // the focused row too, so compare each row in the same body coordinates.
+            if (child is ViewGroup && child.tag == "anime-grid") {
+                for (i in 0 until child.childCount) {
+                    val row = child.getChildAt(i)
+                    if (row.tag != "media-grid-row") continue
+                    val top = child.top + row.top
+                    row.alpha = if (top < cutoff || top >= below) 0f else 1f
+                }
+                continue
+            }
             val target = if (child.top < cutoff || child.top >= below) 0f else 1f
             // A shelf leaving upward hides at once: it already touches the feature artwork, so any fade showed it sliding over it.
             val instant = DeviceLayout.tv && isHome
@@ -4996,7 +5057,7 @@ class MainActivity : Activity() {
     }
 
     private fun railBackground(expanded: Boolean) = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-        if (expanded) intArrayOf(Color.BLACK, withAlpha(Color.BLACK, 235), withAlpha(Color.BLACK, 0)) else intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT))
+        if (expanded) HomeBannerStyle.expandedRailColors() else intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT))
 
     /**
      * The hidden menu slides and fades over the content as one piece (GPU only). It used to animate its width, which
@@ -5239,9 +5300,11 @@ class MainActivity : Activity() {
         worker.execute {
             val latest = try { GitHubUpdates(this).latest() } catch (_: Exception) { null }
             if (latest != null) runOnUiThread {
-                if (resumed && !isDestroyed && !isFinishing && !InAppPlaybackSession.hasActive()) {
+                if (resumed && !isDestroyed && !isFinishing && !InAppPlaybackSession.hasActive() &&
+                    StartupRestore.shouldShowUpdate(true, latest.version, dismissedUpdateVersion)) {
                     SpacedChoiceDialog.show(this, getString(R.string.t_update_available_x, latest.version.removeSuffix("-rajput")),
-                        getString(R.string.t_a_new_published_release_of_x, BuildConfig.APP_NAME), getString(R.string.t_view_update), getString(R.string.t_later)) {
+                        getString(R.string.t_a_new_published_release_of_x, BuildConfig.APP_NAME), getString(R.string.t_view_update), getString(R.string.t_later),
+                        onSecondary = { dismissedUpdateVersion = latest.version }) {
                         startActivity(Intent(this, UpdateActivity::class.java))
                     }
                 }
@@ -5495,7 +5558,7 @@ class MainActivity : Activity() {
                     extra = "${tabNames.firstOrNull { it.first == type }?.second.orEmpty()}  ▾" to { animeFilters() })
                 featureShown = first
             }
-            val grid = column().apply { clipChildren = false }; body.addView(grid)
+            val grid = column().apply { tag = "anime-grid"; clipChildren = false }; body.addView(grid)
             fun rows(items: List<AnimeTitle>) = items.chunked(count).forEach { group ->
                 val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }; grid.addView(row, margin(-1, -2, top = 14))
                 group.forEach { title ->
@@ -5695,15 +5758,13 @@ class MainActivity : Activity() {
                     AlertDialog.Builder(this).setTitle(getString(R.string.t_genres))
                         .setSingleChoiceItems(names.map { if (it.isEmpty()) getString(R.string.t_all_genres) else UiText.of(it) }.toTypedArray(), names.indexOf(chosen).coerceAtLeast(0)) { dialog, index ->
                             dialog.dismiss(); if (names[index] != chosen) open(nextGenre = names[index])
-                        }.setNegativeButton(getString(R.string.t_cancel), null).show()
+                        }.setNegativeButton(getString(R.string.t_cancel), null).show().configureLanguagePicker()
                 },
                 getString(R.string.t_search_movies_tv_2) to { search() })
             if (skip > 0) options += getString(R.string.t_previous_page) to {
                 catalogPage(type, skip = catalogOffsets[offsets]?.removeLastOrNull() ?: 0, genre = chosen, sort = order)
             }
-            AlertDialog.Builder(this).setTitle(if (type == "movie") getString(R.string.t_movies) else getString(R.string.t_tv_shows))
-                .setItems(options.map { it.first }.toTypedArray()) { _, index -> options[index].second() }
-                .setNegativeButton(getString(R.string.t_cancel), null).show()
+            catalogFilters.show(this, if (type == "movie") R.string.t_movies else R.string.t_tv_shows, options)
         }
         val filterLabel = "$sortLabel · $genreLabel  ▾"
         if (query.isBlank() && !withFeature) {
@@ -5803,6 +5864,7 @@ class MainActivity : Activity() {
         // Top bar: mic, then the field across the rest of the width.
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; clipChildren = false }
         val mic = FrameLayout(this).apply {
+            tag = "search-mic"
             isFocusable = true; isClickable = true; contentDescription = getString(R.string.t_voice_search)
             background = rounded(withAlpha(Color.WHITE, 34), 28, withAlpha(Color.WHITE, 200))
             setOnClickListener { voiceSearch() }
@@ -5815,6 +5877,8 @@ class MainActivity : Activity() {
         }
         top.addView(mic, margin(46, 46, right = 12))
         val input = TvEditText(this).apply {
+            // A stable key so Back from the results restores this field, not the mic that opens the page.
+            tag = "search-input"
             hint = getString(R.string.sp_hint); setText(initialQuery); setSelection(text.length); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(17).toFloat()); setTextColor(ink); setHintTextColor(muted)
@@ -6004,11 +6068,18 @@ class MainActivity : Activity() {
                 }
             }
         }
+        // Empty Search uses normal Back dispatch: the IME can close first, then the activity can leave.
+        val dismissKeyboard: () -> Unit = { hideKeyboard(input) }
+        fun updateSearchBack() {
+            input.onBack = if (input.text.isEmpty()) null else dismissKeyboard
+        }
+        updateSearchBack()
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
                 current = { searchPage(input.text.toString(), selected) }
+                updateSearchBack()
                 renderChips()
                 input.removeCallbacks(live); input.postDelayed(live, 450)
             }
@@ -6030,7 +6101,6 @@ class MainActivity : Activity() {
             else { hideKeyboard(input); navigate { aiSearchResults(query) } }
         }
         refreshLive = { input.removeCallbacks(live); input.post(live) }
-        input.onBack = { hideKeyboard(input) }
         input.setOnEditorActionListener { _, action, event ->
             if (action in setOf(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH, android.view.inputmethod.EditorInfo.IME_ACTION_DONE, android.view.inputmethod.EditorInfo.IME_ACTION_GO)) { submit(); true }
             else if (event?.keyCode in setOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) { if (event?.action == KeyEvent.ACTION_UP) submit(); true }
@@ -6404,6 +6474,11 @@ class MainActivity : Activity() {
         /** A landscape screen (car, tablet) starts the feature copy higher, so the shorter banner still frames it. */
         const val PHONE_WIDE_COPY_TOP = 96 }
 
+    /** A filter tap rebuilds the results page; queue its own stable key so focus stays on it, not on All. */
+    private fun searchFilterFocus(value: String) {
+        pendingFocus = TvFocusSnapshot("search-filter:$value", scroller.scrollY)
+    }
+
     private fun searchResults(query: String, filter: String = "all", cached: CatalogApi.SearchResults? = null) {
         current = { searchResults(query, filter, cached) }
         destination = "search"; refreshNavigation()
@@ -6411,14 +6486,15 @@ class MainActivity : Activity() {
         val id = page(getString(R.string.t_results_for_x, query), getString(R.string.t_movies_and_tv_shows_in_one))
         val actions = horizontalRow()
         for ((value, label) in listOf("all" to getString(R.string.t_all), "movie" to getString(R.string.t_movies), "series" to getString(R.string.t_tv_shows))) {
-            actions.addView(button(if (value == filter) "✓ $label" else label) { searchResults(query, value, cached) }, margin(130, 38, right = 8))
+            actions.addView(button(if (value == filter) "✓ $label" else label) { searchFilterFocus(value); searchResults(query, value, cached) }.apply { tag = "search-filter:$value" }, margin(130, 38, right = 8))
         }
         actions.addView(button(getString(R.string.t_new_search)) { search(query) }, margin(150, 38))
         fun render(result: CatalogApi.SearchResults) {
             // Rebind filters to these results so switching categories does not repeat network requests.
             current = { searchResults(query, filter, result) }
             for (index in 0..2) actions.getChildAt(index).setOnClickListener {
-                searchResults(query, listOf("all", "movie", "series")[index], result)
+                val value = listOf("all", "movie", "series")[index]
+                searchFilterFocus(value); searchResults(query, value, result)
             }
             if (result.unavailableTypes.isNotEmpty()) {
                 val missing = result.unavailableTypes.joinToString(" and ") { if (it == "movie") getString(R.string.t_movie) else getString(R.string.t_tv_show) }
@@ -6458,7 +6534,7 @@ class MainActivity : Activity() {
         val id = page(getString(R.string.ai_results_for, query), getString(R.string.ai_results_sub, label))
         val actions = horizontalRow()
         for ((value, name) in listOf("all" to getString(R.string.t_all), "movie" to getString(R.string.t_movies), "series" to getString(R.string.t_tv_shows))) {
-            actions.addView(button(if (value == filter) "✓ $name" else name) { aiSearchResults(query, value) }, margin(130, 38, right = 8))
+            actions.addView(button(if (value == filter) "✓ $name" else name) { searchFilterFocus(value); aiSearchResults(query, value) }.apply { tag = "search-filter:$value" }, margin(130, 38, right = 8))
         }
         actions.addView(button(getString(R.string.t_new_search)) { search(query) }, margin(150, 38))
         fun render(items: List<MediaItemData>) {
@@ -7559,7 +7635,13 @@ class MainActivity : Activity() {
                     tag = "season:${result.imdbId}:$season"; contentDescription = text
                 }
                 tab.setOnFocusChangeListener { view, focused ->
-                    if (focused) tvEpisodes?.lastFocusedSeason = view
+                    if (focused) {
+                        tvEpisodes?.lastFocusedSeason = view; lastFocusedSeasonTab = view
+                    } else {
+                        // Leaving the tabs (Down into Cast): remember this page position so Up from Cast can
+                        // restore it exactly. Captured here, before the reveal scrolls into Cast.
+                        scrollBeforeCast = scroller.scrollY
+                    }
                     paintSeasonTab(tab, selectedSeasons[result.imdbId] == season, focused)
                     scaleForFocus(view, focused, 1.06f, 120)
                 }
@@ -7583,9 +7665,13 @@ class MainActivity : Activity() {
         val progressed = asked != null || (target != null && (target.second || nextAfterWatched(result) == target.first))
         if (flix && DeviceLayout.tv && progressed && pendingFocus == null) {
             val id = generation
+            // Capture the opening card now: focusAfterRender's post focuses a first button/card first, and that
+            // transient focus overwrites the shared episodeDownTarget (episodeFocused follows focus). Reading the
+            // field inside the posts below could then land on the transient card instead of the requested episode.
+            val opening = episodeDownTarget
             // Twice posted: after focusAfterRender's own post, which focuses the first button.
             body.post { body.post {
-                if (id == generation && !isDestroyed) episodeDownTarget?.takeIf { it.isAttachedToWindow }?.let { if (it.requestFocus()) wantsContentFocus = false }
+                if (id == generation && !isDestroyed) opening?.takeIf { it.isAttachedToWindow }?.let { if (it.requestFocus()) wantsContentFocus = false }
             } }
         }
     }
@@ -7641,6 +7727,12 @@ class MainActivity : Activity() {
     private var episodeActions: ViewGroup? = null
     private var episodeDownTarget: View? = null
     private var episodeTabs: View? = null
+    /** The season tab that last had focus, page-wide: Up from Cast restores it even though Cast sits outside the episode host. */
+    private var lastFocusedSeasonTab: View? = null
+    /** Page scroll position captured when the season tabs last lost focus; Up from Cast restores it. */
+    private var scrollBeforeCast = 0
+    /** The add-on page's active-season tab, for a first entry that never focused a tab (its tags carry no show id). */
+    private var selectedAddonSeasonTab: View? = null
 
     /**
      * The row scrolls only until a focused card touches its edge; the card then grows and takes its outline, which would
@@ -7744,7 +7836,13 @@ class MainActivity : Activity() {
      *  browsing ahead never silently retargets them (tapping the episode itself still offers its warning). */
     private fun episodeFocused(identity: PlaybackIdentity, episode: EpisodeData, show: MediaItemData, animate: Boolean = true) {
         val future = EpisodePresentation.future(episode.released)
-        if (!future) episodeTarget = identity
+        if (!future) {
+            episodeTarget = identity
+            // The explicit episode the viewer focused is where Down from Play/Streams must land. Without this the
+            // strip's opening card (the saved next episode) stayed the Down target, so a round trip to the action
+            // row silently retargeted Play and scrolled the row back.
+            body.findViewWithTag<View>("episode:${identity.imdbId}:${identity.season}:${identity.episode}")?.let { episodeDownTarget = it }
+        }
         val copy = body.findViewWithTag<LinearLayout>("feature-copy") ?: return
         val description = copy.findViewWithTag<TextView>("feature-description")
         val line = copy.findViewWithTag<TextView>("episode-line") ?: text("", 15, Color.WHITE, true).apply {
@@ -7771,7 +7869,34 @@ class MainActivity : Activity() {
     private fun paintSeasonTab(tab: TextView, selected: Boolean, focused: Boolean) {
         tab.background = rounded(if (selected) Color.WHITE else withAlpha(Color.WHITE, if (focused) 70 else 24), 18)
         tab.setTextColor(if (selected) Color.BLACK else ink)
-        tab.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(18).toFloat(), true, dp(1).toFloat()) else null
+        // A selected tab is already white, so a white ring showed nothing: the focused selected tab needs a dark ring.
+        tab.foreground = if (focused) FocusRingDrawable(if (selected) Color.BLACK else Color.WHITE, dp(18).toFloat(), true, dp(1).toFloat()) else null
+    }
+
+    /** The active season's tab in the same row as [entry], for a first entry that never focused a tab. */
+    private fun selectedSeasonTab(targetTag: String?, entry: View): View? {
+        if (targetTag == null) return null
+        if (targetTag.startsWith("addon-season:")) {
+            val row = entry.parent as? ViewGroup ?: return null
+            return selectedAddonSeasonTab?.takeIf { it.parent === row }
+        }
+        if (!targetTag.startsWith("season:")) return null
+        val imdbId = targetTag.removePrefix("season:").substringBeforeLast(":")
+        val season = selectedSeasons[imdbId] ?: return null
+        val row = entry.parent as? ViewGroup ?: return null
+        return (0 until row.childCount).map(row::getChildAt)
+            .firstOrNull { it.tag == "season:$imdbId:$season" }
+    }
+
+    /**
+     * Up from Cast only: restore the page position captured when the tabs lost focus, and put the episode strip
+     * back on the explicit episode. Routine tab moves never call this, so they never shift either scroll.
+     */
+    private fun restoreAfterCast(scrollY: Int) {
+        scroller.scrollTo(0, scrollY)
+        val target = episodeTarget ?: return
+        val card = body.findViewWithTag<View>("episode:${target.imdbId}:${target.season}:${target.episode}") ?: return
+        (card.parent?.parent as? HorizontalScrollView)?.scrollTo((card.left - dp(12)).coerceAtLeast(0), 0)
     }
 
     /** Flix episode list: a still from the episode beside its number, title and air date. */
@@ -9851,7 +9976,12 @@ class MainActivity : Activity() {
             body.addView(text(getString(R.string.t_x_is_switched_off_turn_it, tracker.name), 15, muted))
             body.addView(button(getString(R.string.t_open_settings)) { navigate { settings() } }, margin(210, 44, top = 10)); return
         }
-        if (!tracker.connected()) { body.addView(button(getString(R.string.t_connect_x, tracker.name)) { startWeTrakr() }, margin(210, 44)); return }
+        if (!tracker.connected()) {
+            body.addView(button(getString(R.string.t_connect_x, tracker.name)) { startWeTrakr() }, margin(210, 44))
+            // My List uses navigate(), bypassing the sidebar's content focus request.
+            if (DeviceLayout.tv) focusAfterRender(id)
+            return
+        }
         tracker.waitMessage()?.let { message -> showError(ApiException(429, message)); return }
         if (flix) { flixWeTrakrPage(id); return }
         // Start with the visual library shelves; progress rows must not push them off-screen.
@@ -11424,7 +11554,7 @@ class MainActivity : Activity() {
                     InAppPlaybackSession.refreshSubtitleLanguage()
                     refreshSettings()
                 }
-            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+            }.setNegativeButton(getString(R.string.t_cancel), null).show().configureLanguagePicker()
     }
 
     /** [second]: the second audio language, whose list starts with "None" instead of "Automatic" and leaves out the first. */
@@ -11443,7 +11573,7 @@ class MainActivity : Activity() {
                     InAppPlaybackSession.refreshAudioLanguage()
                     refreshSettings()
                 }
-            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+            }.setNegativeButton(getString(R.string.t_cancel), null).show().configureLanguagePicker()
     }
 
     private fun settings() {
@@ -11511,7 +11641,7 @@ class MainActivity : Activity() {
             settingsRow(home, "TMDB", if (tmdbKey.isBlank()) getString(R.string.t_not_set) else getString(R.string.t_connected),
                 getString(R.string.t_your_own_free_tmdb_key_adds),
                 status = tmdbKey.isNotBlank()) {
-                inputSetting(getString(R.string.t_tmdb_api_key), getString(R.string.t_tmdb_api_key_or_api_read), "", secret = true) { key ->
+                inputSetting(getString(R.string.t_tmdb_api_key), getString(R.string.t_tmdb_api_key_or_api_read), "", secret = true, openKeyboardOnCenter = DeviceLayout.tv) { key ->
                     load(generation, { TmdbCatalog(this, key, tmdbRegion()).validate() }) { store.put(TMDB_KEY, key); toast(getString(R.string.t_tmdb_connected_home_now_uses_tmdb)); refreshSettings() }
                 }
             }
@@ -12077,11 +12207,9 @@ class MainActivity : Activity() {
             val on = heroTrailersEnabled()
             fun save(key: String, value: Boolean, redraw: Boolean = false) { prefs.edit().putBoolean(key, value).apply(); heroTrailer?.stop(); if (redraw) refreshSettings() }
             settingsRow(playback, getString(R.string.t_trailer_language), TrailerLanguage.label(this), getString(R.string.t_trailer_language_hint)) {
-                val choices = TrailerLanguage.CHOICES
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_trailer_language))
-                    .setSingleChoiceItems(choices.map { TrailerLanguage.label(this, it.code) }.toTypedArray(), choices.indexOfFirst { it.code == TrailerLanguage.get(this) }) { dialog, index ->
-                        TrailerLanguage.set(this, choices[index].code); heroTrailer?.stop(); dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
+                showTrailerLanguageDialog(this) { dialog, code ->
+                    TrailerLanguage.set(this, code); heroTrailer?.stop(); dialog.dismiss(); refreshSettings()
+                }
             }
             tileGrid(playback, listOf(
                 Tile("trailers", getString(R.string.t_trailers), getString(R.string.t_details_pages_and_home_posters), on) { value -> save("enabled", value, redraw = true) },
@@ -12458,6 +12586,7 @@ class MainActivity : Activity() {
         settingsRow(looks2, getString(R.string.t_reset_subtitle_style), "", getString(R.string.t_back_to_the_app_s_default), danger = true) {
             preferences.applyPreset("default"); changed()
         }
+        if (DeviceLayout.tv && !refreshingSettings) focusAfterRender(generation)
     }
 
     /**
@@ -13676,8 +13805,15 @@ class MainActivity : Activity() {
 
     private fun identityKey(identity: PlaybackIdentity) = "${identity.imdbId}:${identity.season}:${identity.episode}"
 
-    private fun inputSetting(title: String, hintText: String, initial: String, secret: Boolean = false, done: (String) -> Unit) {
-        val input = TvEditText(this).apply { hint = hintText; setText(initial); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
+    private fun inputSetting(
+        title: String,
+        hintText: String,
+        initial: String,
+        secret: Boolean = false,
+        openKeyboardOnCenter: Boolean = false,
+        done: (String) -> Unit,
+    ) {
+        val input = TvEditText(this, openKeyboardOnCenter).apply { hint = hintText; setText(initial); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
         AlertDialog.Builder(this).setTitle(title).setView(input).setPositiveButton(getString(R.string.t_save)) { _, _ -> val value = input.text.toString().trim(); if (value.isNotBlank()) done(value) }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
     }
 
@@ -14123,7 +14259,8 @@ class MainActivity : Activity() {
         val from = params.width.takeIf { it > 0 } ?: poster
         val to = if (open) wide else poster
         val shown: View = layer
-        if (!EXPAND_ANIMATED || sideHeld) {
+        val animationsEnabled = ValueAnimator.areAnimatorsEnabled()
+        if (!animationsEnabled || !EXPAND_ANIMATED || sideHeld) {
             // The wide card stays put on the left: the focused title takes it at once and its picture fades in, while
             // the posters slide along beside it ([slideShelf]). No widening, so no row re-layout every frame.
             params.width = base + (if (open) wide - poster else 0); tile.layoutParams = params
@@ -14135,7 +14272,7 @@ class MainActivity : Activity() {
                 }
             }
             shown.animate().cancel()
-            if (open && !sideHeld) shown.animate().alpha(1f).setDuration(140).start() else shown.alpha = if (open) 1f else 0f
+            if (animationsEnabled && open && !sideHeld) shown.animate().alpha(1f).setDuration(140).start() else shown.alpha = if (open) 1f else 0f
             return
         }
         // The part that widens: the whole card, or (Top 10) its poster, whose rank number moves out with it.
@@ -14645,9 +14782,12 @@ class MainActivity : Activity() {
         tag = "primary:$label"
         gravity = Gravity.CENTER; isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
         if (flix) {
-            background = rounded(withAlpha(Color.WHITE, 225), CHIP_RADIUS)
+            // TV-001: on TV only the focused primary button is bright; unfocused it reads like a secondary button.
+            background = rounded(HomeBannerStyle.primaryBackground(false, DeviceLayout.tv), CHIP_RADIUS)
+            setTextColor(HomeBannerStyle.primaryText(false, DeviceLayout.tv, theme.palette.buttonText, ink))
             setOnFocusChangeListener { view, focused ->
-                view.background = rounded(if (focused) Color.WHITE else withAlpha(Color.WHITE, 225), CHIP_RADIUS)
+                view.background = rounded(HomeBannerStyle.primaryBackground(focused, DeviceLayout.tv), CHIP_RADIUS)
+                setTextColor(HomeBannerStyle.primaryText(focused, DeviceLayout.tv, theme.palette.buttonText, ink))
                 view.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(CHIP_RADIUS).toFloat(), true, dp(1).toFloat()) else null
                 view.animate().scaleX(if (focused) 1.06f else 1f).scaleY(if (focused) 1.06f else 1f).setDuration(120).start()
             }

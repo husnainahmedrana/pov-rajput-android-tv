@@ -69,8 +69,10 @@ internal object PlayerOptionSheet {
         }
         heading.addView(close, LinearLayout.LayoutParams(dp(96), dp(44)))
         content.addView(heading)
-        if (detail.isNotBlank()) content.addView(TextView(context).apply {
-            text = detail; textSize = 13f; setTextColor(0xFFC4C4C8.toInt())
+        // A single track list has no column header of its own.
+        val sheetDetail = detail.ifBlank { columns.singleOrNull()?.detail.orEmpty() }
+        if (sheetDetail.isNotBlank()) content.addView(TextView(context).apply {
+            text = sheetDetail; textSize = 13f; setTextColor(0xFFC4C4C8.toInt())
             setPadding(0, dp(3), dp(12), dp(14))
         }, LinearLayout.LayoutParams(-1, -2))
         val split = columns.size > 1

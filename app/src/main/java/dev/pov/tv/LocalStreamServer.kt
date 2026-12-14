@@ -134,44 +134,33 @@ internal class LocalStreamServer(
         val relative = target.substringAfter("/$token/")
         val resolved = resolveAgainst(upstream, relative) ?: run { status(output, 404, "Not Found"); return }
         val type = contentType(relative.substringBefore('?').substringAfterLast('/'))
-        if (rangeHeader == null) {
-            // The usual segment fetch, whole: one opening, and the length it reports is the segment's.
-            val reader = source.createDataSource()
-            var sent = false
-            try {
-                val total = reader.open(DataSpec.Builder().setUri(resolved).setPosition(0).build())
-                writeHead(output, 200, "OK", type, total.takeIf { it >= 0 }, null); sent = true
-                if (method != "HEAD") copyStream(reader, C.LENGTH_UNSET.toLong(), output)
-                output.flush()
-            } catch (error: Exception) {
-                if (!sent) status(output, 502, "Bad Gateway") else if (!closed) log("segment request ended: ${error.message}")
-            } finally { runCatching { reader.close() } }
-            return
-        }
-        // A ranged fetch: learn the segment's length first, then answer the range from a second opening.
-        val total = try {
-            val probe = source.createDataSource()
-            try { probe.open(DataSpec.Builder().setUri(resolved).setPosition(0).build()) } finally { runCatching { probe.close() } }
-        } catch (error: Exception) {
-            if (!closed) log("segment request ended: ${error.message}")
-            status(output, 502, "Bad Gateway"); return
-        }
-        val range = parseRange(rangeHeader, total)
-        if (range == Range.UNSATISFIABLE) {
-            output.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$total\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").toByteArray())
-            output.flush(); return
-        }
-        val start = range?.start ?: 0L
-        val end = range?.end ?: (if (total >= 0) total - 1 else -1L)
-        val length = if (end >= 0) end - start + 1 else C.LENGTH_UNSET.toLong()
-        writeHead(output, if (range != null) 206 else 200, if (range != null) "Partial Content" else "OK", type,
-            length.takeIf { it >= 0 }, if (range != null && total >= 0) "$start-$end/$total" else null)
-        if (method == "HEAD") { output.flush(); return }
-        val reader = source.createDataSource()
+        var reader = source.createDataSource()
+        var sent = false
         try {
-            reader.open(DataSpec.Builder().setUri(resolved).setPosition(start).setLength(length).build())
-            copyStream(reader, length, output)
+            // For a range starting at zero, the length probe is already at the right offset.
+            val total = reader.open(DataSpec.Builder().setUri(resolved).build())
+            val range = parseRange(rangeHeader, total)
+            if (range == Range.UNSATISFIABLE) {
+                sent = true
+                output.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$total\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").toByteArray())
+                output.flush()
+                return
+            }
+            val start = range?.start ?: 0L
+            val end = range?.end ?: (if (total >= 0) total - 1 else -1L)
+            val length = if (end >= 0) end - start + 1 else C.LENGTH_UNSET.toLong()
+            if (start > 0 && method != "HEAD") {
+                runCatching { reader.close() }
+                reader = source.createDataSource()
+                reader.open(DataSpec.Builder().setUri(resolved).setPosition(start).setLength(length).build())
+            }
+            sent = true
+            writeHead(output, if (range != null) 206 else 200, if (range != null) "Partial Content" else "OK", type,
+                length.takeIf { it >= 0 }, if (range != null && total >= 0) "$start-$end/$total" else null)
+            if (method != "HEAD") copyStream(reader, length, output)
             output.flush()
+        } catch (error: Exception) {
+            if (!sent) status(output, 502, "Bad Gateway") else if (!closed) log("segment request ended: ${error.message}")
         } finally { runCatching { reader.close() } }
     }
 
@@ -349,6 +338,7 @@ internal class LocalStreamServer(
                 // "bytes=-500": the last 500 bytes.
                 val suffix = last.toLongOrNull()?.takeIf { it > 0 } ?: return null
                 if (total < 0) return null
+                if (total == 0L) return Range.UNSATISFIABLE
                 return Range(maxOf(0, total - suffix), total - 1)
             }
             val start = first.toLongOrNull()?.takeIf { it >= 0 } ?: return null

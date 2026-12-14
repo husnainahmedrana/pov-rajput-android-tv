@@ -7,7 +7,6 @@
     <string name="live_all_channels">Alle Sender</string>
     <string name="live_no_channels">In dieser Kategorie gibt es gerade keine Sender.</string>
     <string name="live_more_channels">Mehr Sender</string>
-    <string name="live_more_failed">Weitere Sender konnten nicht geladen werden. Drücke „Mehr Sender“, um es erneut zu versuchen.</string>
     <string name="live_no_more_channels">Das sind alle Sender.</string>
     <string name="live_favourite">"★  Zu Favoriten hinzufügen"</string>
     <string name="live_unfavourite">Aus Favoriten entfernen</string>

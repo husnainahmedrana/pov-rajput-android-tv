@@ -85,6 +85,33 @@ class LocalStreamServerTest {
         assertEquals(LocalStreamServer.Range(0, 9), LocalStreamServer.parseRange("bytes=0-9, 20-29", 100))
     }
 
+    @Test fun zeroLengthSuffixRangeIs416() {
+        // Valid suffix on an empty video is unsatisfiable; unknown length and bad syntax stay ignored (null).
+        assertEquals(LocalStreamServer.Range.UNSATISFIABLE, LocalStreamServer.parseRange("bytes=-8", 0))
+        assertNull(LocalStreamServer.parseRange("bytes=-8", -1))
+        assertNull(LocalStreamServer.parseRange("bytes=-0", 0))
+        assertNull(LocalStreamServer.parseRange("bytes=-x", 0))
+        assertEquals(LocalStreamServer.Range(92, 99), LocalStreamServer.parseRange("bytes=-8", 100))
+        // Actual HTTP response on a zero-length upstream: 416 with the unsatisfiable headers, no 206 body.
+        val url = "https://example.invalid/empty"
+        val factory = DataSource.Factory { FixtureDataSource(mapOf(url to ByteArray(0)), mutableListOf()) }
+        LocalStreamServer(factory, Uri.parse(url), "empty.mkv").use { empty ->
+            val (code, headers, body) = get(empty.address, "bytes=-8")
+            assertEquals(416, code)
+            assertEquals("bytes */0", headers["content-range"])
+            assertEquals("0", headers["content-length"])
+            assertEquals(0, body.size)
+        }
+        // Valid suffix on a non-empty upstream still returns 206 with the tail bytes.
+        server().use { srv ->
+            val (code, headers, body) = get(srv.address, "bytes=-16")
+            assertEquals(206, code)
+            assertEquals("bytes 999984-999999/1000000", headers["content-range"])
+            assertEquals("16", headers["content-length"])
+            assertArrayEquals(video.copyOfRange(999984, 1000000), body)
+        }
+    }
+
     @Test fun safeNames() {
         assertEquals("First.Blood.1982.2160p.mkv", LocalStreamServer.safeName("First Blood (1982) 2160p.mkv"))
         assertEquals("Movie.Title.mkv", LocalStreamServer.safeName("Movie Title"))
@@ -200,6 +227,14 @@ class LocalStreamServerTest {
             val (queryCode, _, queryBody) = get("$folder/hls/seg1.ts?sig=1")
             assertEquals(200, queryCode); assertArrayEquals(variantSegment, queryBody)
             assertTrue("opened: $opened", "https://example.invalid/live/b/hls/seg1.ts?sig=1" in opened)
+            val before = opened.size
+            val (prefixCode, prefixHeaders, prefix) = get("$folder/seg0.ts", "bytes=0-99")
+            assertEquals(206, prefixCode)
+            assertEquals("bytes 0-99/${segment.size}", prefixHeaders["content-range"])
+            assertArrayEquals(segment.copyOf(100), prefix)
+            assertEquals("reuse the segment opening", 1, opened.size - before)
+            assertArrayEquals(segment.takeLast(8).toByteArray(), get("$folder/seg0.ts", "bytes=-8").third)
+            assertEquals(416, get("$folder/seg0.ts", "bytes=100000-").first)
             // A range request on a segment.
             val (rangeCode, rangeHeaders, rangeBody) = get("$folder/seg0.ts", "bytes=10-19")
             assertEquals(206, rangeCode)

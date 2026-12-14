@@ -1,7 +1,9 @@
 package dev.pov.tv
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Rect
+import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -44,6 +46,16 @@ internal class TvScrollView(context: Context, private val autoReveal: () -> Bool
 }
 
 internal class TvHorizontalScrollView(context: Context, private val autoReveal: () -> Boolean) : HorizontalScrollView(context) {
+    private fun snapOnTv() = DeviceLayout.tv && !ValueAnimator.areAnimatorsEnabled()
+
+    override fun executeKeyEvent(event: KeyEvent): Boolean {
+        // Android's arrow scroll keeps moving at animator scale zero. Let the window move
+        // focus, then Home or the automatic reveal below places the focused card.
+        if (snapOnTv() && event.hasNoModifiers() &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) return false
+        return super.executeKeyEvent(event)
+    }
+
     override fun requestChildFocus(child: View?, focused: View?) {
         if (focused == null || autoReveal()) { super.requestChildFocus(child, focused); focused?.let(::revealWhole); return }
         val hint = focused.revealOnFocusHint
@@ -51,7 +63,7 @@ internal class TvHorizontalScrollView(context: Context, private val autoReveal: 
         try { super.requestChildFocus(child, focused) } finally { focused.revealOnFocusHint = hint }
     }
     override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean): Boolean =
-        if (autoReveal()) super.requestChildRectangleOnScreen(child, rectangle, immediate) else false
+        if (autoReveal()) super.requestChildRectangleOnScreen(child, rectangle, immediate || snapOnTv()) else false
 
     /**
      * The platform scroll stops as soon as the focused card touches the row's edge. A row keeps room on its sides for
@@ -68,10 +80,12 @@ internal class TvHorizontalScrollView(context: Context, private val autoReveal: 
             val room = row.paddingLeft
             if (rect.width() + 2 * room >= width) return@post
             val left = rect.left - room; val right = rect.right + room
-            when {
-                left < scrollX -> smoothScrollTo(left.coerceAtLeast(0), 0)
-                right > scrollX + width -> smoothScrollTo(right - width, 0)
+            val target = when {
+                left < scrollX -> left.coerceAtLeast(0)
+                right > scrollX + width -> right - width
+                else -> return@post
             }
+            if (snapOnTv()) scrollTo(target, 0) else smoothScrollTo(target, 0)
         }
     }
 }

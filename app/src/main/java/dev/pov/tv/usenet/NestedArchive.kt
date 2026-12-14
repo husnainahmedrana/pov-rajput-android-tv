@@ -25,9 +25,12 @@ internal object NestedArchive {
     /** Whether a file in a RAR set is itself an archive volume (named .rar, .r00, .part01.rar, .7z, .7z.001). */
     fun isArchiveName(name: String) = UsenetMedia.rarOrder(name) != null || SEVEN_ZIP.containsMatchIn(name)
 
-    /** A RAR set's first volume lists no video but archives: the release is nested. */
-    fun looksNested(entries: List<Rar.Entry>, isVideo: (String) -> Boolean) =
-        entries.isNotEmpty() && entries.none { isVideo(it.name) } && entries.any { isArchiveName(it.name) }
+    /** A sample may fill the first volume or sit beside the real archive. Keep ordinary opens cheap. */
+    fun needsLayout(entries: List<Rar.Entry>, count: Int): Boolean {
+        val videos = entries.filter { isVideo(it.name) }
+        return videos.all { ArchiveVideo.isExtra(it.name) } &&
+            (entries.any { isArchiveName(it.name) } || (videos.isNotEmpty() && count > 1))
+    }
 
     /**
      * Opens the video inside a nested set. [volumes] are the outer RAR volumes in order; [ready] the streams already made
@@ -41,7 +44,16 @@ internal object NestedArchive {
             val files = layout(streams)
             log("nested archive: the RAR set holds " + files.take(12).joinToString(" | ") { "${it.name} (${it.size} bytes)" } +
                 if (files.size > 12) " | … ${files.size} files" else "")
-            val opened = openFiles(files, log, wanted, cache, password)
+            val direct = ArchiveVideo.best(files.filter { isVideo(it.name) && (wanted == null || wanted(it.name)) },
+                { it.name }, { it.size })
+            val hasArchive = files.any { isArchiveName(it.name) }
+            if (wanted != null && direct == null && !hasArchive)
+                throw UnsupportedSetException(L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link."))
+            val opened = if (direct != null && (!ArchiveVideo.isExtra(direct.name) || !hasArchive)) {
+                if (direct.encrypted) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_password_protected, "This set is password-protected."))
+                if (!direct.stored) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_compressed_so_it, "This set is compressed, so it can't be streamed."))
+                UsenetMedia.warmIndex(UsenetMedia.Opened(VolumeSet(direct.size, direct.pieces), direct.name, "RAR"), log)
+            } else openFiles(files, log, wanted, cache, password)
             // Volumes holding nothing the video needs (an .nfo, a sample's) are let go.
             val used = (opened.source as? VolumeSet)?.volumes()
             if (used != null) streams.filter { it !in used }.forEach { it.close() }
@@ -128,13 +140,29 @@ internal object NestedArchive {
     }
 
     /** The video in an inner RAR set ([volumes] in order), as pieces of the outer volumes. */
-    internal fun openRar(volumes: List<Stored>, log: (String) -> Unit, wanted: ((String) -> Boolean)?, outer: String = "RAR"): UsenetMedia.Opened {
-        val sources = volumes.map { VolumeSet(it.size, it.pieces) }
-        val entries = Rar.entries(sources[0])
-        log("nested archive: inner RAR first volume holds " + entries.joinToString(" | ") { "${it.name} (${it.unpackedSize} bytes${if (it.stored) "" else ", compressed"})" })
-        val entry = if (wanted != null) entries.filter { isVideo(it.name) && wanted(it.name) }.maxByOrNull { it.unpackedSize }
+    internal fun openRar(parts: List<Stored>, log: (String) -> Unit, wanted: ((String) -> Boolean)?, outer: String = "RAR"): UsenetMedia.Opened {
+        val all = parts.map { VolumeSet(it.size, it.pieces) }
+        var start = 0
+        var entries = Rar.entries(all.first())
+        fun feature(entry: Rar.Entry) = isVideo(entry.name) && !ArchiveVideo.isExtra(entry.name) &&
+            (wanted == null || wanted(entry.name))
+        // A clip can span several inner volumes. Only inspect later headers for a clip-led set.
+        if (entries.any { isVideo(it.name) && ArchiveVideo.isExtra(it.name) } && entries.none(::feature)) {
+            for (i in 1 until all.size) {
+                val next = PeekReads.headersOnly { Rar.entries(all[i]) }
+                if (next.any { !it.splitBefore && feature(it) }) {
+                    start = i
+                    entries = next
+                    break
+                }
+            }
+        }
+        val volumes = parts.drop(start)
+        val sources = all.drop(start)
+        log("nested archive: inner RAR volume ${start + 1} holds " + entries.joinToString(" | ") { "${it.name} (${it.unpackedSize} bytes${if (it.stored) "" else ", compressed"})" })
+        val entry = if (wanted != null) ArchiveVideo.best(entries.filter { isVideo(it.name) && wanted(it.name) }, { it.name }, { it.unpackedSize })
             ?: throw UnsupportedSetException(L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link."))
-        else entries.filter { isVideo(it.name) }.maxByOrNull { it.unpackedSize } ?: entries.maxByOrNull { it.unpackedSize }
+        else ArchiveVideo.best(entries.filter { isVideo(it.name) }, { it.name }, { it.unpackedSize }) ?: entries.maxByOrNull { it.unpackedSize }
             ?: throw UnsupportedSetException(L10n.tr(R.string.t_the_set_holds_no_file, "The set holds no file."))
         if (entry.splitBefore) throw UnsupportedSetException(L10n.tr(R.string.t_the_set_s_first_part_is, "The set's first part is missing."))
         if (entry.encrypted) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_password_protected, "This set is password-protected."))

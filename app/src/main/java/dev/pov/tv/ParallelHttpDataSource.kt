@@ -40,6 +40,7 @@ internal class ParallelHttpDataSource(
     // 2 MB: past the short header/index jumps (KB to ~1 MB), early enough that the start itself gets the speed-up
     // (8 MB on one ~11 Mbit/s connection kept a 1-hour resume of a 24 GB film loading ~8 s, 6687).
     private val switchAfter: Long = 2L * 1024 * 1024,
+    private val allocate: (Int) -> ByteArray = ::ByteArray,
 ) : DataSource {
     private var active: DataSource? = null
     private val listeners = listOfNotNull(listener).toMutableList()
@@ -91,7 +92,7 @@ internal class ParallelHttpDataSource(
     private fun switchToPieces() {
         canSwitch = false
         val from = spec ?: return
-        val parallel = Pieces(headers, connections, chunkSize)
+        val parallel = Pieces(headers, connections, chunkSize, allocate)
         listeners.forEach(parallel::addTransferListener)
         val opened = try { parallel.openOrNull(from.subrange(consumed)) } catch (_: IOException) { null } catch (_: RuntimeException) { null }
         if (opened == null) { parallel.close(); return }
@@ -108,11 +109,11 @@ internal class ParallelHttpDataSource(
     }
 
     /** The pieces downloader itself. */
-    private class Pieces(private val headers: Map<String, String>, private val connections: Int, private val chunkSize: Int) :
+    private class Pieces(private val headers: Map<String, String>, private val connections: Int, private val chunkSize: Int,
+                         private val allocate: (Int) -> ByteArray) :
         BaseDataSource(true), androidx.media3.datasource.HttpDataSource {
         private var code = -1
-        private class Piece(val start: Long, val size: Int) {
-            val data = ByteArray(size)
+        private class Piece(val start: Long, val size: Int, val data: ByteArray) {
             @Volatile var filled = 0
             @Volatile var failure: IOException? = null
             val lock = Object()
@@ -148,7 +149,8 @@ internal class ParallelHttpDataSource(
             end = total
             address = Uri.parse(finalUrl)
             pool = Executors.newFixedThreadPool(connections) { task -> Thread(task, "http-piece").apply { isDaemon = true } }
-            val piece = Piece(position, minOf(chunkSize.toLong(), end - position).toInt())
+            val size = minOf(chunkSize.toLong(), end - position).toInt()
+            val piece = Piece(position, size, allocate(size))
             pieces.addLast(piece)
             next = piece.start + piece.size
             pool!!.execute { fill(piece, first) }
@@ -159,10 +161,13 @@ internal class ParallelHttpDataSource(
             return end - position
         }
 
-        private fun schedule() {
+        private fun schedule(recycled: ByteArray? = null) {
+            var spare = recycled
             val executor = pool ?: return
             while (!closed && pieces.size < connections + 2 && next < end) {
-                val piece = Piece(next, minOf(chunkSize.toLong(), end - next).toInt())
+                val size = minOf(chunkSize.toLong(), end - next).toInt()
+                val piece = Piece(next, size, spare ?: allocate(size))
+                spare = null
                 pieces.addLast(piece); next += piece.size
                 executor.execute { fill(piece, null) }
             }
@@ -175,19 +180,28 @@ internal class ParallelHttpDataSource(
                 try {
                     val current = connection ?: request(target, piece.start + piece.filled, piece.start + piece.size - 1).first
                     connection = null
-                    if (current.responseCode != 206) { disconnect(current); throw IOException("The video server returned HTTP ${current.responseCode}.") }
-                    val from = current.getHeaderField("Content-Range")?.substringAfter("bytes ")?.substringBefore('-')?.trim()?.toLongOrNull()
-                    if (from != piece.start + piece.filled) { disconnect(current); throw IOException("The video server returned an unexpected byte range.") }
-                    try { current.inputStream.use { input -> copy(input, piece) } } finally { disconnect(current) }
-                    if (piece.filled < piece.size) throw IOException("The video server ended the download early.")
+                    var reusable = false
+                    try {
+                        val status = current.responseCode
+                        if (status != 206) throw IOException("The video server returned HTTP $status.")
+                        val from = current.getHeaderField("Content-Range")?.substringAfter("bytes ")?.substringBefore('-')?.trim()?.toLongOrNull()
+                        if (from != piece.start + piece.filled) throw IOException("The video server returned an unexpected byte range.")
+                        val remaining = piece.size - piece.filled
+                        val length = current.getHeaderField("Content-Length")?.toLongOrNull()
+                        val fixedLength = current.getHeaderField("Transfer-Encoding") == null
+                        current.inputStream.use { input -> copy(input, piece) }
+                        if (piece.filled < piece.size) throw IOException("The video server ended the download early.")
+                        // Closing a fully consumed stream lets the HTTP client pool its socket.
+                        reusable = !closed && fixedLength && length == remaining.toLong()
+                    } finally {
+                        if (reusable) live -= current else disconnect(current)
+                    }
                 } catch (error: IOException) {
-                    connection?.let(::disconnect); connection = null
                     if (closed) return
                     android.util.Log.w(TAG, "piece at ${piece.start} stopped at ${piece.filled}/${piece.size} (attempt ${attempts + 1}): ${error.javaClass.simpleName}")
                     if (++attempts >= 4) { piece.fail(error); return }
                     try { Thread.sleep(400L * attempts) } catch (_: InterruptedException) { return }
                 } catch (_: RuntimeException) {
-                    connection?.let(::disconnect); connection = null
                     if (closed) return
                     if (++attempts >= 4) { piece.fail(IOException("The video connection failed.")); return }
                 }
@@ -209,20 +223,25 @@ internal class ParallelHttpDataSource(
                 if (closed) throw InterruptedIOException("Closed.")
                 val current = URI(next).toURL().openConnection() as HttpURLConnection
                 live += current
-                current.instanceFollowRedirects = false
-                current.connectTimeout = 15_000; current.readTimeout = 30_000
-                current.requestMethod = "GET"
-                current.setRequestProperty("Accept-Encoding", "identity")
-                headers.forEach { (key, value) -> current.setRequestProperty(key, value) }
-                current.setRequestProperty("Range", "bytes=$from-$to")
-                val status = current.responseCode
-                if (status in listOf(301, 302, 303, 307, 308)) {
-                    val location = current.getHeaderField("Location") ?: run { disconnect(current); throw IOException("The video server sent an invalid redirect.") }
+                var handedOff = false
+                try {
+                    if (closed) throw InterruptedIOException("Closed.")
+                    current.instanceFollowRedirects = false
+                    current.connectTimeout = 15_000; current.readTimeout = 30_000
+                    current.requestMethod = "GET"
+                    current.setRequestProperty("Accept-Encoding", "identity")
+                    headers.forEach { (key, value) -> current.setRequestProperty(key, value) }
+                    current.setRequestProperty("Range", "bytes=$from-$to")
+                    val status = current.responseCode
+                    if (status !in listOf(301, 302, 303, 307, 308)) {
+                        handedOff = true
+                        return current to next
+                    }
+                    val location = current.getHeaderField("Location") ?: throw IOException("The video server sent an invalid redirect.")
                     next = URI(next).resolve(location).toString()
-                    disconnect(current)
-                    continue
+                } finally {
+                    if (!handedOff) disconnect(current)
                 }
-                return current to next
             }
             throw IOException("The video server sent too many redirects.")
         }
@@ -257,7 +276,12 @@ internal class ParallelHttpDataSource(
             System.arraycopy(piece.data, readOffset, buffer, offset, count)
             readOffset += count
             bytesTransferred(count)
-            if (readOffset == piece.size) { pieces.removeFirst(); readOffset = 0; schedule() }
+            if (readOffset == piece.size) {
+                pieces.removeFirst()
+                readOffset = 0
+                // The writer has published every byte and the reader has copied the last one.
+                schedule(piece.data)
+            }
             return count
         }
 

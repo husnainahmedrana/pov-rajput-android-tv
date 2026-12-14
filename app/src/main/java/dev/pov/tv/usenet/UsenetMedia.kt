@@ -324,15 +324,21 @@ object UsenetMedia {
             // Every name in full: a set refused for its contents can then be understood from the log.
             log("RAR first volume holds: " + entries.joinToString(" | ") { "${it.name} (${it.unpackedSize} bytes${if (it.stored) "" else ", compressed"})" })
             // RAR volumes or a 7z inside the set instead of a video: the archive inside is opened through it.
-            if (NestedArchive.looksNested(entries, ::isVideo)) {
-                log("the set holds archives, not a video: opening the archive inside")
+            if (NestedArchive.needsLayout(entries, volumes.size)) {
+                log("checking the set for a feature or nested archive")
                 val ready = HashMap(early).apply { put(0, first) }
-                return NestedArchive.open(volumes, ready, stream, log, wantedEntry, openingCache, openingPassword)
+                // Scrambled subjects may list unrelated files after the volumes. Retry by article name.
+                return try {
+                    NestedArchive.open(volumes, ready, stream, log, wantedEntry, openingCache, openingPassword)
+                } catch (error: UnsupportedSetException) {
+                    if (!trusted) throw OutOfOrderException()
+                    throw error
+                }
             }
             val wanted = wantedEntry
-            val entry = if (wanted != null) entries.filter { isVideo(it.name) && wanted(it.name) }.maxByOrNull { it.unpackedSize }
+            val entry = if (wanted != null) ArchiveVideo.best(entries.filter { isVideo(it.name) && wanted(it.name) }, { it.name }, { it.unpackedSize })
                 ?: throw UnsupportedSetException(L10n.tr(R.string.t_season_pack_entry_not_found, "This season pack's archive doesn't start with the episode, so it can't be played. Choose another link."))
-            else entries.filter { isVideo(it.name) }.maxByOrNull { it.unpackedSize } ?: entries.maxByOrNull { it.unpackedSize }
+            else ArchiveVideo.best(entries.filter { isVideo(it.name) }, { it.name }, { it.unpackedSize }) ?: entries.maxByOrNull { it.unpackedSize }
                 ?: throw UnsupportedSetException(L10n.tr(R.string.t_the_set_holds_no_file, "The set holds no file."))
             if (entry.splitBefore) { if (!trusted) throw OutOfOrderException(); throw UnsupportedSetException(L10n.tr(R.string.t_the_set_s_first_part_is, "The set's first part is missing.")) }
             if (entry.encrypted) throw UnsupportedSetException(L10n.tr(R.string.t_this_set_is_password_protected, "This set is password-protected."))

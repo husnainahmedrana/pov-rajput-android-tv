@@ -18,13 +18,12 @@ internal class ReadAheadPreferences(context: Context) {
         get() = ReadAhead.entries.firstOrNull { it.name == preferences.getString("read_ahead", null) } ?: ReadAhead.LONG
         set(value) { preferences.edit().putString("read_ahead", value.name).apply() }
 
-    /** [usenet]: the in-app Usenet engine keeps its own read-ahead in memory too, so the player's share is smaller. */
-    fun loadControl(usenet: Boolean = false): DefaultLoadControl {
+    /** [usenet]: player's share is smaller. [tvProgressiveFile]: eligible TV HTTP file (Media3 fixes back buffer here). */
+    fun loadControl(usenet: Boolean = false, tvProgressiveFile: Boolean = false): DefaultLoadControl {
         val read = mode
         val builder = DefaultLoadControl.Builder()
-            // A seek lands on the keyframe before its target, which has usually already played. Keeping the last
-            // few seconds (from a keyframe) lets short skips play from memory instead of reloading the file.
-            .setBackBuffer(BACK_BUFFER_MS, true)
+            // Keeping the last few seconds (from a keyframe) lets short skips play from memory. Eligible TV files retain 3 s.
+            .setBackBuffer(retainedBackBufferMs(usenet, read, tvProgressiveFile), true)
         // Usenet: restart after a stall with a few seconds more in hand. One slow article is common from far away
         // (700 KB can take 5–10 s on one connection). The first start used to wait for that much too, because with
         // only 2–3 s buffered the picture froze at 0:02–0:03 on nearly every start; the opening articles are now
@@ -50,6 +49,22 @@ internal class ReadAheadPreferences(context: Context) {
     companion object {
         /** Ten seconds covers the keyframe gap of almost every film encode. */
         const val BACK_BUFFER_MS = 10_000
+        const val PROGRESSIVE_BACK_BUFFER_MS = 3_000
+
+        /** 3 s only for an eligible TV progressive HTTP file on LONG/MAXIMUM, not Usenet; otherwise 10 s. */
+        internal fun retainedBackBufferMs(usenet: Boolean, read: ReadAhead, tvProgressiveFile: Boolean): Int =
+            if (!usenet && tvProgressiveFile && read != ReadAhead.STANDARD) PROGRESSIVE_BACK_BUFFER_MS else BACK_BUFFER_MS
+
+        /** Positively verified http/https scheme (an explicit "://" with an http or https scheme). */
+        internal fun isHttpUrl(url: String): Boolean {
+            val scheme = url.substringBefore("://", "")
+            return scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)
+        }
+
+        internal fun isAdaptiveStreamingUrl(url: String): Boolean {
+            val path = url.substringBefore('?').substringBefore('#')
+            return path.endsWith(".m3u8", ignoreCase = true) || path.endsWith(".mpd", ignoreCase = true)
+        }
         /** Buffered before a Usenet video carries on after a stall. */
         const val USENET_START_MS = 5_500
         /**

@@ -58,13 +58,13 @@ class DolbyDebridInstrumentation : Instrumentation() {
                     p.prepare()
                 }
                 await("synthetic_p7_base_ready") {
-                    val p = checkNotNull(InAppPlaybackSession.playerOrNull)
+                    val p = checkNotNull(InAppPlaybackSession.playerOrNull as? androidx.media3.exoplayer.ExoPlayer)
                     check(p.playerError == null && InAppPlaybackSession.error == null)
                     p.videoDecoderCounters?.ensureUpdated()
                     p.playbackState == Player.STATE_READY && (p.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 0
                 }
                 onMain {
-                    val p = checkNotNull(InAppPlaybackSession.playerOrNull)
+                    val p = checkNotNull(InAppPlaybackSession.playerOrNull as? androidx.media3.exoplayer.ExoPlayer)
                     val original = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
                         (0 until group.length).map { group.getTrackFormat(it) }
                     }.single()
@@ -82,13 +82,13 @@ class DolbyDebridInstrumentation : Instrumentation() {
                     .putExtra("url", PUBLIC_DV8).putExtra("title", "Public Dolby Vision Profile 8 test").putExtra("key", "")
                     .putExtra("playWhenReady", false)) as PlayerActivity
                 await("public_dv8_base_ready") {
-                    val p = checkNotNull(InAppPlaybackSession.playerOrNull)
+                    val p = checkNotNull(InAppPlaybackSession.playerOrNull as? androidx.media3.exoplayer.ExoPlayer)
                     check(p.playerError == null && InAppPlaybackSession.error == null)
                     p.videoDecoderCounters?.ensureUpdated()
                     p.playbackState == Player.STATE_READY && (p.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 0
                 }
                 onMain {
-                    val p = checkNotNull(InAppPlaybackSession.playerOrNull)
+                    val p = checkNotNull(InAppPlaybackSession.playerOrNull as? androidx.media3.exoplayer.ExoPlayer)
                     val original = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
                         (0 until group.length).map { group.getTrackFormat(it) }
                     }.single()

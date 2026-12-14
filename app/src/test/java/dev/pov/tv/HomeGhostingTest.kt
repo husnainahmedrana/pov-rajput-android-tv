@@ -9,6 +9,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.TransitionDrawable
 import android.os.Looper
 import android.util.LruCache
+import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -142,18 +143,150 @@ class HomeGhostingTest {
         layout()
         val card = row.getChildAt(0)
         assertTrue(card.requestFocus())
-        val setDurationScale = ValueAnimator::class.java.getDeclaredMethod("setDurationScale", Float::class.javaPrimitiveType)
-            .apply { isAccessible = true }
-        setDurationScale.invoke(null, 0f)
-        try {
-            assertFalse(ValueAnimator.areAnimatorsEnabled())
+        withoutAnimations {
             assertEquals(true, call("placeFlixRow", card))
             val target = get("flixScrollTarget") as Int
             assertTrue(target > 0)
             assertEquals(target, scroll.scrollY)
             assertNull(get("homeScroll"))
+        }
+    }
+
+    @Test fun myWeTrakrRowRevealsBothEdgesWithoutGlidingWhenAnimationsAreOff() {
+        set("isHome", false)
+        set("featurePage", false)
+        val row = call("horizontalRow", body) as LinearLayout
+        val strip = row.parent as TvHorizontalScrollView
+        repeat(8) {
+            row.addView(View(activity).apply { isFocusableInTouchMode = true }, LinearLayout.LayoutParams(220, 140))
+        }
+        withoutAnimations {
+            layout()
+            assertTrue(row.getChildAt(0).requestFocus())
+            mainLooper.idle()
+            val room = row.paddingLeft
+            assertTrue(room > 0)
+            assertEquals(0, strip.scrollX)
+
+            fun move(index: Int, right: Boolean, expected: Int) {
+                val key = if (right) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+                val direction = if (right) View.FOCUS_RIGHT else View.FOCUS_LEFT
+                assertFalse(strip.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+                // Complete window navigation for the unhandled arrow.
+                val card = row.getChildAt(index)
+                assertSame(card, row.findFocus()?.focusSearch(direction))
+                assertTrue(card.requestFocus(direction))
+                mainLooper.idle()
+                assertSame(card, row.findFocus())
+                assertEquals(expected, strip.scrollX)
+                assertTrue(card.left - room >= strip.scrollX)
+                assertTrue(card.right + room <= strip.scrollX + strip.width)
+                mainLooper.idleFor(Duration.ofMillis(100))
+                strip.computeScroll()
+                assertEquals(expected, strip.scrollX)
+            }
+
+            for (index in 1..3) move(index, true, 0)
+            val forward = row.getChildAt(4).right + room - strip.width
+            assertTrue(forward in 1..219)
+            move(4, true, forward)
+            val next = row.getChildAt(5).right + room - strip.width
+            move(5, true, next)
+            for (index in 4 downTo 2) move(index, false, next)
+            move(1, false, row.getChildAt(1).left - room)
+            move(0, false, 0)
+        }
+    }
+
+    @Test fun horizontalFocusSnapsTheRowAndChangesTheHeroWithAnimationsOff() {
+        ThemeSpec.posterSize = "medium"
+        val row = call("horizontalRow", body) as LinearLayout
+        val strip = row.parent as TvHorizontalScrollView
+        val first = MediaItemData("first", "movie", "First")
+        val second = MediaItemData("second", "movie", "Second")
+        val open: () -> Unit = {}
+        for (item in listOf(first, second)) {
+            val card = call("resumeCard", item, 0.5, "", "", open) as View
+            row.addView(card, LinearLayout.LayoutParams(600, 150))
+        }
+        val focus = TvFocusController(body, scroll, { call("placeFlixRow", it) == true })
+        val observer = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, _ -> focus.revealCurrent() }
+        body.viewTreeObserver.addOnGlobalFocusChangeListener(observer)
+        try {
+            layout()
+            val firstCard = row.getChildAt(0)
+            val secondCard = row.getChildAt(1)
+            assertTrue(firstCard.requestFocus())
+
+            call("glideRow", strip, 300)
+            val running = (get("rowGlides") as Map<*, *>)[strip] as ValueAnimator
+            assertTrue(running.isStarted)
+
+            withoutAnimations {
+                fun move(key: Int, direction: Int, card: View, selected: MediaItemData, x: Int) {
+                    val before = strip.scrollX
+                    assertFalse(strip.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+                    assertEquals(before, strip.scrollX)
+                    // Apply the same focus search the window performs for the unhandled key.
+                    val target = requireNotNull(row.findFocus()?.focusSearch(direction))
+                    assertSame(card, target)
+                    assertTrue(target.requestFocus(direction))
+                    assertSame(selected, hero.getTag(R.id.pov_feature_item))
+                    assertEquals(x, strip.scrollX)
+                    assertNull((get("rowGlides") as Map<*, *>)[strip])
+                }
+                move(KeyEvent.KEYCODE_DPAD_RIGHT, View.FOCUS_RIGHT, secondCard, second, 600)
+                move(KeyEvent.KEYCODE_DPAD_LEFT, View.FOCUS_LEFT, firstCard, first, 0)
+                assertFalse(running.isStarted)
+            }
         } finally {
-            setDurationScale.invoke(null, 1f)
+            body.viewTreeObserver.removeOnGlobalFocusChangeListener(observer)
+        }
+    }
+
+    @Test fun heldExpandedStepClearsExistingTranslationsWithAnimationsOff() {
+        ThemeSpec.posterSize = "expanded"
+        val row = call("horizontalRow", body) as LinearLayout
+        val strip = row.parent as TvHorizontalScrollView
+        repeat(3) {
+            row.addView(View(activity).apply { setTag(R.id.pov_expands, true); setTag(R.id.pov_expand_base, 160) },
+                LinearLayout.LayoutParams(160, 150))
+        }
+        layout()
+        call("slideShelf", row, 0, 160)
+        val running = (get("shelfSlides") as Map<*, *>)[row] as ValueAnimator
+        assertEquals(160f, row.getChildAt(2).translationX, 0f)
+        row.setTag(R.id.pov_row_index, 0)
+        set("sideHeld", true)
+
+        withoutAnimations {
+            assertEquals(true, call("placeFlixRow", row.getChildAt(1)))
+            assertEquals(160, strip.scrollX)
+            assertFalse(running.isStarted)
+            assertNull((get("shelfSlides") as Map<*, *>)[row])
+            repeat(row.childCount) { assertEquals(0f, row.getChildAt(it).translationX, 0f) }
+        }
+    }
+
+    @Test fun expandedTileSetsWidthAndOpacityInTheFocusCallWithAnimationsOff() {
+        ThemeSpec.posterSize = "expanded"
+        val poster = call("dp", ThemeSpec.FLIX.layout.cardWidthDp) as Int
+        val wide = call("expandedWidth") as Int
+        val tile = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(poster, 150)
+            addView(View(activity))
+        }
+        val selected = MediaItemData("selected", "movie", "Selected")
+        withoutAnimations {
+            call("expandTile", tile, selected, true, tile, poster)
+            val layer = tile.findViewWithTag<View>("expand-layer")
+            assertEquals(wide, tile.layoutParams.width)
+            assertEquals(1f, layer.alpha, 0f)
+            assertNull(tile.getTag(R.id.pov_expand_anim))
+
+            call("expandTile", tile, selected, false, tile, poster)
+            assertEquals(poster, tile.layoutParams.width)
+            assertEquals(0f, layer.alpha, 0f)
         }
     }
 
@@ -361,6 +494,18 @@ class HomeGhostingTest {
         copy.layoutParams = copy.layoutParams.apply { height = 90 }
         hero.flushPendingLayout()
         assertEquals(90, copy.height)
+    }
+
+    private fun withoutAnimations(check: () -> Unit) {
+        val setDurationScale = ValueAnimator::class.java.getDeclaredMethod("setDurationScale", Float::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        setDurationScale.invoke(null, 0f)
+        try {
+            assertFalse(ValueAnimator.areAnimatorsEnabled())
+            check()
+        } finally {
+            setDurationScale.invoke(null, 1f)
+        }
     }
 
     private fun layout() {

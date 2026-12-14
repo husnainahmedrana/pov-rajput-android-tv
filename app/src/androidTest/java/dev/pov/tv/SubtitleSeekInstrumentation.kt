@@ -174,7 +174,7 @@ class SubtitleSeekInstrumentation : Instrumentation() {
             playback = startActivitySync(Intent(targetContext, PlayerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("url", SAMPLE)
                 .putExtra("key", "").putExtra("title", "Public subtitle and seek test").putExtra("playWhenReady", false)) as PlayerActivity
-            player = onMain { checkNotNull(InAppPlaybackSession.playerOrNull).also { it.volume = 0f } }
+            player = onMain { checkNotNull(InAppPlaybackSession.playerOrNull as? androidx.media3.exoplayer.ExoPlayer).also { it.volume = 0f } }
             await("french_selected_automatically", 45000) {
                 check(player!!.playerError == null)
                 player!!.playbackState == Player.STATE_READY && player!!.currentTracks.groups.any { group ->
@@ -290,7 +290,7 @@ class SubtitleSeekInstrumentation : Instrumentation() {
             playback = startActivitySync(Intent(targetContext, PlayerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("url", LONG_SAMPLE)
                 .putExtra("key", "").putExtra("title", "Public accelerated seek test").putExtra("playWhenReady", false)) as PlayerActivity
-            player = onMain { checkNotNull(InAppPlaybackSession.playerOrNull).also { it.volume = 0f } }
+            player = onMain { checkNotNull(InAppPlaybackSession.playerOrNull as? androidx.media3.exoplayer.ExoPlayer).also { it.volume = 0f } }
             await("long_video_ready", 45000) { check(player!!.playerError == null); player!!.playbackState == Player.STATE_READY && player!!.duration > 600_000 }
             val longView = onMain { playback!!.findViewById<PlayerView>(R.id.pov_player) }
             val longModel = onMain { PlayerActivity::class.java.getDeclaredField("seekPreview").apply { isAccessible = true }.get(playback) as DpadSeekPreview }

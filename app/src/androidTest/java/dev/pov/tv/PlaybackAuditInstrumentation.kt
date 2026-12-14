@@ -126,7 +126,7 @@ class PlaybackAuditInstrumentation : Instrumentation() {
             .putExtra("url", testUrl).putExtra("title", "Public playback audit")
             .putExtra("key", "").putExtra("playWhenReady", false)) as PlayerActivity
         waitForIdleSync()
-        auditPlayer = onMain { InAppPlaybackSession.playerOrNull }
+        auditPlayer = onMain { InAppPlaybackSession.playerOrNull as? ExoPlayer }
         checkAudit(auditPlayer != null)
         onMain { auditPlayer!!.volume = 0f }
         await("sample_ready", 30_000) {

@@ -34,6 +34,7 @@ import java.util.Locale
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 internal class MpvPlayer(
     context: Context,
+    private val extendedReadAhead: Boolean,
     /** Why the link itself can't be read (a Usenet release gone or unplayable), when mpv's opening fails. */
     private val linkFailure: () -> Throwable? = { null },
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
@@ -42,7 +43,7 @@ internal class MpvPlayer(
     private val mpv: MPV = Engine.get(context)
 
     private var item: MediaItem? = null
-    private var startMs = 0L
+    private val opening = MpvOpeningPosition()
     private var prepared = false
     private var loading = false
     private var loaded = false
@@ -110,7 +111,15 @@ internal class MpvPlayer(
         override fun event(eventId: Int, data: MPVNode) {
             when (eventId) {
                 MPV.mpvEvent.MPV_EVENT_START_FILE -> main.post { if (prepared) started = true }
-                MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> main.post { if (started) { loaded = true; loading = false; addSubtitles(); refreshTracks(); invalidateState() } }
+                MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> main.post {
+                    if (!prepared || !started) return@post
+                    loaded = true
+                    loading = false
+                    opening.takePendingSeek()?.let(::seekLoaded)
+                    addSubtitles()
+                    refreshTracks()
+                    invalidateState()
+                }
                 MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> main.post {
                     waiting = false
                     if (!firstFrame) firstFrame = true
@@ -168,8 +177,6 @@ internal class MpvPlayer(
             mpv.setOptionString("tls-ca-file", "${app.filesDir.path}/cacert.pem")
             mpv.setOptionString("sub-codepage", "auto:utf-8")
             mpv.setOptionString("sub-use-margins", "yes")
-            mpv.setOptionString("demuxer-max-bytes", "${64 * 1024 * 1024}")
-            mpv.setOptionString("demuxer-max-back-bytes", "${32 * 1024 * 1024}")
             mpv.setOptionString("cache-on-disk", "no")
             // Stays on the last frame at the end, so the end is reported (and saved) like the main player's.
             mpv.setOptionString("keep-open", "yes")
@@ -312,11 +319,11 @@ internal class MpvPlayer(
         // The player screen hides its black shutter on the first picture.
         if (firstFrame && !reportedFirstFrame) { reportedFirstFrame = true; builder.setNewlyRenderedFirstFrame(true) }
         item?.let { media ->
-            val data = MediaItemData.Builder("mpv").setMediaItem(media).setIsSeekable(true).setTracks(tracks)
+            val data = MediaItemData.Builder("mpv").setMediaItem(media).setIsSeekable(MpvSeekTarget.isSeekable(durationS)).setTracks(tracks)
                 .setDurationUs(if (durationS > 0) (durationS * 1_000_000).toLong() else C.TIME_UNSET)
             builder.setPlaylist(listOf(data.build()))
-            builder.setContentPositionMs(PositionSupplier { if (loaded) (positionS * 1000).toLong() else startMs })
-            builder.setContentBufferedPositionMs(PositionSupplier { if (loaded) (maxOf(cacheS, positionS) * 1000).toLong() else startMs })
+            builder.setContentPositionMs(PositionSupplier { if (loaded) (positionS * 1000).toLong() else opening.targetMs })
+            builder.setContentBufferedPositionMs(PositionSupplier { if (loaded) (maxOf(cacheS, positionS) * 1000).toLong() else opening.targetMs })
         }
         return builder.build()
     }
@@ -335,7 +342,7 @@ internal class MpvPlayer(
         }
         addedSubtitles.clear()
         item = next
-        startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs.coerceAtLeast(0)
+        opening.targetMs = startPositionMs.coerceAtLeast(0)
         loaded = false; ended = false; firstFrame = false; reportedFirstFrame = false; started = false
         return Futures.immediateVoidFuture()
     }
@@ -349,7 +356,12 @@ internal class MpvPlayer(
 
     /** Loads the file once a surface is there to draw into (mpv's video output needs it from the start). */
     private fun load() {
+        // The native engine is shared. Restore both limits for every load, including after a TV file.
+        val aheadMiB = if (extendedReadAhead) 80 else 64
+        mpv.setOptionString("demuxer-max-bytes", (aheadMiB * 1024 * 1024).toString())
+        mpv.setOptionString("demuxer-max-back-bytes", ((96 - aheadMiB) * 1024 * 1024).toString())
         val uri = item?.localConfiguration?.uri?.toString() ?: return
+        val startMs = opening.beginLoad()
         mpv.setOptionString("start", if (startMs > 0) String.format(Locale.US, "+%.3f", startMs / 1000.0) else "none")
         playbackSpeed.applyOnLoad()
         mpv.setPropertyBoolean("pause", !playWhenReady)
@@ -373,13 +385,16 @@ internal class MpvPlayer(
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        val target = if (positionMs == C.TIME_UNSET) 0L else positionMs.coerceAtLeast(0)
-        if (loaded) {
-            ended = false; waiting = true
-            positionS = target / 1000.0
-            mpv.command("seek", String.format(Locale.US, "%.3f", target / 1000.0), "absolute")
-        } else startMs = target
+        val target = MpvSeekTarget.clamp(if (positionMs == C.TIME_UNSET) 0L else positionMs, durationS)
+        if (loaded) seekLoaded(target) else opening.targetMs = target
         return Futures.immediateVoidFuture()
+    }
+
+    private fun seekLoaded(rawTarget: Long) {
+        val target = MpvSeekTarget.clamp(rawTarget, durationS)
+        ended = false; waiting = true
+        positionS = target / 1000.0
+        mpv.command("seek", String.format(Locale.US, "%.3f", target / 1000.0), "absolute")
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
@@ -544,5 +559,30 @@ internal object MpvTrackSelection {
         if (typeOverrides.isEmpty()) return Value.Automatic
         val chosen = typeOverrides.firstOrNull { mpvTracks[it.mediaTrackGroup]?.first == mpvType } ?: return null
         return mpvTracks[chosen.mediaTrackGroup]?.second?.let { Value.Track(it) }
+    }
+}
+
+/** Live and unknown-duration items are not seekable; a known duration bounds every seek to the file end. */
+internal object MpvSeekTarget {
+    fun isSeekable(durationS: Double): Boolean = durationS > 0 && durationS.isFinite()
+
+    fun clamp(targetMs: Long, durationS: Double): Long {
+        val atLeastZero = targetMs.coerceAtLeast(0)
+        if (!isSeekable(durationS)) return atLeastZero
+        return atLeastZero.coerceAtMost((durationS * 1000).toLong())
+    }
+}
+
+/** loadfile already received its start option. Apply only a newer seek once the file opens. */
+internal class MpvOpeningPosition {
+    var targetMs = 0L
+    private var sentMs: Long? = null
+
+    fun beginLoad(): Long = targetMs.also { sentMs = it }
+
+    fun takePendingSeek(): Long? {
+        val sent = sentMs ?: return null
+        sentMs = null
+        return targetMs.takeIf { it != sent }
     }
 }
