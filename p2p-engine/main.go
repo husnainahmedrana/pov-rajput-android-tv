@@ -5,7 +5,9 @@
 // Protocol with the app:
 //   - The app writes a random token as the first line of stdin, then keeps stdin open. When stdin closes (the app
 //     died or stopped the engine) the program exits.
-//   - The program prints "listening 127.0.0.1:<port>" as its first stdout line.
+//   - The second stdin line says whether to go through the viewer's VPN ("vpn none", "vpn wg …", "vpn socks5 …";
+//     see vpn.go).
+//   - The program prints "listening 127.0.0.1:<port>" as its first stdout line (or "vpn error: …" and exits).
 //   - API calls carry "Authorization: Bearer <token>"; stream addresses carry the token in their path, because the
 //     player can't add headers to every request.
 //
@@ -52,6 +54,7 @@ const idleDrop = 3 * time.Minute
 
 type engine struct {
 	token  string
+	path   *netPath
 	client *torrent.Client
 	store  *pieceStore
 	mu     sync.Mutex
@@ -126,10 +129,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "no token on stdin")
 		os.Exit(2)
 	}
+	path, err := readNetPath(in, strings.Split(env("P2P_DNS", ""), ","))
+	if err != nil {
+		fmt.Printf("vpn error: %v\n", err)
+		os.Exit(5)
+	}
 	// The app went away: nothing else would ever stop this program.
 	go func() { _, _ = io.Copy(io.Discard, in); os.Exit(0) }()
-
-	useDNS(strings.Split(env("P2P_DNS", ""), ","))
+	if path.vpn() {
+		go func() { _, _ = path.refresh(context.Background()) }() // wake the tunnel before the first play
+	}
 
 	dir := env("P2P_DIR", os.TempDir()+"/nabrio-p2p")
 	cacheMB, _ := strconv.ParseInt(env("P2P_CACHE_MB", "512"), 10, 64)
@@ -152,17 +161,19 @@ func main() {
 	if kbps, _ := strconv.Atoi(env("P2P_UPLOAD_KBPS", "2048")); kbps > 0 {
 		cfg.UploadRateLimiter = rate.NewLimiter(rate.Limit(kbps*1024), 256<<10)
 	}
+	path.configure(cfg)
 	client, err := torrent.NewClient(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "client:", err)
 		os.Exit(3)
 	}
 	store.client = client
+	path.attach(client)
 
 	// Read ahead a quarter of the cache (8–64 MB): enough to ride out slow peers, never so much it evicts the playhead.
 	ahead := cacheMB << 20 / 4
 	ahead = max(8<<20, min(ahead, 64<<20))
-	e := &engine{token: token, client: client, store: store, active: map[metainfo.Hash]*activity{}, ahead: ahead}
+	e := &engine{token: token, path: path, client: client, store: store, active: map[metainfo.Hash]*activity{}, ahead: ahead}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -177,6 +188,7 @@ func main() {
 	mux.HandleFunc("GET /stats/{hash}", e.auth(e.stats))
 	mux.HandleFunc("POST /drop/{hash}", e.auth(e.drop))
 	mux.HandleFunc("POST /scrape", e.auth(e.scrape))
+	mux.HandleFunc("GET /vpn", e.auth(e.vpnStatus))
 	mux.HandleFunc("GET /s/{token}/{hash}/{index}/{name}", e.stream)
 	mux.HandleFunc("HEAD /s/{token}/{hash}/{index}/{name}", e.stream)
 	_ = (&http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}).Serve(ln)
@@ -249,11 +261,19 @@ func (e *engine) add(w http.ResponseWriter, r *http.Request) {
 	seen := map[string]bool{}
 	for _, t := range trackers {
 		t = strings.TrimSpace(t)
-		if t == "" || seen[t] || !(strings.HasPrefix(t, "udp://") || strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://")) {
+		if t == "" || seen[t] || !(strings.HasPrefix(t, "udp://") || strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://")) || !e.path.trackerOK(t) {
 			continue
 		}
 		seen[t] = true
 		tiers = append(tiers, []string{t})
+	}
+	// Kill switch: with a VPN set, nothing is added until it works.
+	ready, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	err := e.path.ready(ready)
+	cancel()
+	if err != nil {
+		reply(w, 503, map[string]string{"error": "vpn"})
+		return
 	}
 	t, _ := e.client.AddTorrentOpt(torrent.AddTorrentOpts{InfoHash: h})
 	t.AddTrackers(tiers)

@@ -190,7 +190,7 @@ internal class SourceSortPreferences(private val context: Context) {
                 }
             }
             render(null)
-            val created = AlertDialog.Builder(context).setTitle(title)
+            val created = PovAlertBuilder(context).setTitle(title)
                 .setView(MaxHeightScrollView(context, MaxHeightScrollView.dialogListHeight(context)).apply { addView(list) })
                 .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).create()
             created.setOnDismissListener { closed(changed) }
@@ -301,7 +301,7 @@ internal class SourceSortPreferences(private val context: Context) {
                 }
             }
             render(null)
-            val created = AlertDialog.Builder(context).setTitle(L10n.tr(R.string.t_link_sorting, "Link sorting")).setView(MaxHeightScrollView(context, MaxHeightScrollView.dialogListHeight(context)).apply { addView(list) })
+            val created = PovAlertBuilder(context).setTitle(L10n.tr(R.string.t_link_sorting, "Link sorting")).setView(MaxHeightScrollView(context, MaxHeightScrollView.dialogListHeight(context)).apply { addView(list) })
                 .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).setNeutralButton(L10n.tr(R.string.t_reset_to_default, "Reset to default"), null).create()
             dialog = created
             created.setOnDismissListener { if (modified) changed() }

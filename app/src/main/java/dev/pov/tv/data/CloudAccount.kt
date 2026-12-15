@@ -243,15 +243,25 @@ class CloudAccount(private val context: Context, private val store: Store) {
     inner class PhoneLink {
         private val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
         private var id = ""
+        /** For phones that type instead of scan: the short code ("K7M4-QX9P"), blank if the server gave none. */
+        var code = ""; private set
+        /** The 4-digit check number the phone page shows after a typed code (from this TV's public key). */
+        var check = ""; private set
+        /** Where a phone types the code: the server's host + /link, without https://. */
+        val typeAt: String get() = server.removePrefix("https://").trimEnd('/') + "/link"
 
         /**
-         * Returns the address for the QR code. Its #fragment holds the TV's public key and never reaches the server.
-         * [mode] picks what the phone page asks for: sign-in (blank) or "addon" (an add-on link to add on the TV).
+         * Returns the address for the QR code. Its #fragment holds the TV's public key and never reaches the server
+         * that way. [mode] picks what the phone page asks for: sign-in (blank), "addon" or "vpn". The public key is
+         * also sent to the server for the typed code; the check number shows if it were ever swapped.
          */
         fun start(mode: String = ""): String {
-            id = post("/v1/link", JSONObject()).getString("id")
             val pub = pair.public as ECPublicKey
             val raw = byteArrayOf(4) + fixed(pub.w.affineX) + fixed(pub.w.affineY)
+            val answer = post("/v1/link", JSONObject().put("key", BackupCrypto.encode(raw)).put("mode", mode))
+            id = answer.getString("id")
+            code = answer.optString("code").takeIf { it.length == 8 }?.let { it.take(4) + "-" + it.drop(4) }.orEmpty()
+            check = checkNumber(raw)
             return "$server/l/$id${if (mode.isBlank()) "" else "?m=$mode"}#${BackupCrypto.encode(raw)}"
         }
 
@@ -370,4 +380,11 @@ class CloudAccount(private val context: Context, private val store: Store) {
 
         fun validEmail(email: String) = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(email.trim())
     }
+}
+
+/** First 4 bytes of SHA-256 of the TV's public key, as a number below 10000: the phone page computes the same. */
+internal fun checkNumber(raw: ByteArray): String {
+    val h = java.security.MessageDigest.getInstance("SHA-256").digest(raw)
+    val n = ((h[0].toLong() and 0xff) shl 24) or ((h[1].toLong() and 0xff) shl 16) or ((h[2].toLong() and 0xff) shl 8) or (h[3].toLong() and 0xff)
+    return (n % 10_000).toString().padStart(4, '0')
 }

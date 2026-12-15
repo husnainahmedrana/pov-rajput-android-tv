@@ -60,7 +60,7 @@ class FreeCast(
     companion object {
         private val IMDB = Regex("tt[0-9]{5,12}")
         /** Wikidata asks every client to name itself; the app's public name and site only (nothing about the viewer). */
-        const val USER_AGENT = "Nabrio/1.0 (https://nabrio.rajput.cc; Android media app)"
+        const val USER_AGENT = "Nabrio/1.0 (https://nabrio.app; Android media app)"
         const val MAX = 30
 
         /** Billed leads first (in Cinemeta's order), then people with a photo, then the rest. */

@@ -716,7 +716,7 @@ class MainActivity : Activity() {
                 if (pendingFocus != null) focusAfterRender(generation)
             }
             refreshNavigation()
-        } else AlertDialog.Builder(this).setTitle(getString(R.string.t_leave_x, BuildConfig.APP_SHORT))
+        } else PovAlertBuilder(this).setTitle(getString(R.string.t_leave_x, BuildConfig.APP_SHORT))
             .setPositiveButton(if (InAppPlaybackSession.hasActive()) getString(R.string.t_stop_and_leave) else getString(R.string.t_leave)) { _, _ -> InAppPlaybackSession.stop(); finish() }
             .setNegativeButton(getString(R.string.t_stay), null).show()
     }
@@ -1884,7 +1884,7 @@ class MainActivity : Activity() {
     private fun addMdbLists() {
         val sources = arrayOf(getString(R.string.mdbl_source_mine), getString(R.string.mdbl_source_liked),
             getString(R.string.mdbl_source_top), getString(R.string.mdbl_source_link))
-        AlertDialog.Builder(this).setTitle(getString(R.string.mdbl_add))
+        PovAlertBuilder(this).setTitle(getString(R.string.mdbl_add))
             .setItems(sources) { _, index ->
                 when (index) {
                     0 -> load(generation, { mdbListApi.mine() }) { pickMdbLists(it) }
@@ -1902,7 +1902,7 @@ class MainActivity : Activity() {
         val shown = mdbLists().map { it.id }.toSet()
         val ticked = BooleanArray(found.size) { found[it].id in shown }
         val labels = found.map { list -> listOfNotNull(list.name, list.owner.takeIf { it.isNotBlank() }, list.items.takeIf { it > 0 }?.let { getString(R.string.mdbl_titles, it) }).joinToString(" · ") }
-        AlertDialog.Builder(this).setTitle(getString(R.string.mdbl_pick))
+        PovAlertBuilder(this).setTitle(getString(R.string.mdbl_pick))
             .setMultiChoiceItems(labels.toTypedArray(), ticked) { _, index, checked -> ticked[index] = checked }
             .setPositiveButton(getString(R.string.t_save)) { _, _ ->
                 // Unticking a list that was on Home takes it off; saved lists not offered here stay.
@@ -1953,7 +1953,7 @@ class MainActivity : Activity() {
         }) { offers ->
             if (offers.isEmpty()) { toast(getString(R.string.t_no_add_on_catalogs)); return@load }
             val names = offers.map { (provider, found) -> "${found.first.ifBlank { provider.name }}  ·  ${found.second.size}" }
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_catalogs_from_your_add_ons))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_catalogs_from_your_add_ons))
                 .setItems(names.toTypedArray()) { _, index ->
                     val (provider, found) = offers[index]
                     pickAddonCatalogs(null, provider.address, found.first.ifBlank { provider.name }, found.second)
@@ -1978,7 +1978,7 @@ class MainActivity : Activity() {
                 else -> label
             }
         }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_x_rows_for_home, name))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_x_rows_for_home, name))
             .setMultiChoiceItems(labels.toTypedArray(), picked) { _, index, checked -> picked[index] = checked }
             .setPositiveButton(getString(R.string.t_save)) { _, _ ->
                 val chosen = catalogs.filterIndexed { index, _ -> picked[index] }
@@ -1996,7 +1996,7 @@ class MainActivity : Activity() {
         val filter = catalog.filter ?: return pickFilterValues(existing, done + catalog, waiting.drop(1), finish)
         val shown = existing?.catalogs.orEmpty().filter { it.type == catalog.type && it.id == catalog.id }.map { it.extra.substringAfter('=', "") }.toSet()
         val ticked = BooleanArray(filter.options.size) { index -> if (shown.isEmpty()) index == 0 else filter.options[index] in shown }
-        AlertDialog.Builder(this).setTitle(getString(R.string.hr_pick_values, catalog.name, filterLabel(filter.name)))
+        PovAlertBuilder(this).setTitle(getString(R.string.hr_pick_values, catalog.name, filterLabel(filter.name)))
             .setMultiChoiceItems(filter.options.toTypedArray(), ticked) { _, index, checked -> ticked[index] = checked }
             .setPositiveButton(getString(R.string.t_save)) { _, _ ->
                 val rows = filter.options.filterIndexed { index, _ -> ticked[index] }.map { catalog.withValue(it) }
@@ -2032,7 +2032,7 @@ class MainActivity : Activity() {
     }
 
     private fun catalogAddonActions(addon: CatalogAddon) {
-        AlertDialog.Builder(this).setTitle(addon.name)
+        PovAlertBuilder(this).setTitle(addon.name)
             .setItems(arrayOf(getString(R.string.t_choose_rows), getString(R.string.t_remove))) { _, index ->
                 if (index == 0) load(generation, { catalogAddons.inspect(addon.address) }) { (_, catalogs) ->
                     if (catalogs.isEmpty()) toast(getString(R.string.t_x_has_no_movie_or_tv_2, addon.name))
@@ -2697,7 +2697,7 @@ class MainActivity : Activity() {
         // row slips out of sight there.
         val listHeight = minOf(dp(if (DeviceLayout.phone) 380 else 420), (resources.displayMetrics.heightPixels * 0.5f).toInt())
         content.addView(list, LinearLayout.LayoutParams(-1, listHeight).apply { topMargin = dp(8) })
-        val dialog = AlertDialog.Builder(this).setTitle(title).setView(content).setNegativeButton(getString(R.string.t_cancel), null).create()
+        val dialog = PovAlertBuilder(this).setTitle(title).setView(content).setNegativeButton(getString(R.string.t_cancel), null).create()
         filter.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -2797,7 +2797,7 @@ class MainActivity : Activity() {
     private fun searchChannels() {
         val recent = recentChannelSearches()
         if (recent.isEmpty()) { askChannelSearch(); return }
-        AlertDialog.Builder(this).setTitle(getString(R.string.live_search_title))
+        PovAlertBuilder(this).setTitle(getString(R.string.live_search_title))
             .setItems((listOf(getString(R.string.live_search_new)) + recent).toTypedArray()) { _, index ->
                 if (index == 0) askChannelSearch() else navigate { liveSearchPage(recent[index - 1]) }
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -3938,7 +3938,7 @@ class MainActivity : Activity() {
                 val live = found.second.count { it.live }; val rows = found.second.size - live
                 val name = found.first.ifBlank { provider.name }
                 val summary = listOfNotNull(getString(R.string.live_offer_rows, rows).takeIf { rows > 0 }, getString(R.string.live_offer_live, live).takeIf { live > 0 }).joinToString(", ")
-                AlertDialog.Builder(this).setTitle(getString(R.string.live_offer_title, name)).setMessage(getString(R.string.live_offer_message, name, summary))
+                PovAlertBuilder(this).setTitle(getString(R.string.live_offer_title, name)).setMessage(getString(R.string.live_offer_message, name, summary))
                     .setPositiveButton(getString(R.string.live_offer_pick)) { _, _ -> pickAddonCatalogs(null, address, name, found.second) }
                     .setNegativeButton(getString(R.string.live_offer_later), null).show()
             }
@@ -5439,7 +5439,7 @@ class MainActivity : Activity() {
 
     private fun playbackOptions() {
         if (!InAppPlaybackSession.hasActive() || currentPlaybackOptionsDialog?.isShowing == true) return
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_now_playing_x, InAppPlaybackSession.title))
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_now_playing_x, InAppPlaybackSession.title))
             .setItems(arrayOf(getString(R.string.t_return_to_video), getString(R.string.t_stop_playback))) { _, choice ->
                 if (choice == 0) returnToVideo() else { InAppPlaybackSession.stop(); scheduleContinueRefresh() }
             }.setNegativeButton(getString(R.string.t_keep_browsing), null).create()
@@ -5597,7 +5597,7 @@ class MainActivity : Activity() {
             val options = tabNames.map { (key, title) -> (if (key == type) "●  $title" else title) to { if (key != type) animePage(key) } } +
                 listOf(getString(R.string.t_search_anime) to { searchAnime(type) }) +
                 (if (skip > 0) listOf(getString(R.string.t_previous_page) to { animePage(type, query, (skip - 20).coerceAtLeast(0)) }) else emptyList())
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_anime))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_anime))
                 .setItems(options.map { it.first }.toTypedArray()) { _, index -> options[index].second() }
                 .setNegativeButton(getString(R.string.t_cancel), null).show()
         }
@@ -5660,7 +5660,7 @@ class MainActivity : Activity() {
 
     private fun searchAnime(type: String = "series") {
         val input = TvEditText(this).apply { hint = getString(R.string.t_anime_title); setSingleLine() }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_search_anime_2)).setView(input)
+        PovAlertBuilder(this).setTitle(getString(R.string.t_search_anime_2)).setView(input)
             .setPositiveButton(getString(R.string.t_search)) { _, _ -> input.text.toString().trim().takeIf(String::isNotBlank)?.let { query -> navigate { animePage(type, query) } } }
             .setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
     }
@@ -5711,7 +5711,7 @@ class MainActivity : Activity() {
                         fun add(short: String, label: String, choices: List<AnimeTitle>, key: String) {
                             row.addView(button("$short (${choices.size})") {
                                 if (choices.isEmpty()) toast(getString(R.string.t_no_catalog_linked_x_are_available, label))
-                                else AlertDialog.Builder(this).setTitle(label).setItems(choices.map { it.title }.toTypedArray()) { _, index ->
+                                else PovAlertBuilder(this).setTitle(label).setItems(choices.map { it.title }.toTypedArray()) { _, index ->
                                     navigate { animeDetails(choices[index]) }
                                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
                             }.apply { tag = "related:$key"; gravity = Gravity.CENTER }, margin(150, 38, right = 8))
@@ -5767,7 +5767,7 @@ class MainActivity : Activity() {
             focusAfterRender(generation)
         }
         selector.setOnClickListener {
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_episodes_in_this_entry)).setSingleChoiceItems(
+            PovAlertBuilder(this).setTitle(getString(R.string.t_episodes_in_this_entry)).setSingleChoiceItems(
                 result.groups.map { getString(R.string.t_x_x_episodes_2, it.title, it.episodes.size) }.toTypedArray(), selectedSeasons[key] ?: 0
             ) { dialog, index -> dialog.dismiss(); render(index); selector.requestFocus() }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
@@ -5777,13 +5777,13 @@ class MainActivity : Activity() {
 
     private fun matchAnime(title: AnimeTitle) {
         val input = TvEditText(this).apply { setText(title.title); hint = getString(R.string.t_title_to_search); setSingleLine() }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_find_the_correct_x, if (title.type == "movie") "film" else "show"))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_find_the_correct_x, if (title.type == "movie") "film" else "show"))
             .setMessage(getString(R.string.t_choose_the_matching_catalog_title_for))
             .setView(input).setPositiveButton(getString(R.string.t_search)) { _, _ ->
                 val query = input.text.toString().trim()
                 if (query.isNotBlank()) load(generation, { catalog.search(query, title.type) }) { matches ->
                     if (matches.isEmpty()) toast(getString(R.string.t_no_match_found_try_the_english))
-                    else AlertDialog.Builder(this).setTitle(getString(R.string.t_confirm_the_correct_title))
+                    else PovAlertBuilder(this).setTitle(getString(R.string.t_confirm_the_correct_title))
                         .setItems(matches.map { "${it.title} · ${it.year}" }.toTypedArray()) { _, index -> navigate { details(matches[index]) } }
                         .setNegativeButton(getString(R.string.t_cancel), null).show()
                 }
@@ -5823,14 +5823,14 @@ class MainActivity : Activity() {
         fun filters() {
             val options = mutableListOf<Pair<String, () -> Unit>>(
                 getString(R.string.t_sort_by_x, sortLabel) to {
-                    AlertDialog.Builder(this).setTitle(getString(R.string.t_sort_by))
+                    PovAlertBuilder(this).setTitle(getString(R.string.t_sort_by))
                         .setSingleChoiceItems(sorts.map { it.second }.toTypedArray(), sorts.indexOfFirst { it.first == order }) { dialog, index ->
                             dialog.dismiss(); if (sorts[index].first != order) open(nextSort = sorts[index].first)
                         }.setNegativeButton(getString(R.string.t_cancel), null).show()
                 },
                 getString(R.string.t_genre_x, genreLabel) to {
                     val names = listOf("") + genres
-                    AlertDialog.Builder(this).setTitle(getString(R.string.t_genres))
+                    PovAlertBuilder(this).setTitle(getString(R.string.t_genres))
                         .setSingleChoiceItems(names.map { if (it.isEmpty()) getString(R.string.t_all_genres) else UiText.of(it) }.toTypedArray(), names.indexOf(chosen).coerceAtLeast(0)) { dialog, index ->
                             dialog.dismiss(); if (names[index] != chosen) open(nextGenre = names[index])
                         }.setNegativeButton(getString(R.string.t_cancel), null).show().configureLanguagePicker()
@@ -6146,18 +6146,13 @@ class MainActivity : Activity() {
                 }
             }
         }
-        // Empty Search uses normal Back dispatch: the IME can close first, then the activity can leave.
-        val dismissKeyboard: () -> Unit = { hideKeyboard(input) }
-        fun updateSearchBack() {
-            input.onBack = if (input.text.isEmpty()) null else dismissKeyboard
-        }
-        updateSearchBack()
+        // Back on the field is handled by its onBack above (keyboard up: close it; else leave Search), with or without
+        // text. Normal dispatch can't be used: the TV keyboard swallows Back while the field has focus.
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
                 current = { searchPage(input.text.toString(), selected) }
-                updateSearchBack()
                 renderChips()
                 input.removeCallbacks(live); input.postDelayed(live, 450)
             }
@@ -6458,6 +6453,16 @@ class MainActivity : Activity() {
         if (requestCode == VOICE_REQUEST) {
             val query = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty().take(200)
             if (resultCode == RESULT_OK && query.isNotBlank()) navigate { searchResults(query) } else search()
+        } else if (requestCode == VPN_FILE_REQUEST) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) worker.execute {
+                val text = runCatching { contentResolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)
+                    while (out.size() < 16_000) { val n = input.read(buffer); if (n <= 0) break; out.write(buffer, 0, n) }
+                    out.toString("UTF-8")
+                }.orEmpty() }.getOrDefault("")
+                runOnUiThread { saveVpnWireGuard(text) }
+            }
         } else if (requestCode == ExternalPlayer.REQUEST) {
             // MX Player, Just Player or VLC closed and reported where it stopped.
             ExternalPlayer.returned(this, data)
@@ -6486,7 +6491,7 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -6522,10 +6527,10 @@ class MainActivity : Activity() {
         const val RELOAD_QUIET_MS = 8_000L
         const val RESUME_CHECK_MS = 30_000L
         /** The app's website. Until the site itself exists it forwards to the GitHub page. */
-        const val WEBSITE = "https://nabrio.rajput.cc"
+        const val WEBSITE = "https://nabrio.app"
         /** Where people reach the developer: forms served by server/backup. */
-        const val BUG_PAGE = "https://bug.rajput.cc"
-        const val FEATURE_PAGE = "https://feature.rajput.cc"
+        const val BUG_PAGE = "https://bug.nabrio.app"
+        const val FEATURE_PAGE = "https://feature.nabrio.app"
         const val SETTINGS_SECTION = "settings.section"
         const val HOME_KEEP_MS = 15 * 60_000L
         const val HOME_BACKDROP_SCALE = 0.72f
@@ -6671,7 +6676,7 @@ class MainActivity : Activity() {
         val providers = dev.pov.tv.data.AiSearch.Provider.entries
         val names = providers.map { if (it == dev.pov.tv.data.AiSearch.Provider.CUSTOM) getString(R.string.ai_custom) else it.label }
         val now = dev.pov.tv.data.AiSearch.Provider.of(store.get(dev.pov.tv.data.AiSearch.PROVIDER_KEY))
-        AlertDialog.Builder(this).setTitle(getString(R.string.ai_choose))
+        PovAlertBuilder(this).setTitle(getString(R.string.ai_choose))
             .setSingleChoiceItems(names.toTypedArray(), providers.indexOf(now)) { dialog, index ->
                 dialog.dismiss()
                 val provider = providers[index]
@@ -6681,7 +6686,7 @@ class MainActivity : Activity() {
                             // The key is optional here (a local server may need none), so an empty field saves too.
                             val input = TvEditText(this).apply { hint = getString(R.string.ai_key_optional); setSingleLine()
                                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
-                            AlertDialog.Builder(this).setTitle(getString(R.string.t_x_api_key, getString(R.string.ai_custom))).setView(input)
+                            PovAlertBuilder(this).setTitle(getString(R.string.t_x_api_key, getString(R.string.ai_custom))).setView(input)
                                 .setPositiveButton(getString(R.string.t_save)) { _, _ ->
                                     saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, input.text.toString().trim(), model.trim(), address.trim()))
                                 }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
@@ -6691,7 +6696,7 @@ class MainActivity : Activity() {
                     inputSetting(getString(R.string.t_x_api_key, provider.label), getString(R.string.t_paste_your_x_api_key, provider.label), "", secret = true) { key ->
                         val models = provider.models
                         val saved = store.get(dev.pov.tv.data.AiSearch.MODEL_KEY).takeIf { now == provider && it in models } ?: provider.defaultModel
-                        AlertDialog.Builder(this).setTitle(getString(R.string.ai_model))
+                        PovAlertBuilder(this).setTitle(getString(R.string.ai_model))
                             .setSingleChoiceItems(models.toTypedArray(), models.indexOf(saved)) { modelDialog, modelIndex ->
                                 modelDialog.dismiss(); saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, key.trim(), models[modelIndex]))
                             }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -6807,7 +6812,7 @@ class MainActivity : Activity() {
             PosterServices.CUSTOM -> getString(R.string.ps_custom_choice)
             else -> service.name
         } }
-        AlertDialog.Builder(this).setTitle(getString(R.string.ps_title))
+        PovAlertBuilder(this).setTitle(getString(R.string.ps_title))
             .setSingleChoiceItems(labels.toTypedArray(), services.indexOfFirst { it.id == PosterServices.active.service }.coerceAtLeast(0)) { dialog, index ->
                 dialog.dismiss()
                 val chosen = services[index]
@@ -6824,7 +6829,7 @@ class MainActivity : Activity() {
         toast(getString(R.string.ps_saved, PosterServices.ALL.first { it.id == id }.name))
         refreshSettings()
         // Wide cards show backdrops, which the services don't make: offer poster cards so their posters show on every row.
-        if (id != PosterServices.NONE && ThemeSpec.posterSize.isEmpty()) AlertDialog.Builder(this).setTitle(getString(R.string.cs_switch_title))
+        if (id != PosterServices.NONE && ThemeSpec.posterSize.isEmpty()) PovAlertBuilder(this).setTitle(getString(R.string.cs_switch_title))
             .setMessage(getString(R.string.cs_switch_message))
             .setPositiveButton(getString(R.string.cs_switch_yes)) { _, _ -> applyCardShape("medium") }
             .setNegativeButton(getString(R.string.cs_switch_no), null).show()
@@ -6838,7 +6843,7 @@ class MainActivity : Activity() {
     /** Settings → Home → Card shape: wide backdrops, or poster cards in three sizes (rows, grids, search, library…). */
     private fun chooseCardShape() {
         val choices = listOf("") + ThemeSpec.POSTER_SIZES
-        AlertDialog.Builder(this).setTitle(getString(R.string.cs_title))
+        PovAlertBuilder(this).setTitle(getString(R.string.cs_title))
             .setSingleChoiceItems(choices.map { cardShapeLabel(it) }.toTypedArray(), choices.indexOf(ThemeSpec.posterSize).coerceAtLeast(0)) { dialog, index ->
                 dialog.dismiss(); applyCardShape(choices[index])
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -6868,7 +6873,7 @@ class MainActivity : Activity() {
             PosterServices.CUSTOM -> getString(R.string.ps_custom_help)
             else -> getString(R.string.ps_key_hint, service.keyHint)
         }, 13, muted)
-        val builder = AlertDialog.Builder(this).setTitle(service.name).setView(formWithStatus(content, status))
+        val builder = PovAlertBuilder(this).setTitle(service.name).setView(formWithStatus(content, status))
             .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null)
         if (service.id == PosterServices.RPDB) builder.setNeutralButton(getString(R.string.ps_use_free_key), null)
         val dialog = builder.create().apply { window?.setSoftInputMode(formInputMode()) }
@@ -6898,7 +6903,7 @@ class MainActivity : Activity() {
     private fun chooseMetadataLanguage() {
         val saved = store.get(dev.pov.tv.data.MetadataLanguage.KEY)
         val choices = listOf("" to getString(R.string.t_same_as_app_language)) + dev.pov.tv.data.MetadataLanguage.CHOICES.map { it.tag to it.name }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_metadata_language))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_metadata_language))
             .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), choices.indexOfFirst { it.first == saved }.coerceAtLeast(0)) { dialog, index ->
                 dialog.dismiss()
                 if (choices[index].first == saved) return@setSingleChoiceItems
@@ -7067,7 +7072,7 @@ class MainActivity : Activity() {
         }
         if (tracker.supportsLists) options += getString(R.string.t_remove_from_playlist) to {
                 read(generation, { tracker.lists() }) { lists ->
-                    if (lists.isEmpty()) toast(getString(R.string.t_no_personal_playlists_on_x, tracker.name)) else AlertDialog.Builder(this).setTitle(getString(R.string.t_choose_your_playlist))
+                    if (lists.isEmpty()) toast(getString(R.string.t_no_personal_playlists_on_x, tracker.name)) else PovAlertBuilder(this).setTitle(getString(R.string.t_choose_your_playlist))
                         .setItems(lists.map { it.second }.toTypedArray()) { _, index ->
                             confirm(getString(R.string.t_remove_x_from_x, result.title, lists[index].second)) {
                                 load(generation, { tracker.removeListItem(lists[index].first, identity) }) { removeFromListViews("playlist:${lists[index].first}", identity); toast(getString(R.string.t_removed_from_x, lists[index].second)) }
@@ -7703,7 +7708,7 @@ class MainActivity : Activity() {
         }
         selector.setOnClickListener {
             val selected = selectedSeasons[result.imdbId]
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_choose_a_season)).setSingleChoiceItems(seasons.map { season ->
+            PovAlertBuilder(this).setTitle(getString(R.string.t_choose_a_season)).setSingleChoiceItems(seasons.map { season ->
                 if (season == 0) getString(R.string.t_specials_extras) else getString(R.string.t_season_x, season)
             }.toTypedArray(), seasons.indexOf(selected).coerceAtLeast(0)) { dialog, index ->
                 dialog.dismiss(); render(seasons[index]); selector.requestFocus()
@@ -9266,12 +9271,12 @@ class MainActivity : Activity() {
                     (getString(R.string.live_category, categoryLabel) to {
                         val keys = listOf("") + categories.map { it.first }
                         val names = listOf(getString(R.string.iptv_all_categories)) + categories.map { it.second }
-                        AlertDialog.Builder(this).setTitle(typeLabel)
+                        PovAlertBuilder(this).setTitle(typeLabel)
                             .setSingleChoiceItems(names.toTypedArray(), keys.indexOf(category).coerceAtLeast(0)) { dialog, index ->
                                 dialog.dismiss(); if (keys[index] != category) open(type, keys[index])
                             }.setNegativeButton(getString(R.string.t_cancel), null).show()
                     })
-                AlertDialog.Builder(this).setTitle(account.name)
+                PovAlertBuilder(this).setTitle(account.name)
                     .setItems(options.map { it.first }.toTypedArray()) { _, index -> options[index].second() }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
             }
@@ -9446,7 +9451,7 @@ class MainActivity : Activity() {
         val status = text("", 14, muted)
         content.addView(user, margin(-1, -2)); content.addView(password, margin(-1, -2, top = 8)); content.addView(status, margin(-1, -2, top = 8))
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val dialog = AlertDialog.Builder(this).setTitle(L10n.tr(R.string.t_streamnzb_library, "StreamNZB library")).setView(content)
+        val dialog = PovAlertBuilder(this).setTitle(L10n.tr(R.string.t_streamnzb_library, "StreamNZB library")).setView(content)
             .setPositiveButton(L10n.tr(R.string.t_sign_in, "Sign in"), null).setNegativeButton(L10n.tr(R.string.t_cancel, "Cancel"), null).create()
         dialog.setOnDismissListener { cancelled.set(true); password.setText("") }
         dialog.show(); dialog.submitOnEnter(password)
@@ -9581,7 +9586,7 @@ class MainActivity : Activity() {
         val status = text("", 14, muted)
         content.addView(user, margin(-1, -2)); content.addView(password, margin(-1, -2, top = 8)); content.addView(status, margin(-1, -2, top = 8))
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val dialog = AlertDialog.Builder(this).setTitle(L10n.tr(R.string.t_altmount_library, "AltMount library")).setView(content)
+        val dialog = PovAlertBuilder(this).setTitle(L10n.tr(R.string.t_altmount_library, "AltMount library")).setView(content)
             .setPositiveButton(L10n.tr(R.string.t_connect, "Connect"), null).setNegativeButton(L10n.tr(R.string.t_cancel, "Cancel"), null).create()
         dialog.setOnDismissListener { cancelled.set(true); password.setText("") }
         dialog.show(); dialog.submitOnEnter(password)
@@ -9898,7 +9903,7 @@ class MainActivity : Activity() {
 
     private fun cloudChoice(folder: CloudFolder, file: CloudFile) {
         val choices = arrayOf(getString(R.string.t_play_file), getString(R.string.t_identify_movie_for_x, wetrakr.name), getString(R.string.t_identify_episode_for_x, wetrakr.name))
-        AlertDialog.Builder(this).setTitle(file.name).setItems(choices) { _, choice ->
+        PovAlertBuilder(this).setTitle(file.name).setItems(choices) { _, choice ->
             if (choice == 0) playCloud(folder, file, null)
             else identifyCloud(folder, file, if (choice == 1) "movie" else "series")
         }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -9906,12 +9911,12 @@ class MainActivity : Activity() {
 
     private fun identifyCloud(folder: CloudFolder, file: CloudFile, type: String) {
         val input = TvEditText(this).apply { hint = getString(R.string.t_search_title); setSingleLine() }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_identify_x, if (type == "movie") "movie" else "show")).setView(input).setPositiveButton(getString(R.string.t_search)) { _, _ ->
+        PovAlertBuilder(this).setTitle(getString(R.string.t_identify_x, if (type == "movie") "movie" else "show")).setView(input).setPositiveButton(getString(R.string.t_search)) { _, _ ->
             val query = input.text.toString().trim()
             if (query.isBlank()) return@setPositiveButton
             load(generation, { catalog.search(query, type) }) { items ->
                 if (items.isEmpty()) { toast(getString(R.string.t_no_titles_found)); return@load }
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_choose_the_correct_title)).setItems(items.map { "${it.title} (${it.year})" }.toTypedArray()) { _, index ->
+                PovAlertBuilder(this).setTitle(getString(R.string.t_choose_the_correct_title)).setItems(items.map { "${it.title} (${it.year})" }.toTypedArray()) { _, index ->
                     val item = items[index]; val identity = PlaybackIdentity(item.imdbId, type, item.title)
                     if (type == "movie") playCloud(folder, file, identity)
                     else load(generation, { catalog.details(item) }) { detail ->
@@ -9925,11 +9930,11 @@ class MainActivity : Activity() {
     private fun chooseCloudEpisode(folder: CloudFolder, file: CloudFile, detail: MediaItemData) {
         val seasons = EpisodePresentation.seasons(detail.episodes)
         if (seasons.isEmpty()) { toast(getString(R.string.t_episode_information_unavailable)); return }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_choose_a_season_for_x, detail.title))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_choose_a_season_for_x, detail.title))
             .setItems(seasons.map { if (it == 0) getString(R.string.t_specials_extras) else getString(R.string.t_season_x, it) }.toTypedArray()) { _, index ->
                 val season = seasons[index]
                 val episodes = detail.episodes.filter { it.season == season }.sortedBy { it.episode }
-                AlertDialog.Builder(this).setTitle(if (season == 0) getString(R.string.t_choose_a_special) else getString(R.string.t_choose_a_season_x_episode, season))
+                PovAlertBuilder(this).setTitle(if (season == 0) getString(R.string.t_choose_a_special) else getString(R.string.t_choose_a_season_x_episode, season))
                     .setItems(episodes.map { "${if (season == 0) "Special" else "Episode"} ${it.episode}  ${it.title}" }.toTypedArray()) { _, e ->
                         val episode = episodes[e]
                         val play = { playCloud(folder, file, PlaybackIdentity(detail.imdbId, "series", detail.title, season, episode.episode)) }
@@ -10376,7 +10381,7 @@ class MainActivity : Activity() {
             }
         }
         if (!linked && actions.size == 1) { actions.single().second(); return }
-        AlertDialog.Builder(this).setTitle(name).setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
+        PovAlertBuilder(this).setTitle(name).setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
@@ -10397,7 +10402,7 @@ class MainActivity : Activity() {
             val actions = listOf<Pair<String, () -> Unit>>(
                 getString(R.string.t_change_login) to { connectEasynews() },
                 getString(R.string.t_disconnect) to { confirm(getString(R.string.t_disconnect_easynews_on_this_device)) { Easynews.disconnect(store); Easynews.setEnabled(store, true); navigate { settings() } } })
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_easynews)).setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
+            PovAlertBuilder(this).setTitle(getString(R.string.t_easynews)).setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
                 .setNegativeButton(getString(R.string.t_cancel), null).show()
         }
         val nntpOn = EasynewsNntp.enabled(store)
@@ -10456,14 +10461,14 @@ class MainActivity : Activity() {
             },
             getString(R.string.t_change_login) to { connectEasynews() },
             getString(R.string.t_disconnect) to { confirm(getString(R.string.t_disconnect_easynews_on_this_device)) { Easynews.disconnect(store); Easynews.setEnabled(store, true); refreshSettings() } })
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_easynews_x, if (on) L10n.tr(R.string.t_on, "On") else L10n.tr(R.string.t_off, "Off"))).setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
+        PovAlertBuilder(this).setTitle(getString(R.string.t_easynews_x, if (on) L10n.tr(R.string.t_on, "On") else L10n.tr(R.string.t_off, "Off"))).setItems(actions.map { it.first }.toTypedArray()) { _, index -> actions[index].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
     /** Downloads from the Easynews news server at several connection counts and lists the speeds; takes about 90 seconds. */
     private fun nntpSpeedTest() {
         val lines = TextView(this).apply { setPadding(dp(18), dp(10), dp(18), dp(10)); textSize = 14f; setTextColor(Color.WHITE); text = getString(R.string.t_starting) }
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_nntp_speed_test)).setView(cappedScroll(0.6f).apply { addView(lines) })
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_nntp_speed_test)).setView(cappedScroll(0.6f).apply { addView(lines) })
             .setPositiveButton(getString(R.string.t_close), null).show()
         val shown = StringBuilder()
         Thread({
@@ -10629,7 +10634,7 @@ class MainActivity : Activity() {
         settingsRow(streamCard, getString(R.string.t_play_usenet_links_with), routeLabel(dev.pov.tv.data.UsenetRoute.get(store)),
             getString(R.string.t_torbox_usenet_hint)) {
             val choices = dev.pov.tv.data.UsenetRoute.CHOICES
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_play_usenet_links_with))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_play_usenet_links_with))
                 .setSingleChoiceItems(choices.map(::routeLabel).toTypedArray(), choices.indexOf(dev.pov.tv.data.UsenetRoute.get(store))) { dialog, index ->
                     val chosen = choices[index]
                     if (chosen != dev.pov.tv.data.UsenetRoute.NEWS && chosen !in DebridServices.connected(store))
@@ -10772,7 +10777,7 @@ class MainActivity : Activity() {
                 view.foreground = if (focused) FocusRingDrawable(if (flix) Color.WHITE else accent, dp(18).toFloat(), true, dp(1).toFloat()) else null
             }
             setOnClickListener {
-                AlertDialog.Builder(this@MainActivity).setSingleChoiceItems(periods.map { getString(it.second) }.toTypedArray(), periods.indexOfFirst { it.first == period }) { dialog, picked ->
+                PovAlertBuilder(this@MainActivity).setSingleChoiceItems(periods.map { getString(it.second) }.toTypedArray(), periods.indexOfFirst { it.first == period }) { dialog, picked ->
                     dialog.dismiss()
                     if (periods[picked].first != period) { usenetStatsPeriod = periods[picked].first; usenetStatsPage("stat-period") }
                 }.show()
@@ -10902,7 +10907,7 @@ class MainActivity : Activity() {
 
         val resetCard = settingsGroup("", null, heading = false)
         settingsRow(resetCard, getString(R.string.us_reset), "", getString(R.string.us_reset_hint), danger = true) {
-            AlertDialog.Builder(this).setTitle(getString(R.string.us_reset)).setMessage(getString(R.string.us_reset_confirm))
+            PovAlertBuilder(this).setTitle(getString(R.string.us_reset)).setMessage(getString(R.string.us_reset_confirm))
                 .setPositiveButton(getString(R.string.us_reset)) { _, _ -> dev.pov.tv.usenet.UsenetStats.reset(); usenetStatsOpen.clear(); usenetStatsPage() }
                 .setNegativeButton(getString(R.string.t_cancel), null).show()
         }
@@ -11064,7 +11069,7 @@ class MainActivity : Activity() {
             getString(R.string.t_auto_tune_menu) to { chooseAutoTune(provider) },
             getString(R.string.t_allow_plain_x, getString(if (provider.allowPlain) R.string.t_on else R.string.t_off)) to {
                 if (provider.allowPlain) saveNewsProviders(all.map { if (it.id == provider.id) it.copy(allowPlain = false) else it }, focus)
-                else AlertDialog.Builder(this).setTitle(getString(R.string.t_allow_plain_x, getString(R.string.t_on)))
+                else PovAlertBuilder(this).setTitle(getString(R.string.t_allow_plain_x, getString(R.string.t_on)))
                     .setMessage(getString(R.string.t_allow_plain_warning, provider.name))
                     .setPositiveButton(getString(R.string.t_allow)) { _, _ -> saveNewsProviders(all.map { if (it.id == provider.id) it.copy(allowPlain = true) else it }, focus) }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -11074,7 +11079,7 @@ class MainActivity : Activity() {
         if (index > 0) actions += getString(R.string.t_move_up_asked_earlier) to { saveNewsProviders(all.toMutableList().apply { add(index - 1, removeAt(index)) }, focus) }
         if (index in 0 until all.lastIndex) actions += getString(R.string.t_move_down_asked_later) to { saveNewsProviders(all.toMutableList().apply { add(index + 1, removeAt(index)) }, focus) }
         actions += getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, provider.name)) { saveNewsProviders(all.filter { it.id != provider.id }) } }
-        AlertDialog.Builder(this).setTitle(provider.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
+        PovAlertBuilder(this).setTitle(provider.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
@@ -11087,7 +11092,7 @@ class MainActivity : Activity() {
         val rounds = PipelineAutoTune.Round.entries
         val labels = arrayOf(getString(R.string.t_auto_tune_round_port), getString(R.string.t_auto_tune_round_pipeline), getString(R.string.t_auto_tune_round_connections))
         val ticked = booleanArrayOf(true, true, true)
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_auto_tune_choose, provider.name))
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_auto_tune_choose, provider.name))
             .setMultiChoiceItems(labels, ticked) { _, index, on -> ticked[index] = on }
             .setPositiveButton(getString(R.string.t_auto_tune_start)) { _, _ ->
                 val chosen = rounds.filterIndexed { index, _ -> ticked[index] }.toSet()
@@ -11110,7 +11115,7 @@ class MainActivity : Activity() {
         // The full record for Share (phone): every step with its first-article time and failures, why rounds ended.
         val report = StringBuilder().appendLine("Nabrio ${BuildConfig.VERSION_NAME} auto-tune · ${provider.name} (${provider.host})")
             .appendLine("Was: port ${provider.port}${if (provider.tls) " SSL" else ""} · pipeline ${provider.pipelineDepth} · ${provider.connections} connections")
-        val builder = AlertDialog.Builder(this).setTitle(getString(R.string.t_auto_tune_x, provider.name)).setView(results)
+        val builder = PovAlertBuilder(this).setTitle(getString(R.string.t_auto_tune_x, provider.name)).setView(results)
             .setPositiveButton(getString(R.string.t_close), null).setOnDismissListener { stop.set(true); autoTuneDialog = null }
         // Phones share the results (a phone's own log may show none of them); a TV has nowhere to send them.
         if (DeviceLayout.phone) builder.setNeutralButton(getString(R.string.t_share), null)
@@ -11184,7 +11189,7 @@ class MainActivity : Activity() {
                 add(getString(R.string.t_auto_tune_unsteady))
                 log("UNSTEADY: best measured port ${result.port}${if (result.tls) " SSL" else ""} · pipeline ${result.depth} · ${result.connections} connections " +
                     "(%.1f Mbps), not saved unless chosen".format(result.mbps))
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_auto_tune_x, provider.name))
+                PovAlertBuilder(this).setTitle(getString(R.string.t_auto_tune_x, provider.name))
                     .setMessage(getString(R.string.t_auto_tune_unsteady_ask, result.depth, result.connections, result.port,
                         provider.pipelineDepth, provider.connections, provider.port))
                     .setPositiveButton(getString(R.string.t_auto_tune_keep_current)) { _, _ -> log("kept the current settings"); add(getString(R.string.t_auto_tune_kept)) }
@@ -11221,7 +11226,7 @@ class MainActivity : Activity() {
     private fun chooseNewsProviderPreset() {
         val presets = NewsProviders.PRESETS
         val labels = (listOf(getString(R.string.t_custom_any_server)) + presets.map { it.name }).toTypedArray()
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_add_news_provider)).setItems(labels) { _, picked ->
+        PovAlertBuilder(this).setTitle(getString(R.string.t_add_news_provider)).setItems(labels) { _, picked ->
             editNewsProvider(null, presets.getOrNull(picked - 1))
         }.setNegativeButton(getString(R.string.t_cancel), null).show()
     }
@@ -11304,7 +11309,7 @@ class MainActivity : Activity() {
             content.addView(tls, margin(-1, -2))
         }
         content.addView(backup, margin(-1, -2))
-        val dialog = AlertDialog.Builder(this).setTitle(if (provider == null) getString(R.string.t_add_news_provider) else getString(R.string.t_edit_x, provider.name))
+        val dialog = PovAlertBuilder(this).setTitle(if (provider == null) getString(R.string.t_add_news_provider) else getString(R.string.t_edit_x, provider.name))
             .setView(formWithStatus(content, status))
             .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).setNeutralButton(getString(R.string.t_test), null).create()
             .apply { window?.setSoftInputMode(formInputMode()) }
@@ -11384,7 +11389,7 @@ class MainActivity : Activity() {
             (if (indexer.backupOnly) L10n.tr(R.string.t_use_as_a_main_indexer, "Use as a main indexer") else L10n.tr(R.string.t_use_only_as_backup_free_tier, "Use only as backup (free tier)")) to {
                 saveIndexers(all.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, focus) },
             getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, indexer.name)) { saveIndexers(all.filter { it.id != indexer.id }) } })
-        AlertDialog.Builder(this).setTitle(indexer.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
+        PovAlertBuilder(this).setTitle(indexer.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
@@ -11406,7 +11411,7 @@ class MainActivity : Activity() {
     private fun chooseIndexerPreset() {
         val presets = NewznabIndexers.PRESETS
         val labels = (listOf(getString(R.string.t_generic_newznab_any_address), getString(R.string.eni_preset)) + presets.map { it.name }).toTypedArray()
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_add_indexer)).setItems(labels) { _, picked ->
+        PovAlertBuilder(this).setTitle(getString(R.string.t_add_indexer)).setItems(labels) { _, picked ->
             if (picked == 1) editEasynewsIndexer(null) else editIndexer(null, presets.getOrNull(picked - 2))
         }.setNegativeButton(getString(R.string.t_cancel), null).show()
     }
@@ -11424,7 +11429,7 @@ class MainActivity : Activity() {
         val password = usenetField(getString(R.string.t_password), saved?.second.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val status = text(getString(R.string.eni_hint), 13, muted)
         content.addView(captioned(name), margin(-1, -2)); content.addView(captioned(user), margin(-1, -2, top = 4)); content.addView(captioned(password), margin(-1, -2, top = 4))
-        val dialog = AlertDialog.Builder(this).setTitle(if (indexer == null) getString(R.string.eni_preset) else getString(R.string.t_edit_x, indexer.name))
+        val dialog = PovAlertBuilder(this).setTitle(if (indexer == null) getString(R.string.eni_preset) else getString(R.string.t_edit_x, indexer.name))
             .setView(formWithStatus(content, status))
             .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).setNeutralButton(getString(R.string.t_test), null).create()
             .apply { window?.setSoftInputMode(formInputMode()) }
@@ -11467,7 +11472,7 @@ class MainActivity : Activity() {
             else -> getString(R.string.t_enter_your_x_api_key_it, preset.name)
         }, 13, muted)
         content.addView(captioned(name), margin(-1, -2)); content.addView(captioned(address), margin(-1, -2, top = 4)); content.addView(captioned(key), margin(-1, -2, top = 4))
-        val dialog = AlertDialog.Builder(this).setTitle(if (indexer == null) getString(R.string.t_add_indexer) else getString(R.string.t_edit_x, indexer.name))
+        val dialog = PovAlertBuilder(this).setTitle(if (indexer == null) getString(R.string.t_add_indexer) else getString(R.string.t_edit_x, indexer.name))
             .setView(formWithStatus(content, status))
             .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).setNeutralButton(getString(R.string.t_test), null).create()
             .apply { window?.setSoftInputMode(formInputMode()) }
@@ -11620,14 +11625,14 @@ class MainActivity : Activity() {
                 dev.pov.tv.data.ProwlarrSync.rememberRemoved(store, indexer)
                 saveTorznab(all.filter { it.id != indexer.id })
             } })
-        AlertDialog.Builder(this).setTitle(indexer.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
+        PovAlertBuilder(this).setTitle(indexer.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
     private fun chooseTorznabKind() {
         val kinds = listOf(TorznabIndexers.JACKETT to getString(R.string.tz_kind_jackett), TorznabIndexers.PROWLARR to getString(R.string.tz_kind_prowlarr),
             TorznabIndexers.URL to getString(R.string.tz_kind_url))
-        AlertDialog.Builder(this).setTitle(getString(R.string.tz_add)).setItems(kinds.map { it.second }.toTypedArray()) { _, picked -> editTorznab(null, kinds[picked].first) }
+        PovAlertBuilder(this).setTitle(getString(R.string.tz_add)).setItems(kinds.map { it.second }.toTypedArray()) { _, picked -> editTorznab(null, kinds[picked].first) }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
@@ -11657,7 +11662,7 @@ class MainActivity : Activity() {
         content.addView(captioned(address), margin(-1, -2, top = 4)); content.addView(captioned(key), margin(-1, -2, top = 4))
         val title = if (indexer != null) getString(R.string.t_edit_x, indexer.name) else when (kind) {
             TorznabIndexers.JACKETT -> getString(R.string.tz_kind_jackett); TorznabIndexers.PROWLARR -> getString(R.string.tz_kind_prowlarr); else -> getString(R.string.tz_kind_url) }
-        val dialog = AlertDialog.Builder(this).setTitle(title).setView(formWithStatus(content, status))
+        val dialog = PovAlertBuilder(this).setTitle(title).setView(formWithStatus(content, status))
             .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).setNeutralButton(getString(R.string.t_test), null).create()
             .apply { window?.setSoftInputMode(formInputMode()) }
         dialog.show()
@@ -11717,7 +11722,7 @@ class MainActivity : Activity() {
         val field = usenetField(default, store.get(key).ifBlank { default }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
         content.addView(field, margin(-1, -2))
         content.addView(text(getString(R.string.t_a_tool_name_and_version_like, default), 13, muted), margin(-1, -2, top = 8))
-        val dialog = AlertDialog.Builder(this).setTitle(label).setView(content).setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).create()
+        val dialog = PovAlertBuilder(this).setTitle(label).setView(content).setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).create()
         dialog.show(); dialog.submitOnEnter(field)
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val typed = UsenetHeaders.clean(field.text.toString())
@@ -11740,7 +11745,7 @@ class MainActivity : Activity() {
     /** Which Easynews server links stream from. Easynews ignores the download port, so the server is the speed setting. */
     private fun easynewsServer() {
         val servers = Easynews.SERVERS
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_easynews_download_server))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_easynews_download_server))
             .setSingleChoiceItems(servers.map { it.second }.toTypedArray(), servers.indexOfFirst { it.first == Easynews.server(store) }) { dialog, index ->
                 store.put(Easynews.SERVER, servers[index].first); dialog.dismiss()
                 toast(getString(R.string.t_easynews_links_now_stream_from_x, servers[index].second)); refreshSettings()
@@ -11751,7 +11756,7 @@ class MainActivity : Activity() {
     private fun chooseLanguage() {
         val choices = AppLanguage.CHOICES
         val names = choices.map { it.name.ifBlank { getString(R.string.t_device_language) } }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_language))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_language))
             .setSingleChoiceItems(names, choices.indexOfFirst { it.tag == AppLanguage.tag(this) }.coerceAtLeast(0)) { dialog, index ->
                 dialog.dismiss()
                 if (choices[index].tag == AppLanguage.tag(this)) return@setSingleChoiceItems
@@ -11782,7 +11787,7 @@ class MainActivity : Activity() {
         val status = text("", 14, muted)
         content.addView(user, margin(-1, -2)); content.addView(password, margin(-1, -2, top = 8)); content.addView(status, margin(-1, -2, top = 8))
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_easynews_account)).setView(content)
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_easynews_account)).setView(content)
             .setPositiveButton(getString(R.string.t_connect), null).setNegativeButton(getString(R.string.t_cancel), null).create()
         dialog.setOnDismissListener { cancelled.set(true); password.setText("") }
         dialog.show(); dialog.submitOnEnter(password)
@@ -11816,7 +11821,7 @@ class MainActivity : Activity() {
         val languages = if (allLanguages) SubtitlePreferences.LANGUAGES else
             SubtitlePreferences.COMMON_LANGUAGES.map { code -> SubtitlePreferences.LANGUAGES.first { it.first == code } }
         val labels = languages.map { it.second } + if (allLanguages) emptyList() else listOf(getString(R.string.t_more_languages))
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_preferred_subtitle_language))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_preferred_subtitle_language))
             .setSingleChoiceItems(labels.toTypedArray(), languages.indexOfFirst { it.first == preferences.language }) { dialog, index ->
                 dialog.dismiss()
                 if (index == languages.size) subtitleLanguage(true) else {
@@ -11835,7 +11840,7 @@ class MainActivity : Activity() {
         val languages = if (!second) all else listOf("" to getString(R.string.t_none)) + all.filter { it.first.isNotEmpty() && it.first != preferences.language }
         val labels = languages.map { it.second } + if (allLanguages) emptyList() else listOf(getString(R.string.t_more_languages))
         val chosen = if (second) preferences.secondLanguage else preferences.language
-        AlertDialog.Builder(this).setTitle(if (second) getString(R.string.t_second_audio_language) else getString(R.string.t_preferred_audio_language))
+        PovAlertBuilder(this).setTitle(if (second) getString(R.string.t_second_audio_language) else getString(R.string.t_preferred_audio_language))
             .setSingleChoiceItems(labels.toTypedArray(), languages.indexOfFirst { it.first == chosen }) { dialog, index ->
                 dialog.dismiss()
                 if (index == languages.size) audioLanguage(true, second) else {
@@ -11891,7 +11896,7 @@ class MainActivity : Activity() {
                 getString(R.string.t_titles_and_descriptions_from_tmdb_in)) { chooseMetadataLanguage() }
             settingsRow(langs, getString(R.string.t_cinema_country), countryName(tmdbRegion()), getString(R.string.t_used_for_now_playing_in_cinemas)) {
                 val countries = java.util.Locale.getISOCountries().map { it to countryName(it) }.sortedBy { it.second }
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_now_playing_in_cinemas_country))
+                PovAlertBuilder(this).setTitle(getString(R.string.t_now_playing_in_cinemas_country))
                     .setSingleChoiceItems(countries.map { it.second }.toTypedArray(), countries.indexOfFirst { it.first == tmdbRegion() }) { dialog, index ->
                         store.put(TMDB_REGION, countries[index].first); dialog.dismiss(); refreshSettings()
                     }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -11924,7 +11929,7 @@ class MainActivity : Activity() {
             settingsRow(looks, getString(R.string.t_cast_crew_cards), if (roundCast()) getString(R.string.t_round) else getString(R.string.t_large_portraits),
                 getString(R.string.t_how_the_cast_and_crew_look)) {
                 val styles = listOf("large" to getString(R.string.t_large_portraits), "round" to getString(R.string.t_round))
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_crew_cards))
+                PovAlertBuilder(this).setTitle(getString(R.string.t_cast_crew_cards))
                     .setSingleChoiceItems(styles.map { it.second }.toTypedArray(), if (roundCast()) 1 else 0) { dialog, index ->
                         store.put(CAST_STYLE, styles[index].first); dialog.dismiss(); refreshSettings()
                     }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -11954,7 +11959,7 @@ class MainActivity : Activity() {
             }
             val boost = VolumeBoostPreferences(this)
             settingsRow(sound, getString(R.string.t_volume_boost_by_default), boost.label, getString(R.string.t_every_video_starts_with_this_boost)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_volume_boost_by_default))
+                PovAlertBuilder(this).setTitle(getString(R.string.t_volume_boost_by_default))
                     .setSingleChoiceItems(SessionVolumeBoost.STEPS.map { if (it == 0) getString(R.string.t_off_normal_audio) else getString(R.string.t_x_db, it) }.toTypedArray(),
                         SessionVolumeBoost.STEPS.indexOf(boost.defaultDb).coerceAtLeast(0)) { dialog, index ->
                         VolumeBoostPreferences(this).defaultDb = SessionVolumeBoost.STEPS[index]; dialog.dismiss(); refreshSettings()
@@ -11969,7 +11974,7 @@ class MainActivity : Activity() {
             val passthroughHint = if (AudioPassthrough.surroundNever(this)) getString(R.string.t_surround_sound_never_hint)
                 else getString(R.string.t_audio_passthrough_hint)
             settingsRow(sound, getString(R.string.t_audio_passthrough), passthroughLabel(AudioPassthrough.mode(this)), passthroughHint) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_audio_passthrough))
+                PovAlertBuilder(this).setTitle(getString(R.string.t_audio_passthrough))
                     .setSingleChoiceItems(AudioPassthrough.CHOICES.map(::passthroughLabel).toTypedArray(), AudioPassthrough.CHOICES.indexOf(AudioPassthrough.mode(this))) { dialog, index ->
                         AudioPassthrough.set(this, AudioPassthrough.CHOICES[index]); dialog.dismiss(); refreshSettings()
                     }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -12022,7 +12027,7 @@ class MainActivity : Activity() {
                 status = newsOn > 0 && indexersOn > 0) { navigate { usenetPage() } }
             if (newsOn > 0) settingsRow(usenetGroup, getString(R.string.us_title), "", getString(R.string.us_row_hint)) { navigate { usenetStatsPage() } }
             else settingsRow(usenetGroup, getString(R.string.us_title), getString(R.string.t_not_set_up), getString(R.string.rg_stats_setup_hint)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.us_title)).setMessage(getString(R.string.rg_stats_setup_message))
+                PovAlertBuilder(this).setTitle(getString(R.string.us_title)).setMessage(getString(R.string.rg_stats_setup_message))
                     .setPositiveButton(getString(R.string.rg_set_up_usenet)) { _, _ -> navigate { usenetPage() } }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
             }
@@ -12081,7 +12086,7 @@ class MainActivity : Activity() {
                 openWebPage("${BuildConfig.APP_NAME} website", WEBSITE, WEBSITE)
             }
             settingsRow(about, getString(R.string.t_open_source_notices), "", getString(R.string.t_licences_and_credits_for_the_code)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_open_source_notices)).setMessage(assets.open("NOTICE.txt").bufferedReader().use { it.readText() }).setPositiveButton(getString(R.string.t_close), null).show()
+                PovAlertBuilder(this).setTitle(getString(R.string.t_open_source_notices)).setMessage(assets.open("NOTICE.txt").bufferedReader().use { it.readText() }).setPositiveButton(getString(R.string.t_close), null).show()
             }
 
             // Services the app uses: logo, name and one short line each. Credits for code are in Open-source notices.
@@ -12150,7 +12155,7 @@ class MainActivity : Activity() {
      */
     private fun keyActions(title: String, connected: Boolean, change: () -> Unit, remove: () -> Unit) {
         if (!connected) { change(); return }
-        AlertDialog.Builder(this).setTitle(title)
+        PovAlertBuilder(this).setTitle(title)
             .setItems(arrayOf(getString(R.string.rg_change), getString(R.string.rg_remove))) { _, which -> if (which == 0) change() else remove() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
@@ -12184,7 +12189,7 @@ class MainActivity : Activity() {
         settingsRow(tracking, getString(R.string.t_account), if (wetrakr.signedIn()) getString(R.string.t_connected) else getString(R.string.t_not_connected),
             if (wetrakr.signedIn()) getString(R.string.t_select_to_sign_in_again) else wetrakr.relinkMessage() ?: getString(R.string.t_sign_in_with_a_code_to), status = wetrakr.signedIn()) {
             if (!wetrakr.signedIn()) startWeTrakr()
-            else AlertDialog.Builder(this).setTitle(wetrakr.name)
+            else PovAlertBuilder(this).setTitle(wetrakr.name)
                 .setItems(arrayOf(getString(R.string.rg_sign_in_again), getString(R.string.t_disconnect_x, wetrakr.name))) { _, which ->
                     if (which == 0) startWeTrakr()
                     else confirm(getString(R.string.t_disconnect_x_on_this_device, wetrakr.name)) { wetrakr.disconnect(); wetrakrOutbox.clearPending(); remoteProgress.clear(); refreshWatched(); refreshSettings() }
@@ -12207,7 +12212,7 @@ class MainActivity : Activity() {
                 val sending = Trackers.sendsHistory(store, id)
                 settingsRow(tracking, other.name, getString(if (sending) R.string.rg_connected_sending else R.string.rg_connected_not_sending),
                     getString(R.string.t_also_keep_history_on_x, other.name, wetrakr.name), status = sending) {
-                    AlertDialog.Builder(this).setTitle(other.name)
+                    PovAlertBuilder(this).setTitle(other.name)
                         .setItems(arrayOf(getString(if (sending) R.string.rg_stop_sending_history else R.string.rg_send_history),
                             getString(R.string.t_disconnect_x, other.name))) { _, which ->
                             if (which == 0) {
@@ -12291,6 +12296,36 @@ class MainActivity : Activity() {
                 }
             }) { confirm(getString(R.string.t_remove_your_subdl_key)) { store.remove(InAppPlaybackSession.SUBDL_KEY); refreshSettings() } }
         }
+        val osUser = store.get(InAppPlaybackSession.OPENSUBTITLES_USER)
+        settingsRow(card, "OpenSubtitles.com", osUser.ifBlank { getString(R.string.t_not_set) },
+            "Optional: your OpenSubtitles.com account. With VIP it becomes the main subtitle source. Otherwise OpenSubtitles.com " +
+                "is used when the other sources have no subtitle (mostly new films), with or without an account.", status = osUser.isNotBlank()) {
+            keyActions("OpenSubtitles.com", osUser.isNotBlank(), change = { openSubtitlesSignIn() }) {
+                confirm("Sign out of OpenSubtitles.com on this device?") {
+                    store.remove(InAppPlaybackSession.OPENSUBTITLES_USER); store.remove(InAppPlaybackSession.OPENSUBTITLES_PASSWORD); refreshSettings()
+                }
+            }
+        }
+    }
+
+    /** Asks for the OpenSubtitles.com username and password, checks them, and keeps them only when they work. */
+    private fun openSubtitlesSignIn() {
+        inputSetting("OpenSubtitles.com username", "Your OpenSubtitles.com username", store.get(InAppPlaybackSession.OPENSUBTITLES_USER)) { user ->
+            inputSetting("OpenSubtitles.com password", "Your OpenSubtitles.com password", "", secret = true) { password ->
+                toast("Checking with OpenSubtitles.com…")
+                worker.execute {
+                    val result = runCatching { dev.pov.tv.data.OpenSubtitlesApi.forApp().login(user.trim(), password) }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        result.onSuccess { session ->
+                            store.put(InAppPlaybackSession.OPENSUBTITLES_USER, user.trim()); store.put(InAppPlaybackSession.OPENSUBTITLES_PASSWORD, password)
+                            toast("Signed in" + (if (session.vip) " (VIP)" else "") + " · ${session.allowedDownloads} subtitle downloads a day")
+                            refreshSettings()
+                        }.onFailure { error -> toast(error.message ?: "OpenSubtitles.com sign-in failed.") }
+                    }
+                }
+            }
+        }
     }
 
     /** Settings → Playback: the player's settings in short groups (screens, episodes, video and engine, streaming). */
@@ -12303,7 +12338,7 @@ class MainActivity : Activity() {
         val skipStep = SkipStepPreferences(this)
         settingsRow(screens, getString(R.string.t_skip_step), getString(R.string.t_x_seconds_short, skipStep.seconds), getString(R.string.t_skip_step_hint)) {
             val options = SkipStepPreferences.OPTIONS
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_skip_step))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_skip_step))
                 .setSingleChoiceItems(options.map { getString(R.string.t_x_seconds_short, it) }.toTypedArray(), options.indexOf(skipStep.seconds)) { dialog, index ->
                     SkipStepPreferences(this).seconds = options[index]; dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -12320,7 +12355,7 @@ class MainActivity : Activity() {
         val video = settingsGroup(getString(R.string.rg_video_engine), "nowplaying")
         settingsRow(video, getString(R.string.t_player_engine), PlayerEngine.label(this),
             getString(R.string.t_player_engine_hint)) {
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_player_engine))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_player_engine))
                 .setSingleChoiceItems(PlayerEngine.CHOICES.map { PlayerEngine.label(this, it) }.toTypedArray(), PlayerEngine.CHOICES.indexOf(PlayerEngine.get(this))) { dialog, index ->
                     PlayerEngine.set(this, PlayerEngine.CHOICES[index]); dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -12329,7 +12364,7 @@ class MainActivity : Activity() {
             PlaybackFallback.enabled(this)) { on -> PlaybackFallback.setEnabled(this, on) }
         settingsRow(video, getString(R.string.t_start_timeout), PlaybackFallback.timeoutLabel(this),
             getString(R.string.t_start_timeout_hint)) {
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_start_timeout))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_start_timeout))
                 .setSingleChoiceItems(PlaybackFallback.TIMEOUTS.map { PlaybackFallback.timeoutLabel(this, it) }.toTypedArray(),
                     PlaybackFallback.TIMEOUTS.indexOf(PlaybackFallback.timeoutSeconds(this))) { dialog, index ->
                     PlaybackFallback.setTimeoutSeconds(this, PlaybackFallback.TIMEOUTS[index]); dialog.dismiss(); refreshSettings()
@@ -12340,12 +12375,12 @@ class MainActivity : Activity() {
             val apps = ExternalPlayer.players(this)
             val values = listOf(ExternalPlayer.BUILT_IN, ExternalPlayer.ASK) + apps.map { it.first }
             val labels = listOf(getString(R.string.t_built_in_player), getString(R.string.t_ask_each_time)) + apps.map { it.second }
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_play_videos_with))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_play_videos_with))
                 .setSingleChoiceItems(labels.toTypedArray(), values.indexOf(ExternalPlayer.choice(this)).coerceAtLeast(0)) { dialog, index ->
                     ExternalPlayer.set(this, values[index]); dialog.dismiss(); refreshSettings()
                     // Kodi and Dune stay open after a video: coming back to Nabrio by itself needs this permission.
                     if (values[index] != ExternalPlayer.BUILT_IN && !ExternalPlayer.canReturn(this)) {
-                        AlertDialog.Builder(this).setTitle(getString(R.string.t_come_back_to_nabrio))
+                        PovAlertBuilder(this).setTitle(getString(R.string.t_come_back_to_nabrio))
                             .setMessage(getString(R.string.t_come_back_to_nabrio_hint))
                             .setPositiveButton(getString(R.string.t_open_settings)) { _, _ ->
                                 if (!ExternalPlayer.openReturnSettings(this)) toast(getString(R.string.t_this_device_has_no_display_over))
@@ -12356,7 +12391,7 @@ class MainActivity : Activity() {
         val videoPreferences = VideoCompatibilityPreferences(this)
         settingsRow(video, getString(R.string.t_dolby_vision), videoPreferences.mode.label,
             getString(R.string.t_applies_to_the_next_video_uses)) {
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_dolby_vision_compatibility))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_dolby_vision_compatibility))
                 .setSingleChoiceItems(DolbyVisionMode.entries.map { it.label }.toTypedArray(), videoPreferences.mode.ordinal) { dialog, index ->
                     videoPreferences.mode = DolbyVisionMode.entries[index]; dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -12368,7 +12403,7 @@ class MainActivity : Activity() {
         }
         settingsRow(video, getString(R.string.t_match_frame_rate), frameRateLabel(FrameRateMatch.mode(this)),
             getString(R.string.t_switches_the_tv_to_the_video_s)) {
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_match_frame_rate))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_match_frame_rate))
                 .setSingleChoiceItems(FrameRateMatch.CHOICES.map(::frameRateLabel).toTypedArray(), FrameRateMatch.CHOICES.indexOf(FrameRateMatch.mode(this))) { dialog, index ->
                     FrameRateMatch.set(this, FrameRateMatch.CHOICES[index]); dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -12377,14 +12412,14 @@ class MainActivity : Activity() {
         val readAhead = ReadAheadPreferences(this)
         settingsRow(streaming, getString(R.string.t_read_ahead), readAhead.mode.label,
             getString(R.string.t_how_far_ahead_the_player_downloads)) {
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_read_ahead))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_read_ahead))
                 .setSingleChoiceItems(ReadAhead.entries.map { it.label }.toTypedArray(), readAhead.mode.ordinal) { dialog, index ->
                     readAhead.mode = ReadAhead.entries[index]; dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
         fun connectionsLabel(count: Int) = if (count == 4) getString(R.string.t_connections_x_default, count) else getString(R.string.t_connections_x, count)
         settingsRow(streaming, getString(R.string.t_connections_per_video), connectionsLabel(PlaybackConnections.count(this)), getString(R.string.t_connections_per_video_hint)) {
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_connections_per_video))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_connections_per_video))
                 .setSingleChoiceItems(PlaybackConnections.CHOICES.map(::connectionsLabel).toTypedArray(), PlaybackConnections.CHOICES.indexOf(PlaybackConnections.count(this))) { dialog, index ->
                     PlaybackConnections.set(this, PlaybackConnections.CHOICES[index]); dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -12400,7 +12435,7 @@ class MainActivity : Activity() {
         if (builtIn.enabled) settingsRow(previews, getString(R.string.t_start_playback_when), getString(R.string.t_x_of_previews_ready, builtIn.startAt),
             getString(R.string.t_start_playback_when_hint)) {
             val steps = BuiltInPreviewPreferences.STEPS
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_start_playback_when))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_start_playback_when))
                 .setSingleChoiceItems(steps.map { if (it == 0) getString(R.string.t_at_once) else getString(R.string.t_x_of_previews_ready, it) }.toTypedArray(),
                     steps.indexOf(builtIn.startAt)) { dialog, index ->
                     BuiltInPreviewPreferences(this).startAt = steps[index]; dialog.dismiss(); refreshSettings()
@@ -12581,7 +12616,7 @@ class MainActivity : Activity() {
         box.addView(code, LinearLayout.LayoutParams(dp(200), dp(200)))
         box.addView(text(shown.removePrefix("https://"), 16, ink, true).apply { gravity = Gravity.CENTER }, margin(-2, -2, top = 12))
         box.addView(text(getString(R.string.t_scan_with_your_phone_s_camera), 12, muted).apply { gravity = Gravity.CENTER }, margin(-2, -2, top = 4))
-        AlertDialog.Builder(this).setTitle(title).setView(box).setPositiveButton(getString(R.string.t_close), null).show()
+        PovAlertBuilder(this).setTitle(title).setView(box).setPositiveButton(getString(R.string.t_close), null).show()
     }
 
     /** A titled card that holds one group of settings rows. */
@@ -12704,7 +12739,7 @@ class MainActivity : Activity() {
                     getString(R.string.t_good_links_needed_stop_once_this),
                     getString(R.string.t_best_per_quality_is_full_stop, sortPreferences.bestPerQuality.takeIf { it > 0 } ?: "N"),
                     getString(R.string.t_either_one_good_links_needed_or))
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_search_goal)).setSingleChoiceItems(labels.toTypedArray(), modes.indexOf(until)) { dialog, index ->
+                PovAlertBuilder(this).setTitle(getString(R.string.t_search_goal)).setSingleChoiceItems(labels.toTypedArray(), modes.indexOf(until)) { dialog, index ->
                     dialog.dismiss()
                     val mode = modes[index]
                     untilPrefs.setSearchUntil(mode)
@@ -12763,7 +12798,7 @@ class MainActivity : Activity() {
                 }
                 settingsRow(playback, getString(R.string.t_edit_a_list), "", getString(R.string.t_switch_single_groups_on_or_off)) {
                     val labels = LinkRules.GROUP_SETS.map { getString(R.string.t_x_x_of_x_on, it.label, rules.activeGroups(it).size, rules.groups(it).size) }
-                    AlertDialog.Builder(this).setTitle(getString(R.string.t_edit_which_list)).setItems(labels.toTypedArray()) { _, which ->
+                    PovAlertBuilder(this).setTitle(getString(R.string.t_edit_which_list)).setItems(labels.toTypedArray()) { _, which ->
                         navigate { playbackPage("group:${LinkRules.GROUP_SETS[which].id}") }
                     }.setNegativeButton(getString(R.string.t_cancel), null).show()
                 }
@@ -12776,7 +12811,7 @@ class MainActivity : Activity() {
                 getString(R.string.t_the_link_shows_for_x_seconds, SourceSearchPreferences.COUNTDOWN_SECONDS)) {
                 val modes = SourceSearchPreferences.MODES
                 val labels = listOf(getString(R.string.t_off_show_the_link_list), getString(R.string.t_first_good_link_fastest), getString(R.string.t_best_link_after_a_few_seconds), getString(R.string.t_best_link_when_the_search_ends))
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_auto_play))
+                PovAlertBuilder(this).setTitle(getString(R.string.t_auto_play))
                     .setSingleChoiceItems(labels.toTypedArray(), modes.indexOf(mode)) { dialog, index ->
                         searchPreferences.setMode(modes[index]); store.put(AUTOPLAY_FIRST, (modes[index] != SourceSearchPreferences.OFF).toString())
                         dialog.dismiss(); refreshSettings()
@@ -12843,7 +12878,7 @@ class MainActivity : Activity() {
         body.addView(preferences.preview(), margin(-1, if (DeviceLayout.phone) 110 else 130, bottom = 12))
         fun changed() { InAppPlaybackSession.refreshSubtitleStyle(); refreshSettings() }
         fun choose(title: String, labels: List<String>, selected: Int, picked: (Int) -> Unit) {
-            AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, index ->
+            PovAlertBuilder(this).setTitle(title).setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, index ->
                 picked(index); dialog.dismiss(); changed()
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
@@ -12963,7 +12998,7 @@ class MainActivity : Activity() {
             if (selected) selectedRow = row
         }
         val scroll = ScrollView(this).apply { addView(list); scrollBarStyle = View.SCROLLBARS_OUTSIDE_OVERLAY }
-        val shown = AlertDialog.Builder(this).setTitle(getString(R.string.t_subtitle_font)).setView(scroll).setNegativeButton(getString(R.string.t_cancel), null).show()
+        val shown = PovAlertBuilder(this).setTitle(getString(R.string.t_subtitle_font)).setView(scroll).setNegativeButton(getString(R.string.t_cancel), null).show()
         dialog = shown
         // A fixed height: the list scrolls inside it, the title and Cancel never move.
         shown.window?.setLayout(minOf(dp(620), resources.displayMetrics.widthPixels - dp(32)), (resources.displayMetrics.heightPixels * 0.82).toInt())
@@ -13008,7 +13043,7 @@ class MainActivity : Activity() {
                     }
                 }).apply {
                     setOnLongClickListener {
-                        AlertDialog.Builder(this@MainActivity).setTitle(group).setItems(arrayOf(getString(R.string.t_remove))) { _, _ -> saveList(groups.filterNot { it == group }) }
+                        PovAlertBuilder(this@MainActivity).setTitle(group).setItems(arrayOf(getString(R.string.t_remove))) { _, _ -> saveList(groups.filterNot { it == group }) }
                             .setNegativeButton(getString(R.string.t_cancel), null).show()
                         true
                     }
@@ -13032,7 +13067,7 @@ class MainActivity : Activity() {
                     (getString(R.string.t_move_down) to { saveList(groups.toMutableList().apply { add(index + 1, removeAt(index)) }) }).takeIf { index < groups.lastIndex },
                     (getString(R.string.t_remove) to { saveList(groups.filterIndexed { position, _ -> position != index }) }),
                 )
-                AlertDialog.Builder(this).setTitle(group).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+                PovAlertBuilder(this).setTitle(group).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
                 true
             }
@@ -13143,7 +13178,7 @@ class MainActivity : Activity() {
                     (getString(R.string.t_move_down) to { save(words.toMutableList().apply { add(index + 1, removeAt(index)) }); refreshSettings() }).takeIf { index < words.lastIndex },
                     (getString(R.string.t_remove) to { save(words.filterIndexed { position, _ -> position != index }); refreshSettings() }),
                 )
-                AlertDialog.Builder(this).setTitle(word).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+                PovAlertBuilder(this).setTitle(word).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
             }
         }
@@ -13176,7 +13211,7 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: android.text.Editable?) { check() }
             })
             check()
-            val dialog = AlertDialog.Builder(this).setTitle(label).setView(box)
+            val dialog = PovAlertBuilder(this).setTitle(label).setView(box)
                 .setPositiveButton(getString(R.string.t_save), null).setNeutralButton(getString(R.string.t_clear), null).setNegativeButton(getString(R.string.t_cancel), null).show()
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { if (check()) { save(input.text.toString().trim()); dialog.dismiss(); refreshSettings() } }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { save(""); dialog.dismiss(); refreshSettings() }
@@ -13257,9 +13292,15 @@ class MainActivity : Activity() {
         val live = dev.pov.tv.data.P2p.liveSeeders(store)
         settingsRow(card, "Live seeder counts", if (live) getString(R.string.t_on) else getString(R.string.t_off),
             "Asks torrent trackers how many seeders each link has right now, so the order uses current numbers. " +
-                "Trackers see this device's IP address. Off: the add-ons' own numbers are used.", status = live) {
+                "Trackers see this device's IP address (your VPN's, with VPN for P2P). Off: the add-ons' own numbers are used.", status = live) {
             dev.pov.tv.data.P2p.setLiveSeeders(store, !live); refreshSettings()
         }
+        val vpnKind = dev.pov.tv.data.P2pVpn.kind(store)
+        settingsRow(card, "VPN for P2P", dev.pov.tv.data.P2pVpn.summary(store),
+            "Peers and trackers see your VPN's address instead of yours. Only P2P uses it; everything else stays direct. " +
+                "If the VPN doesn't connect, P2P doesn't play." +
+                (if (vpnKind == dev.pov.tv.data.P2pVpn.Kind.SOCKS5) " SOCKS5 carries no UDP: fewer peers and no live seeder counts." else ""),
+            status = vpnKind != dev.pov.tv.data.P2pVpn.Kind.NONE || dev.pov.tv.data.P2pVpn.broken(store)) { vpnMenu() }
         val cache = dev.pov.tv.data.P2p.cacheMb(store)
         settingsRow(card, "P2P cache", "$cache MB",
             "Disk the engine may use while you watch. Played parts are removed first; nothing stays after you stop.") {
@@ -13271,13 +13312,145 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- VPN for P2P ----------
+
+    private fun vpnMenu() {
+        val kind = dev.pov.tv.data.P2pVpn.kind(store)
+        val options = mutableListOf<Pair<String, () -> Unit>>()
+        if (kind != dev.pov.tv.data.P2pVpn.Kind.NONE) options += "Check my IP" to ::checkVpn
+        options += "WireGuard (recommended) · hides your address and all your P2P traffic" to ::wireGuardMenu
+        options += "SOCKS5 (alternative) · hides your address, for VPNs without WireGuard" to ::socksDialog
+        if (kind != dev.pov.tv.data.P2pVpn.Kind.NONE) {
+            options += "Turn off and remove" to {
+                confirm("Turn off VPN for P2P and remove its config from this device? P2P will use your own connection.") {
+                    dev.pov.tv.data.P2pVpn.clear(store); dev.pov.tv.data.P2pEngine.stop(); refreshSettings()
+                }
+            }
+        }
+        holdMenu("VPN for P2P", options)
+    }
+
+    /** The ways to bring in a WireGuard config: a file, the phone (TV), or pasted text. */
+    private fun wireGuardMenu() {
+        val options = mutableListOf<Pair<String, () -> Unit>>()
+        options += "Open a .conf file" to ::pickVpnFile
+        if (DeviceLayout.tv && !publicPreview) options += "Send the config from your phone" to {
+            accountDialogs.phoneVpn { conf ->
+                // Show what arrived before it replaces anything: a VPN config decides where P2P traffic goes.
+                val host = runCatching { dev.pov.tv.data.WireGuardConf.parse(conf).endpointHost }.getOrNull()
+                if (host == null) saveVpnWireGuard(conf)
+                else confirm("Use the WireGuard config from your phone? Its server is $host.") { saveVpnWireGuard(conf) }
+            }
+        }
+        options += "Paste the config" to ::pasteVpnConfig
+        holdMenu("WireGuard config", options)
+    }
+
+    private fun pickVpnFile() {
+        val open = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        val get = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        for (intent in listOf(open, get)) {
+            try { @Suppress("DEPRECATION") startActivityForResult(intent, VPN_FILE_REQUEST); return } catch (_: android.content.ActivityNotFoundException) {}
+        }
+        toast(if (DeviceLayout.tv) "This device has no file picker. Send the config from your phone instead." else "This device has no file picker. Paste the config instead.")
+    }
+
+    private fun pasteVpnConfig() {
+        val input = TvEditText(this).apply {
+            hint = "[Interface]\nPrivateKey = …\n\n[Peer]\n…"; minLines = 6; maxLines = 12; gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), 0) }
+        content.addView(text("Paste your VPN's WireGuard config. Make a separate config for each device: two devices with the same one push each other off.", 14, Color.LTGRAY))
+        content.addView(input, margin(-1, -2, top = 10))
+        val dialog = PovAlertBuilder(this).setTitle("WireGuard config").setView(content)
+            .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val problem = runCatching { dev.pov.tv.data.WireGuardConf.parse(input.text.toString()) }.exceptionOrNull()
+            if (problem != null) { input.error = problem.message; input.requestFocus() } else { dialog.dismiss(); saveVpnWireGuard(input.text.toString()) }
+        }
+    }
+
+    /** Checks and saves a WireGuard config from a file, the phone or a paste, then tests it. */
+    private fun saveVpnWireGuard(conf: String) {
+        if (isDestroyed) return
+        val problem = runCatching { dev.pov.tv.data.P2pVpn.setWireGuard(store, conf) }.exceptionOrNull()
+        if (problem != null) {
+            PovAlertBuilder(this).setTitle("That config didn't work").setMessage(problem.message ?: "It isn't a WireGuard config.")
+                .setPositiveButton(getString(android.R.string.ok), null).show()
+            return
+        }
+        dev.pov.tv.data.P2pEngine.stop(); refreshSettings(); checkVpn()
+    }
+
+    private fun socksDialog() {
+        val saved = dev.pov.tv.data.P2pVpn.socks(store)
+        fun field(hint: String, value: String, type: Int) = TvEditText(this).apply { this.hint = hint; setText(value); setSingleLine(); inputType = type }
+        val plain = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        val host = field("Server, e.g. socks.example.com", saved?.host.orEmpty(), plain or InputType.TYPE_TEXT_VARIATION_URI)
+        val port = field("Port, e.g. 1080", saved?.port?.toString().orEmpty(), InputType.TYPE_CLASS_NUMBER)
+        val user = field("Username", saved?.user.orEmpty(), plain)
+        val pass = field("Password", saved?.pass.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), 0) }
+        content.addView(text("From your VPN's website, under SOCKS5 or proxy. Hides your address from peers, but your internet " +
+            "provider can see you use a proxy. Where torrenting is watched, use WireGuard.", 14, Color.LTGRAY))
+        for (f in listOf(host, port, user, pass)) content.addView(f, margin(-1, -2, top = 8))
+        val dialog = PovAlertBuilder(this).setTitle("SOCKS5 server").setView(content)
+            .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val number = port.text.toString().trim().toIntOrNull()
+            when {
+                host.text.isNullOrBlank() -> { host.error = "Enter the server"; host.requestFocus() }
+                number == null || number !in 1..65535 -> { port.error = "Enter a port from 1 to 65535"; port.requestFocus() }
+                else -> {
+                    dev.pov.tv.data.P2pVpn.setSocks(store, dev.pov.tv.data.P2pVpn.Socks(host.text.toString().trim().removePrefix("socks5://").substringBefore('/'),
+                        number, user.text.toString().trim(), pass.text.toString()))
+                    dialog.dismiss(); dev.pov.tv.data.P2pEngine.stop(); refreshSettings(); checkVpn()
+                }
+            }
+        }
+    }
+
+    /** Starts the engine with the VPN and asks which address the internet sees through it. */
+    private fun checkVpn() {
+        val status = text("Connecting through your VPN… (up to 20 seconds)", 16, Color.WHITE)
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(12), dp(24), 0); addView(status) }
+        val dialog = PovAlertBuilder(this).setTitle("VPN for P2P").setView(content).setPositiveButton(getString(android.R.string.ok), null)
+            .setNeutralButton("Check again", null).show()
+        val cacheMb = dev.pov.tv.data.P2p.cacheMb(store)
+        val again = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+        fun run() {
+        again.isEnabled = false; status.text = "Connecting through your VPN… (up to 20 seconds)"
+        worker.execute {
+            val outcome = runCatching { dev.pov.tv.data.P2pEngine.vpnStatus(cacheMb, recheck = true) }
+            runOnUiThread {
+                if (!dialog.isShowing) return@runOnUiThread
+                status.text = outcome.fold({ s ->
+                    when {
+                        s.kind == "none" -> "VPN for P2P is off. Peers see your own address."
+                        s.up && s.exitIp.isNotBlank() -> "Connected. Peers see ${s.exitIp}, your VPN's address."
+                        s.up -> "Connected."
+                        else -> "Not connected yet, so P2P won't play.\n\nPress Check again in a moment. If it still fails, check that the config " +
+                            "is current and isn't in use on another device at the same time." +
+                            (if (s.error.isNotBlank()) "\n\n${s.error.take(200)}" else "")
+                    }
+                }, { error -> error.message ?: "The P2P engine didn't start." })
+                again.isEnabled = true
+            }
+        }
+        }
+        again.setOnClickListener { run() }
+        run()
+    }
+
     /** The warning before P2P goes on, then the typed phrase. */
     private fun p2pWarning() {
-        AlertDialog.Builder(this).setTitle("Before you turn on P2P")
+        PovAlertBuilder(this).setTitle("Before you turn on P2P")
             .setMessage("P2P streaming downloads the video from other people's devices and uploads parts of it to them while you watch.\n\n" +
                 "• Everyone in the swarm can see your IP address.\n" +
                 "• Sharing copyrighted videos may be illegal where you live; you are responsible for what you play.\n" +
-                "• Use a VPN on this device if you want your address hidden.\n" +
+                "• To hide your address, set up VPN for P2P in this section with your VPN's WireGuard config.\n" +
                 "• It uses your internet connection for uploads while playing.")
             .setPositiveButton(getString(R.string.t_continue)) { _, _ -> p2pPhrase() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -13285,7 +13458,7 @@ class MainActivity : Activity() {
 
     private fun p2pPhrase() {
         val input = TvEditText(this).apply { hint = dev.pov.tv.data.P2p.PHRASE; setSingleLine() }
-        val dialog = AlertDialog.Builder(this).setTitle("Type ${dev.pov.tv.data.P2p.PHRASE} to turn on P2P").setView(input)
+        val dialog = PovAlertBuilder(this).setTitle("Type ${dev.pov.tv.data.P2p.PHRASE} to turn on P2P").setView(input)
             .setPositiveButton("Turn on", null).setNegativeButton(getString(R.string.t_cancel), null).show()
         fun submit() {
             if (input.text.toString().trim().equals(dev.pov.tv.data.P2p.PHRASE, ignoreCase = true)) {
@@ -13636,7 +13809,7 @@ class MainActivity : Activity() {
                 }
             })
         }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_search_and_details))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_search_and_details))
             .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), if (on) 1 else 0) { dialog, index ->
                 dialog.dismiss(); choices[index].action()
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -13651,7 +13824,7 @@ class MainActivity : Activity() {
         val list = column().apply { setPadding(dp(18), dp(6), dp(18), dp(6)) }
         val sample = SourceItem(getString(R.string.t_sample_2160p_bluray_remux_dv_hdr10), "sample",
             sizeBytes = 40_000_000_000L, qualityHeight = 2160)
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_badge_style)).setView(list).setNegativeButton(getString(R.string.t_cancel), null).create()
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_badge_style)).setView(list).setNegativeButton(getString(R.string.t_cancel), null).create()
         BadgeStyle.entries.forEach { style ->
             val row = column().apply {
                 setPadding(dp(14), dp(7), dp(14), dp(7)); isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
@@ -13680,7 +13853,7 @@ class MainActivity : Activity() {
         val options = listOfNotNull(getString(R.string.t_edit_name_and_address), getString(R.string.t_usenet_news_provider),
             library?.let { if (signedIn) getString(R.string.t_sign_out_of_the_streamnzb_library) else getString(R.string.t_sign_in_to_the_streamnzb_library_2) },
             altLibrary?.let { if (altConnected) getString(R.string.t_disconnect_the_altmount_library) else getString(R.string.t_connect_the_altmount_library_2) }, getString(R.string.t_remove))
-        AlertDialog.Builder(this).setTitle(provider.name)
+        PovAlertBuilder(this).setTitle(provider.name)
             .setItems(options.toTypedArray()) { _, index ->
                 when (options[index]) {
                     getString(R.string.t_edit_name_and_address) -> editSourceProvider(provider)
@@ -13720,7 +13893,7 @@ class MainActivity : Activity() {
      */
     private fun chooseNewsProvider(provider: SourceProvider) {
         val choices = AddonBadges.NEWS_PROVIDERS
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_x_usenet_news_provider, provider.name))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_x_usenet_news_provider, provider.name))
             .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), choices.indexOfFirst { it.first == provider.newsProvider }.coerceAtLeast(0)) { dialog, index ->
                 try {
                     val config = SourceProviders(store)
@@ -13740,7 +13913,7 @@ class MainActivity : Activity() {
         }
         val status = text("", 14, muted)
         content.addView(name, margin(-1, -2)); content.addView(address, margin(-1, -2, top = 8)); content.addView(status, margin(-1, -2, top = 8))
-        val builder = AlertDialog.Builder(this).setTitle(if (provider == null) getString(R.string.t_add_source_provider) else getString(R.string.t_edit_source_provider))
+        val builder = PovAlertBuilder(this).setTitle(if (provider == null) getString(R.string.t_add_source_provider) else getString(R.string.t_edit_source_provider))
             .setView(content).setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null)
         // Long add-on links are hard to type with a remote: paste them on the phone instead.
         if (DeviceLayout.tv && !publicPreview) builder.setNeutralButton(getString(R.string.t_use_phone), null)
@@ -13809,7 +13982,7 @@ class MainActivity : Activity() {
         val status = text("", 14, muted)
         content.addView(input, margin(-1, -2)); content.addView(status, margin(-1, -2, top = 8))
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_offcloud_api_key)).setView(content)
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_offcloud_api_key)).setView(content)
             .setPositiveButton(getString(R.string.t_connect), null).setNegativeButton(getString(R.string.t_cancel), null).create()
         dialog.setOnDismissListener { cancelled.set(true); input.setText("") }
         dialog.show(); dialog.submitOnEnter(input)
@@ -13868,7 +14041,7 @@ class MainActivity : Activity() {
         val tracker = wetrakr
         val saved = localList.items()
         if (isDestroyed || !tracker.connected() || saved.isEmpty()) return
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_copy_my_list_title))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_copy_my_list_title))
             .setMessage(getString(R.string.t_copy_my_list_message, saved.size.toString(), tracker.name))
             .setPositiveButton(getString(R.string.t_copy_my_list_yes)) { _, _ ->
                 Thread {
@@ -13914,7 +14087,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_tracking_service))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_tracking_service))
             .setAdapter(adapter) { dialog, index ->
                 dialog.dismiss()
                 if (ids[index] == Trackers.selected(store)) return@setAdapter
@@ -13999,7 +14172,7 @@ class MainActivity : Activity() {
         if (Casting.connected()) {
             val playing = Casting.nowPlaying()
             if (playing == null) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty()))
+                PovAlertBuilder(this).setTitle(getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty()))
                     .setMessage(getString(R.string.t_cast_pick_something))
                     .setNegativeButton(getString(R.string.t_cast_stop_casting)) { _, _ -> Casting.disconnect() }
                     .setPositiveButton(android.R.string.ok, null).show()
@@ -14018,7 +14191,7 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(2), dp(24), dp(8)); setLineSpacing(dp(1).toFloat(), 1f)
         }
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(hint); addView(list); addView(usenetToo) }
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_to_a_tv)).setView(content)
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_cast_to_a_tv)).setView(content)
             .setNegativeButton(getString(R.string.t_cancel), null).create()
         list.setOnItemClickListener { _, _, position, _ ->
             devices.getOrNull(position)?.let { (id, name) -> Casting.connect(this, id); toast(getString(R.string.t_cast_connecting_x, name)); dialog.dismiss() }
@@ -14106,7 +14279,7 @@ class MainActivity : Activity() {
         val speedChip = chip("") {
             val speeds = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
             val now = Casting.speed()
-            AlertDialog.Builder(this).setTitle(getString(R.string.t_cast_speed))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_cast_speed))
                 .setSingleChoiceItems(speeds.map { "${it}×".replace(".0×", "×") }.toTypedArray(), speeds.indexOfFirst { kotlin.math.abs(it - now) < 0.01 }) { picker, which ->
                     Casting.setSpeed(speeds[which]); picker.dismiss()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -14152,7 +14325,7 @@ class MainActivity : Activity() {
         val tracks = Casting.tracks(kind)
         val labels = (if (kind == "text") listOf(getString(R.string.t_cast_off)) else emptyList()) + tracks.map { it.label }
         val checked = if (kind == "text") tracks.indexOfFirst { it.active }.let { if (it < 0) 0 else it + 1 } else tracks.indexOfFirst { it.active }
-        AlertDialog.Builder(this).setTitle(getString(if (kind == "audio") R.string.t_cast_audio else R.string.t_cast_subtitles))
+        PovAlertBuilder(this).setTitle(getString(if (kind == "audio") R.string.t_cast_audio else R.string.t_cast_subtitles))
             .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
                 if (kind == "text" && which == 0) Casting.selectTrack(kind, null) else Casting.selectTrack(kind, tracks[if (kind == "text") which - 1 else which].id)
                 dialog.dismiss()
@@ -14211,7 +14384,7 @@ class MainActivity : Activity() {
         done: (String) -> Unit,
     ) {
         val input = TvEditText(this, openKeyboardOnCenter).apply { hint = hintText; setText(initial); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
-        AlertDialog.Builder(this).setTitle(title).setView(input).setPositiveButton(getString(R.string.t_save)) { _, _ -> val value = input.text.toString().trim(); if (value.isNotBlank()) done(value) }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
+        PovAlertBuilder(this).setTitle(title).setView(input).setPositiveButton(getString(R.string.t_save)) { _, _ -> val value = input.text.toString().trim(); if (value.isNotBlank()) done(value) }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
     }
 
     private fun keyboardShown(field: View): Boolean =
@@ -15047,7 +15220,7 @@ class MainActivity : Activity() {
     }
     private fun choosePosterQuality() {
         val choices = listOf("fast" to getString(R.string.pq_fast_detail), "" to getString(R.string.pq_standard_detail), "sharp" to getString(R.string.pq_sharp_detail))
-        AlertDialog.Builder(this).setTitle(getString(R.string.pq_title))
+        PovAlertBuilder(this).setTitle(getString(R.string.pq_title))
             .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), choices.indexOfFirst { it.first == posterQuality }.coerceAtLeast(0)) { dialog, index ->
                 dialog.dismiss()
                 if (choices[index].first.isEmpty()) store.remove(POSTER_QUALITY) else store.put(POSTER_QUALITY, choices[index].first)
@@ -15267,7 +15440,7 @@ class MainActivity : Activity() {
             override fun onMeasure(widthSpec: Int, heightSpec: Int) =
                 super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
         }.apply { isFocusable = true; addView(body) }
-        AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton(getString(R.string.t_close), null).show()
+        PovAlertBuilder(this).setTitle(title).setView(scroll).setPositiveButton(getString(R.string.t_close), null).show()
     }
 
     /**
@@ -15275,14 +15448,14 @@ class MainActivity : Activity() {
      * weekly dates, so the viewer may look for links anyway.
      */
     private fun searchUnreleased(search: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(getString(R.string.t_not_released_yet))
+        PovAlertBuilder(this).setTitle(getString(R.string.t_not_released_yet))
             .setMessage(getString(R.string.t_search_unreleased_message))
             .setPositiveButton(getString(R.string.t_search_anyway)) { _, _ -> search() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
     private fun confirm(message: String, action: () -> Unit)
- { AlertDialog.Builder(this).setMessage(message).setPositiveButton(getString(R.string.t_continue)) { _, _ -> action() }.setNegativeButton(getString(R.string.t_cancel), null).show() }
+ { PovAlertBuilder(this).setMessage(message).setPositiveButton(getString(R.string.t_continue)) { _, _ -> action() }.setNegativeButton(getString(R.string.t_cancel), null).show() }
 }
 
 /**

@@ -9,5 +9,5 @@ for spec in "arm64:arm64-v8a::aarch64-linux-android24" "arm:armeabi-v7a:7:armv7a
   IFS=: read -r GA ABI ARM TRIPLE <<< "$spec"
   mkdir -p "../app/src/main/jniLibs/$ABI"
   CC="$NDK_BIN/$TRIPLE-clang.cmd" CXX="$NDK_BIN/$TRIPLE-clang++.cmd" CGO_LDFLAGS="-static-libstdc++" CGO_ENABLED=1 GOOS=android GOARCH="$GA" GOARM="$ARM" \
-    go build -trimpath -ldflags="-s -w -checklinkname=0" -o "../app/src/main/jniLibs/$ABI/libnabriop2p.so" .
+    go build -tags nowebtorrent -trimpath -ldflags="-s -w -checklinkname=0" -o "../app/src/main/jniLibs/$ABI/libnabriop2p.so" .
 done

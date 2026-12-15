@@ -81,6 +81,9 @@ jobs:
       - name: Unit tests and lint
         run: gradle testTvDebugUnitTest lintTvDebug lintTvRelease lintMobileDebug lintMobileRelease --no-daemon --console=plain
       - name: Build debug and release APKs
+        env:
+          # Nabrio's OpenSubtitles.com API key; builds without it simply skip OpenSubtitles.com.
+          ORG_GRADLE_PROJECT_povOpenSubtitlesKey: ${{ secrets.OPENSUBTITLES_API_KEY }}
         run: gradle assembleDebug assembleRelease --no-daemon --console=plain --stacktrace
       - name: Package APKs, license, and checksums
         env:

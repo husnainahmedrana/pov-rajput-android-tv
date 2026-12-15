@@ -20,22 +20,29 @@ class SecureStore(context: Context) {
 
     fun has(key: String): Boolean = get(key).isNotBlank()
 
-    fun get(key: String, default: String = ""): String = synchronized(lock) {
-        val value = preferences.getString(key, null) ?: return@synchronized default
-        // A Keystore decrypt costs ~20 ms on TV hardware; a value is decrypted once and reused while its stored
-        // ciphertext is unchanged, so a write from any instance (or a cleared store) is always seen.
-        decrypted[key]?.takeIf { it.first == value }?.let { return@synchronized it.second }
-        try {
+    fun get(key: String, default: String = ""): String {
+        val value = synchronized(lock) {
+            val stored = preferences.getString(key, null) ?: return default
+            // A Keystore decrypt costs ~20 ms on TV hardware; a value is decrypted once and reused while its stored
+            // ciphertext is unchanged, so a write from any instance (or a cleared store) is always seen.
+            decrypted[key]?.takeIf { it.first == stored }?.let { return it.second }
+            stored
+        }
+        // Decrypted outside the lock: the lock is shared by the whole app, and the UI thread must never wait for
+        // another thread's Keystore work (a synced backup restores dozens of values).
+        val plain = try {
             val parts = value.split(':')
             check(parts.size == 3 && parts[0] == "v1")
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(128, Base64.decode(parts[1], Base64.NO_WRAP)))
             cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
-            String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)), Charsets.UTF_8).also { decrypted[key] = value to it }
+            String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)), Charsets.UTF_8)
         } catch (_: Exception) {
             // Never silently replace unreadable credentials, including after device restore.
             throw IllegalStateException("Saved account data could not be decrypted. Disconnect this account and link it again.")
         }
+        synchronized(lock) { if (preferences.getString(key, null) == value) decrypted[key] = value to plain }
+        return plain
     }
 
     /** Every stored value that can be read, for the account backup. Unreadable values are left out, never replaced. */
@@ -46,7 +53,9 @@ class SecureStore(context: Context) {
     fun put(key: String, value: String) = putAll(mapOf(key to value))
 
     /** Persist rotating OAuth tokens in one transaction before making another request. */
-    fun putAll(values: Map<String, String>) = synchronized(lock) {
+    fun putAll(values: Map<String, String>) {
+        // Encrypted before taking the lock (~20 ms a value on TV hardware): a restore of many values used to hold the
+        // app-wide lock for seconds, and Home, reading its settings on the UI thread, froze until the sync finished.
         val encrypted = values.mapValues { (name, value) ->
             try {
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -57,10 +66,12 @@ class SecureStore(context: Context) {
                 throw IllegalStateException("Account data could not be encrypted on this device.")
             }
         }
-        val editor = preferences.edit()
-        encrypted.forEach { (name, value) -> editor.putString(name, value) }
-        check(editor.commit()) { "Account data could not be saved. Please check device storage." }
-        encrypted.forEach { (name, value) -> decrypted[name] = value to values.getValue(name) }
+        synchronized(lock) {
+            val editor = preferences.edit()
+            encrypted.forEach { (name, value) -> editor.putString(name, value) }
+            check(editor.commit()) { "Account data could not be saved. Please check device storage." }
+            encrypted.forEach { (name, value) -> decrypted[name] = value to values.getValue(name) }
+        }
     }
 
     /**
@@ -97,9 +108,9 @@ class SecureStore(context: Context) {
         decrypted.remove(key)
     }
 
-    private fun encryptionKey(): SecretKey {
+    private fun encryptionKey(): SecretKey = synchronized(keyLock) {
         key?.let { return it }
-        return loadKey().also { key = it }
+        loadKey().also { key = it }
     }
 
     private fun loadKey(): SecretKey {
@@ -118,8 +129,10 @@ class SecureStore(context: Context) {
     companion object {
         private const val ALIAS = "dev.pov.tv.account.v1"
         private val lock = Any()
+        /** Guards only loading or creating the key, so encrypting and decrypting never wait on [lock]. */
+        private val keyLock = Any()
         /** Stored ciphertext and its plaintext, per key; guarded by [lock]. */
         private val decrypted = HashMap<String, Pair<String, String>>()
-        private var key: SecretKey? = null
+        @Volatile private var key: SecretKey? = null
     }
 }

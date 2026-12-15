@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -44,6 +45,10 @@ func (e *engine) scrape(w http.ResponseWriter, r *http.Request) {
 			hashes = append(hashes, h)
 		}
 	}
+	if e.path.packet == nil { // SOCKS5: no UDP, so no live counts
+		reply(w, 200, map[string]any{"counts": map[string]scrapeCount{}})
+		return
+	}
 	wait := time.Duration(max(300, min(req.WaitMs, 5000))) * time.Millisecond
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
@@ -57,7 +62,7 @@ func (e *engine) scrape(w http.ResponseWriter, r *http.Request) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				out, err := scrapeUDP(ctx, host, batch)
+				out, err := scrapeUDP(ctx, host, batch, e.path.packet)
 				if err != nil {
 					return
 				}
@@ -99,8 +104,8 @@ func scrapeHosts(extra []string) []string {
 	return hosts
 }
 
-func scrapeUDP(ctx context.Context, host string, batch []metainfo.Hash) (udp.ScrapeResponse, error) {
-	cc, err := udp.NewConnClient(udp.NewConnClientOpts{Network: "udp4", Host: host})
+func scrapeUDP(ctx context.Context, host string, batch []metainfo.Hash, listen func(network, addr string) (net.PacketConn, error)) (udp.ScrapeResponse, error) {
+	cc, err := udp.NewConnClient(udp.NewConnClientOpts{Network: "udp4", Host: host, ListenPacket: listen})
 	if err != nil {
 		return nil, err
 	}

@@ -33,7 +33,9 @@ internal class ExternalSubtitles(
     fun find(identity: PlaybackIdentity, language: String, fileName: String, wyzieKey: String = "", limit: Int = 3,
              subdlKey: String = "", addons: List<SubtitleAddon> = emptyList(), attached: List<StreamSubtitle> = emptyList(),
              /** False: only the viewer's add-ons and [attached] (the video has this language built in, or auto-fetch is off). */
-             builtIn: Boolean = true): List<ExternalSubtitle> {
+             builtIn: Boolean = true,
+             /** OpenSubtitles.com itself: the main source for VIP members ([openSubtitlesLogin]), else only when nothing else found any. */
+             openSubtitlesApi: OpenSubtitlesApi? = null, openSubtitlesLogin: Pair<String, String>? = null): List<ExternalSubtitle> {
         if (language.length != 2) return emptyList()
         val wanted = iso3(language)
         val withStream = attached.filter { sameLanguage(it.language, wanted) && safeUrl(it.url) }.distinctBy { it.url }.take(limit)
@@ -42,7 +44,15 @@ internal class ExternalSubtitles(
         val found = if (!builtIn) emptyList() else runCatching { openSubtitles(identity, language, fileName) }.getOrDefault(emptyList()) +
             (if (wyzieKey.isBlank()) emptyList() else runCatching { wyzie(identity, language, fileName, wyzieKey) }.getOrDefault(emptyList())) +
             (cacheDir?.takeIf { subdlKey.isNotBlank() }?.let { dir -> runCatching { subdl(identity, language, fileName, subdlKey, dir) }.getOrDefault(emptyList()) } ?: emptyList())
-        val builtIn = found.distinctBy { it.url }.sortedByDescending { it.score }.take(limit)
+        // OpenSubtitles.com directly: the free copy above misses new uploads for days. Each download uses the day's
+        // quota (5 a day without an account, 20 with a free one), so it is only the fallback and only the best match is
+        // downloaded. VIP members (1000 a day) get it as their main source, ahead of the others.
+        val session = if (!builtIn || openSubtitlesApi?.usable != true) null
+            else openSubtitlesLogin?.let { (user, pass) -> runCatching { openSubtitlesApi.login(user, pass) }.getOrNull() }
+        val vip = session?.vip == true
+        val direct = if (!builtIn || openSubtitlesApi?.usable != true || (found.isNotEmpty() && !vip)) emptyList()
+            else runCatching { openSubtitlesDirect(openSubtitlesApi, session, identity, language, fileName, vip) }.getOrDefault(emptyList())
+        val builtIn = (direct + found).distinctBy { it.url }.sortedByDescending { it.score }.take(limit)
         // Each add-on keeps its own best two, so the viewer's own subtitle add-ons are never crowded out.
         // Asked all at once (six at a time): one slow add-on (subs.ro unpacks archives) no longer holds up the rest.
         val asked = addons.distinctBy { it.base }.filterNot { it.base.trimEnd('/').equals(OPEN_SUBTITLES, ignoreCase = true) }
@@ -134,6 +144,15 @@ internal class ExternalSubtitles(
         } else entries.maxByOrNull { it.second.size }
         val (name, bytes) = chosen ?: return null
         return File(dir, "subdl-$id.${name.substringAfterLast('.').lowercase(Locale.ROOT)}").apply { writeBytes(bytes) }
+    }
+
+    private fun openSubtitlesDirect(api: OpenSubtitlesApi, session: OpenSubtitlesApi.Session?, identity: PlaybackIdentity, language: String,
+                                    fileName: String, main: Boolean): List<ExternalSubtitle> {
+        val best = api.search(identity, language, fileName, session).firstOrNull() ?: return emptyList()
+        val link = api.download(best.fileId, session)
+        if (!safeUrl(link)) return emptyList()
+        return listOf(ExternalSubtitle(link, language, label(language, "OpenSubtitles.com"), SUBRIP,
+            if (main) Int.MAX_VALUE - 1 else score(fileName, best.release + " " + best.fileName) + 1))
     }
 
     private fun stremioId(identity: PlaybackIdentity): String =

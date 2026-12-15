@@ -808,7 +808,8 @@ class PlayerActivity : Activity() {
                         icon.setBounds(0, 0, size, size); label.setCompoundDrawablesRelative(icon, null, null, null)
                     }
                 }
-                label.text = "${stats.peers} ${if (stats.peers == 1) "peer" else "peers"}   ·   ${stats.speed}"
+                label.text = "${stats.peers} ${if (stats.peers == 1) "peer" else "peers"}   ·   ${stats.speed}" +
+                    if (dev.pov.tv.data.P2pEngine.throughVpn) "   ·   VPN" else ""
                 label.visibility = View.VISIBLE; space?.visibility = View.VISIBLE
             }
         }

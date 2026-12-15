@@ -50,7 +50,7 @@ internal object SubtitlePositionPicker {
             override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
             override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
         })
-        val dialog = AlertDialog.Builder(context).setTitle(L10n.tr(R.string.t_subtitle_position, "Subtitle position")).setView(content)
+        val dialog = PovAlertBuilder(context).setTitle(L10n.tr(R.string.t_subtitle_position, "Subtitle position")).setView(content)
             .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).setNegativeButton(L10n.tr(R.string.t_cancel, "Cancel")) { _, _ -> restore() }
             .setNeutralButton(L10n.tr(R.string.t_reset, "Reset"), null).create()
         dialog.setOnCancelListener { restore() }

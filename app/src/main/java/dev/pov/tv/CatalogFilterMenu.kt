@@ -15,7 +15,7 @@ internal class CatalogFilterMenu {
     }
 
     fun show(context: Context, title: Int, options: List<Pair<String, () -> Unit>>) {
-        val dialog = AlertDialog.Builder(context).setTitle(title)
+        val dialog = PovAlertBuilder(context).setTitle(title)
             .setItems(options.map { it.first }.toTypedArray()) { _, index -> options[index].second() }
             .setNegativeButton(R.string.t_cancel, null).create()
         if (DeviceLayout.tv) {

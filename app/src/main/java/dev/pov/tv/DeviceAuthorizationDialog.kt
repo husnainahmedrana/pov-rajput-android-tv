@@ -80,7 +80,7 @@ internal class DeviceAuthorizationDialog(
         content.addView(status, params(14))
         content.addView(spinner, LinearLayout.LayoutParams(dp(34), dp(34)).apply { topMargin = dp(14) })
         val scroll = ScrollView(activity).apply { addView(content); isFillViewport = true }
-        val builder = AlertDialog.Builder(activity).setTitle(activity.getString(R.string.t_connect_x, service)).setView(scroll)
+        val builder = PovAlertBuilder(activity).setTitle(activity.getString(R.string.t_connect_x, service)).setView(scroll)
             .setPositiveButton(activity.getString(R.string.t_da_retry), null).setNegativeButton(activity.getString(R.string.t_da_cancel), null)
         if (configure != null) builder.setNeutralButton(activity.getString(R.string.t_set_client_id), null)
         dialog = builder.create().also { window ->

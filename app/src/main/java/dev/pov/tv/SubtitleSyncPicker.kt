@@ -131,7 +131,7 @@ internal object SubtitleSyncPicker {
             }, "pov-subtitle-lines").apply { isDaemon = true }.start()
         }
         update()
-        val dialog = AlertDialog.Builder(context).setTitle(L10n.tr(R.string.t_subtitle_sync, "Subtitle sync")).setView(content)
+        val dialog = PovAlertBuilder(context).setTitle(L10n.tr(R.string.t_subtitle_sync, "Subtitle sync")).setView(content)
             .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).setNeutralButton(L10n.tr(R.string.t_reset_to_0, "Reset to 0"), null).create()
         dialog.setOnDismissListener { dismissed() }
         dialog.setOnShowListener {

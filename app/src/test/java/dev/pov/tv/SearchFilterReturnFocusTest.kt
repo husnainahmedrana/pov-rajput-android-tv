@@ -115,34 +115,21 @@ class SearchFilterReturnFocusTest {
         idle()
     }
 
-    private fun assertBackDispatch(input: EditText, consumed: Boolean) {
-        assertTrue(input.requestFocus())
-        assertTrue(input.isFocused)
-        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            assertEquals(consumed, input.dispatchKeyEventPreIme(KeyEvent(action, KeyEvent.KEYCODE_BACK)))
-        }
-    }
-
-    @Test fun emptySearchDoesNotSwallowBackOnEntry() {
-        val h = harness()
-        invokeSearchPage(h, "")
-        layout(h)
-        val input = findEditText(h.body) ?: error("search text field not found")
-        assertBackDispatch(input, consumed = false)
-    }
-
-    @Test fun clearingLastCharacterRestoresNormalBackDispatch() {
+    /**
+     * TV: Back on the search field is always taken by the field (with or without text). The TV keyboard swallows a
+     * normal Back while the field has focus, so leaving it to normal dispatch left Search stuck until focus moved.
+     */
+    @Test fun backOnTheSearchFieldIsHandledWithOrWithoutText() {
         org.junit.Assume.assumeTrue(DeviceLayout.tv)
-        val h = harness()
-        invokeSearchPage(h, "x")
-        layout(h)
-        val input = findEditText(h.body) ?: error("search text field not found")
-        assertBackDispatch(input, consumed = true)
-        assertEquals("x", input.text.toString())
-        input.text.clear()
-        assertBackDispatch(input, consumed = false)
-        input.setText("y")
-        assertBackDispatch(input, consumed = true)
+        for (query in listOf("", "x")) {
+            val h = harness()
+            invokeSearchPage(h, query)
+            layout(h)
+            val input = findEditText(h.body) ?: error("search text field not found")
+            assertTrue(input.requestFocus())
+            assertTrue("Back on \"$query\" must be handled", input.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
+            assertEquals(query, input.text.toString())
+        }
     }
 
     @Test fun backFromTypedResultsRestoresTextFieldNotMic() {

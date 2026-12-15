@@ -8,7 +8,7 @@ import android.widget.ListView
 internal fun showTrailerLanguageDialog(context: Context, onChoose: (DialogInterface, String) -> Unit): AlertDialog {
     val choices = TrailerLanguage.CHOICES
     val selected = TrailerLanguage.get(context)
-    val dialog = AlertDialog.Builder(context)
+    val dialog = PovAlertBuilder(context)
         .setTitle(R.string.t_trailer_language)
         .setSingleChoiceItems(choices.map { TrailerLanguage.label(context, it.code) }.toTypedArray(),
             choices.indexOfFirst { it.code == selected }) { picker, index ->

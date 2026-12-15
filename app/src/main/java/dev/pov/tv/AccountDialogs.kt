@@ -50,7 +50,7 @@ internal class AccountDialogs(
         content.addView(label(activity.getString(R.string.t_create_a_free_x_account_and, BuildConfig.APP_SHORT) +
             activity.getString(R.string.t_encrypted_on_this_device_sign_in), 14, Color.WHITE))
         content.addView(label(activity.getString(R.string.t_you_can_do_this_later_in), 13, MUTED), params(8))
-        val dialog = AlertDialog.Builder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_keep_your_setup_safe))).setView(scroll(content)).create()
+        val dialog = PovAlertBuilder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_keep_your_setup_safe))).setView(scroll(content)).create()
         val create = choice(activity.getString(R.string.t_create_account), primary = true) { dialog.dismiss(); createAccount(back = ::chooser) }
         content.addView(create, params(20))
         content.addView(choice(activity.getString(R.string.t_i_have_an_account_sign_in)) { dialog.dismiss(); signIn(back = ::chooser) }, params(12))
@@ -198,7 +198,7 @@ internal class AccountDialogs(
 
     fun signOut() {
         if (!alive()) return
-        AlertDialog.Builder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_sign_out_of_x, account.email)))
+        PovAlertBuilder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_sign_out_of_x, account.email)))
             .setMessage(activity.getString(R.string.t_this_device_keeps_its_settings_and_2))
             .setPositiveButton(activity.getString(R.string.t_sign_out)) { _, _ ->
                 worker.execute {
@@ -212,7 +212,7 @@ internal class AccountDialogs(
 
     fun deleteAccount() {
         if (!alive()) return
-        AlertDialog.Builder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_delete_your_x_account, BuildConfig.APP_SHORT)))
+        PovAlertBuilder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_delete_your_x_account, BuildConfig.APP_SHORT)))
             .setMessage(activity.getString(R.string.t_your_account_x_and_its_backup, account.email))
             .setPositiveButton(activity.getString(R.string.t_delete_account)) { _, _ ->
                 worker.execute {
@@ -266,7 +266,7 @@ internal class AccountDialogs(
         content.addView(row, params(14))
         content.addView(label(if (DeviceLayout.tv) activity.getString(R.string.t_take_a_photo_of_it_or)
             else activity.getString(R.string.t_take_a_screenshot_or_write_it), 13, MUTED), params(14))
-        val dialog = AlertDialog.Builder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_your_recovery_key))).setView(scroll(content))
+        val dialog = PovAlertBuilder(activity).setCustomTitle(titleBar(activity.getString(R.string.t_your_recovery_key))).setView(scroll(content))
             .setCancelable(false).setPositiveButton(activity.getString(R.string.t_i_saved_it)) { _, _ -> done() }.show()
         // A moment to read it before it can be dismissed.
         val ok = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
@@ -336,6 +336,14 @@ internal class AccountDialogs(
         L10n.tr(R.string.t_scan_this_with_your_phone_s_2, "Scan this with your phone's camera, then paste the add-on's install link there. It is encrypted on the phone for this TV only."),
         L10n.tr(R.string.t_qr_code_for_the_phone_add, "QR code for the phone add-on page"), "addon") { json -> filled(json.optString("url").trim(), json.optString("name").trim()) }
 
+    /**
+     * VPN for P2P on the TV: the phone opens or pastes the WireGuard config, encrypts it for this TV only (it holds a
+     * private key), and the backup server relays what it cannot read.
+     */
+    fun phoneVpn(filled: (conf: String) -> Unit) = phoneDialog("Send the VPN config from your phone",
+        "Scan this with your phone's camera, then open or paste your WireGuard config there. It is encrypted on the phone for this TV only.",
+        "QR code for the phone VPN page", "vpn") { json -> filled(json.optString("conf")) }
+
     private fun phoneDialog(title: String, intro: String, description: String, mode: String, received: (org.json.JSONObject) -> Unit) {
         if (!alive()) return
         val link = account.PhoneLink()
@@ -343,10 +351,23 @@ internal class AccountDialogs(
         val image = ImageView(activity).apply { visibility = View.GONE; setBackgroundColor(Color.WHITE); setPadding(dp(8), dp(8), dp(8), dp(8)); contentDescription = description }
         val status = label(activity.getString(R.string.t_preparing), 14, MUTED)
         content.addView(label(intro, 14, Color.WHITE))
-        content.addView(image, LinearLayout.LayoutParams(dp(190), dp(190)).apply { topMargin = dp(14); gravity = Gravity.CENTER_HORIZONTAL })
-        content.addView(status, params(12))
+        // Can't scan: the short code to type at the server's /link page, and the check number to compare there.
+        val typed = label("", 14, MUTED).apply { visibility = View.GONE; gravity = if (DeviceLayout.tv) Gravity.START else Gravity.CENTER_HORIZONTAL }
+        if (DeviceLayout.tv) {
+            // TV: the QR beside the waiting line and the typed code, so the whole dialog fits the screen.
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(image, LinearLayout.LayoutParams(dp(190), dp(190)))
+            val side = column().apply { setPadding(dp(24), 0, 0, 0) }
+            side.addView(status); side.addView(typed, params(10))
+            row.addView(side, LinearLayout.LayoutParams(0, -2, 1f))
+            content.addView(row, params(14))
+        } else {
+            content.addView(image, LinearLayout.LayoutParams(dp(190), dp(190)).apply { topMargin = dp(14); gravity = Gravity.CENTER_HORIZONTAL })
+            content.addView(status, params(12))
+            content.addView(typed, params(10))
+        }
         var open = true
-        val dialog = AlertDialog.Builder(activity).setCustomTitle(titleBar(title)).setView(scroll(content))
+        val dialog = PovAlertBuilder(activity).setCustomTitle(titleBar(title)).setView(scroll(content))
             .setNegativeButton(activity.getString(R.string.t_cancel), null).setOnDismissListener { open = false }.show()
         val started = System.currentTimeMillis()
         fun poll() {
@@ -370,6 +391,14 @@ internal class AccountDialogs(
                 outcome.onSuccess { address ->
                     try { image.setImageBitmap(qr(address, dp(190))); image.visibility = View.VISIBLE } catch (_: Exception) {}
                     status.text = activity.getString(R.string.t_waiting_for_your_phone)
+                    if (link.code.isNotBlank()) {
+                        typed.text = android.text.SpannableStringBuilder().apply {
+                            append("Can't scan? On your phone open\n")
+                            bold(link.typeAt, 1.25f); append("\nand enter\n"); bold(link.code, 1.6f)
+                            append("\nCheck number: "); bold(link.check, 1.1f)
+                        }
+                        typed.visibility = View.VISIBLE
+                    }
                     handler.postDelayed(::poll, 2_000)
                 }.onFailure { error -> status.text = uiErrorMessage(error as? Exception ?: Exception()) }
             }
@@ -435,7 +464,7 @@ internal class AccountDialogs(
             submitAction = submit
             content.addView(status, params(10))
             if (extras.childCount > 0) content.addView(extras, params(14))
-            val window = AlertDialog.Builder(activity).setCustomTitle(titleBar(title)).setView(scroll(content))
+            val window = PovAlertBuilder(activity).setCustomTitle(titleBar(title)).setView(scroll(content))
                 .setPositiveButton(positive, null).setNegativeButton(if (back != null) L10n.tr(R.string.t_back, "Back") else L10n.tr(R.string.t_cancel, "Cancel"), null).create()
             window.setCanceledOnTouchOutside(false)
             dialog = window
@@ -495,6 +524,14 @@ internal class AccountDialogs(
             LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(16) })
     }
     private fun scroll(view: View) = ScrollView(activity).apply { addView(view) }
+    private fun android.text.SpannableStringBuilder.bold(text: String, scale: Float) {
+        val start = length; append(text)
+        setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, length, 0)
+        setSpan(android.text.style.RelativeSizeSpan(scale), start, length, 0)
+        setSpan(android.text.style.ForegroundColorSpan(Color.WHITE), start, length, 0)
+        if (scale > 1.5f) setSpan(android.text.style.TypefaceSpan("monospace"), start, length, 0)
+    }
+
     private fun label(text: String, size: Int, color: Int) = TextView(activity).apply { this.text = text; textSize = size.toFloat(); setTextColor(color); setLineSpacing(dp(2).toFloat(), 1f) }
     private fun params(top: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()

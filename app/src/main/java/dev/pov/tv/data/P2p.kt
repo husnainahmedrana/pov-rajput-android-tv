@@ -138,6 +138,11 @@ object P2pEngine {
     private var base: String? = null
     private var token: String = ""
     private var runningCacheMb = 0
+    private var runningVpn = ""
+    /** Whether the running engine goes through the viewer's VPN (the player's "VPN" badge). */
+    @Volatile var throughVpn = false; private set
+    /** What playing says when the VPN for P2P doesn't connect (the engine refuses to go without it). */
+    const val VPN_DOWN = "Your VPN for P2P isn't connecting, so P2P stays off. Check it in Settings → Sources → P2P streaming."
 
     fun init(context: Context) { if (app == null) app = context.applicationContext }
 
@@ -146,9 +151,10 @@ object P2pEngine {
 
     @Synchronized private fun ensure(cacheMb: Int): String {
         val running = process
-        if (running != null && running.isAlive && base != null && runningCacheMb == cacheMb) return base!!
-        stop()
         val context = checkNotNull(app) { "P2P engine not ready." }
+        val vpn = P2pVpn.engineLine(SecureStore(context))
+        if (running != null && running.isAlive && base != null && runningCacheMb == cacheMb && runningVpn == vpn) return base!!
+        stop()
         val exe = File(context.applicationInfo.nativeLibraryDir, "libnabriop2p.so")
         check(exe.exists()) { "This build has no P2P engine." }
         token = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -161,23 +167,28 @@ object P2pEngine {
         }
         val started = builder.start()
         val writer = started.outputStream.bufferedWriter()
-        writer.write(token + "\n"); writer.flush()
+        writer.write(token + "\n" + vpn + "\n"); writer.flush()
         // Its log goes to logcat; an undrained pipe would stall it.
         Thread({ runCatching { started.errorStream.bufferedReader().forEachLine { Log.d(TAG, it) } } }, "p2p-log").apply { isDaemon = true }.start()
         val first = java.util.concurrent.FutureTask { started.inputStream.bufferedReader().readLine() }
         Thread(first, "p2p-start").apply { isDaemon = true }.start()
-        val line = try { first.get(10, TimeUnit.SECONDS) } catch (error: Exception) { started.destroy(); throw IllegalStateException("The P2P engine didn't start.", error) }
+        // A WireGuard config whose server name must be looked up first can take a few seconds more.
+        val line = try { first.get(20, TimeUnit.SECONDS) } catch (error: Exception) { started.destroy(); throw IllegalStateException("The P2P engine didn't start.", error) }
+        line.orEmpty().trim().removePrefix("vpn error: ").takeIf { it != line.orEmpty().trim() }?.let { problem ->
+            started.destroy(); throw IllegalStateException("VPN for P2P: $problem")
+        }
         val address = Regex("^listening (127\\.0\\.0\\.1:\\d+)$").find(line.orEmpty().trim())?.groupValues?.get(1)
         if (address == null) { started.destroy(); throw IllegalStateException("The P2P engine didn't start: ${line.orEmpty().take(120)}") }
-        process = started; stdin = writer; base = "http://$address"; runningCacheMb = cacheMb
-        Log.i(TAG, "engine started on $address, cache $cacheMb MB")
+        process = started; stdin = writer; base = "http://$address"; runningCacheMb = cacheMb; runningVpn = vpn
+        throughVpn = !vpn.startsWith("vpn none")
+        Log.i(TAG, "engine started on $address, cache $cacheMb MB${if (throughVpn) ", through the VPN" else ""}")
         return base!!
     }
 
     @Synchronized fun stop() {
         runCatching { stdin?.close() }
         process?.let { p -> if (!p.waitFor(1, TimeUnit.SECONDS)) p.destroy() }
-        process = null; stdin = null; base = null
+        process = null; stdin = null; base = null; runningVpn = ""; throughVpn = false
     }
 
     private fun dnsServers(context: Context): List<String> = runCatching {
@@ -217,6 +228,7 @@ object P2pEngine {
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Source preparation cancelled.")
         check(code == 200) {
             if (code == 504) "No peers sent this torrent's details in time. Try a link with more seeders."
+            else if (code == 503) VPN_DOWN
             else answer.optString("error").ifBlank { "The P2P engine couldn't add this torrent ($code)." }
         }
         val files = answer.optJSONArray("files") ?: JSONArray()
@@ -245,7 +257,7 @@ object P2pEngine {
         ensure(cacheMb)
         val (code, answer) = call("POST", "/add", JSONObject().put("hash", hash).put("wait_ms", 45_000), timeoutMs = 60_000)
         check(code == 200) {
-            if (code == 504) "No peers sent this torrent's details in time." else answer.optString("error").ifBlank { "The P2P engine couldn't add this torrent ($code)." }
+            if (code == 504) "No peers sent this torrent's details in time." else if (code == 503) VPN_DOWN else answer.optString("error").ifBlank { "The P2P engine couldn't add this torrent ($code)." }
         }
         val files = answer.optJSONArray("files") ?: JSONArray()
         check((0 until files.length()).any { files.optJSONObject(it)?.optLong("index") == index.toLong() }) { "The torrent no longer has that file." }
@@ -260,6 +272,16 @@ object P2pEngine {
         check(code == 200) { "seeder counts failed ($code)" }
         val counts = answer.optJSONObject("counts") ?: return emptyMap()
         return counts.keys().asSequence().associateWith { counts.optJSONObject(it)?.optInt("seeders") ?: 0 }
+    }
+
+    /** The VPN for P2P as the engine sees it: up, and the address peers see. [recheck] asks again now (up to ~20 s). */
+    class VpnStatus(val kind: String, val up: Boolean, val exitIp: String, val error: String)
+
+    fun vpnStatus(cacheMb: Int, recheck: Boolean): VpnStatus {
+        ensure(cacheMb)
+        val (code, answer) = call("GET", "/vpn" + if (recheck) "?check=1" else "", timeoutMs = 35_000)
+        check(code == 200) { "The P2P engine didn't answer ($code)." }
+        return VpnStatus(answer.optString("kind"), answer.optBoolean("up"), answer.optString("exit_ip"), answer.optString("error"))
     }
 
     /** Peers and speed for the status line; null when the engine isn't running or doesn't know the torrent. */

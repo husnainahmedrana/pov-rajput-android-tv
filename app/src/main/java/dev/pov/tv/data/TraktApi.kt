@@ -487,7 +487,7 @@ class TraktApi internal constructor(
         /** Nabrio's registered Trakt application (public identifier, not a secret). */
         const val CLIENT_ID = "JWc74ppobTF-CD0hkGSkCvzj2PSUaqpeAXBrvSmX0tM"
         /** Must match the app's settings on Trakt; sent with token refreshes. */
-        private const val REDIRECT_URI = "https://nabrio.rajput.cc/trakt/callback"
+        private const val REDIRECT_URI = "https://nabrio.app/trakt/callback"
         private val APP_VERSION get() = dev.pov.tv.BuildConfig.VERSION_NAME
         private const val PAGE = 100
         private const val PLAYING = "/sync/playback/"

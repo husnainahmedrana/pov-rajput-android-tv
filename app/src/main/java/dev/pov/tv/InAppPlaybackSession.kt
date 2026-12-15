@@ -92,6 +92,9 @@ object InAppPlaybackSession {
     private var pendingSubtitles: (() -> Unit)? = null
     const val WYZIE_KEY = "subtitles.wyzie_key"
     const val SUBDL_KEY = "subtitles.subdl_key"
+    /** The viewer's own OpenSubtitles.com account (VIP members get far more downloads a day). */
+    const val OPENSUBTITLES_USER = "subtitles.opensubtitles_user"
+    const val OPENSUBTITLES_PASSWORD = "subtitles.opensubtitles_password"
     var debridService: String? = null
     /** The add-on whose own badge shows for this video (PenguPlay), when it has one. */
     var sourceAddon: String? = null
@@ -1032,13 +1035,16 @@ object InAppPlaybackSession {
         val fallbacks = SubtitlePreferences(app).withFallback(wanted).toList()
         val candidates = if (extrasOnly) listOf(wanted) else fallbacks.takeWhile { dev.pov.tv.data.ExternalSubtitles.iso3(it) !in embedded }
         val playing = sourceUrl; val fileName = mediaName; val key = secureStore.get(WYZIE_KEY); val subdlKey = secureStore.get(SUBDL_KEY)
+        val osLogin = secureStore.get(OPENSUBTITLES_USER).takeIf { it.isNotBlank() }?.let { it to secureStore.get(OPENSUBTITLES_PASSWORD) }
+        val osApi = dev.pov.tv.data.OpenSubtitlesApi.forApp()
         val subtitleCache = java.io.File(app.cacheDir, "subtitles")
         val attached = streamSubtitles
         Thread {
             val finder = dev.pov.tv.data.ExternalSubtitles(cacheDir = subtitleCache)
             val addons = subtitleAddons()
             val online = candidates.firstNotNullOfOrNull { language ->
-                runCatching { finder.find(media, language, fileName, key, subdlKey = subdlKey, addons = addons, attached = attached, builtIn = !extrasOnly) }.getOrNull()?.takeIf { it.isNotEmpty() }
+                runCatching { finder.find(media, language, fileName, key, subdlKey = subdlKey, addons = addons, attached = attached, builtIn = !extrasOnly,
+                    openSubtitlesApi = osApi, openSubtitlesLogin = osLogin) }.getOrNull()?.takeIf { it.isNotEmpty() }
             }.orEmpty()
             val found = if (headerBound && online.isNotEmpty()) finder.localCopies(online, java.io.File(subtitleCache, "local")) else online
             handler.post {

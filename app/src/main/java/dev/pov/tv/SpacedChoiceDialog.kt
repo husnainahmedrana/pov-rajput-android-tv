@@ -49,7 +49,7 @@ internal object SpacedChoiceDialog {
             buttons.addView(other, LinearLayout.LayoutParams(-2, -2))
             buttons.addView(main, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
         }
-        dialog = AlertDialog.Builder(activity).setTitle(title).setMessage(message).setView(buttons).create()
+        dialog = PovAlertBuilder(activity).setTitle(title).setMessage(message).setView(buttons).create()
         dialog.setOnShowListener {
             main.requestFocus()
             // Side by side only when both buttons fit (a car tablet or small screen got them cut off): otherwise stacked.

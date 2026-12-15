@@ -45,7 +45,7 @@ internal class ApiKeyDialog(
             addView(input, LinearLayout.LayoutParams(-1, -2))
             addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = inset / 2 })
         }
-        val window = AlertDialog.Builder(activity).setTitle(L10n.tr(R.string.t_x_api_key, "%1\$s API key", service))
+        val window = PovAlertBuilder(activity).setTitle(L10n.tr(R.string.t_x_api_key, "%1\$s API key", service))
             .setView(ScrollView(activity).apply { addView(content) })
             .setPositiveButton(L10n.tr(R.string.t_save, "Save"), null).setNegativeButton(L10n.tr(R.string.t_cancel, "Cancel"), null).create()
         dialog = window
