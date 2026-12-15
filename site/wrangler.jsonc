@@ -1,5 +1,5 @@
-// nabrio.rajput.cc: the Nabrio website (formerly POV Rajput), static files served by Cloudflare (free plan).
-// pov.rajput.cc still answers and redirects to nabrio.rajput.cc (src/index.js), so old links keep working.
+// nabrio.app: the Nabrio website (formerly POV Rajput), static files served by Cloudflare (free plan). It also
+// forwards the account server paths to pov-backup. nabrio.rajput.cc, pov.rajput.cc and www.nabrio.app redirect here.
 // Deploy: npx wrangler deploy   (short links like /tv and /phone are in public/_redirects)
 {
   "name": "pov-site",
@@ -9,6 +9,10 @@
   "workers_dev": false,
   "routes": [
     { "pattern": "nabrio.rajput.cc", "custom_domain": true },
-    { "pattern": "pov.rajput.cc", "custom_domain": true }
-  ]
+    { "pattern": "pov.rajput.cc", "custom_domain": true },
+    { "pattern": "nabrio.app", "custom_domain": true },
+    { "pattern": "www.nabrio.app", "custom_domain": true }
+  ],
+  // The account and phone-link server (Worker pov-backup), reached at nabrio.app/v1/…, /link, /go and /l/….
+  "services": [{ "binding": "BACKUP", "service": "pov-backup" }]
 }

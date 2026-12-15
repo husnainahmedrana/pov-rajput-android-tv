@@ -10,7 +10,7 @@ import re
 import sys
 import urllib.request
 
-SITE = "https://nabrio.rajput.cc"
+SITE = "https://nabrio.app"
 LOGO = f"{SITE}/img/nabrio-icon.png"
 LIMIT = 4096  # Discord embed description limit
 

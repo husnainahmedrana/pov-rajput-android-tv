@@ -15,7 +15,7 @@
 
 ![Flix home: a living backdrop, rotating feature and Top 10 shelves](docs/screenshots/tv-home.jpg)
 
-**[⬇ Download the latest APK](https://github.com/husnainahmedrana/pov-rajput-android-tv/releases/latest)** · <img src="docs/downloader.png" alt="Downloader" width="16" height="16" align="top"> Downloader codes: **TV `9523728`** · **Phone `9284921`** · **[Website](https://nabrio.rajput.cc)** · **[Discord](https://discord.gg/dr7PauYM3y)** · [Setup guide](docs/OFFCLOUD.md) · [Release notes](docs/RELEASE_NOTES.md) · [Build and release](docs/BUILD_AND_RELEASE.md)
+**[⬇ Download the latest APK](https://github.com/husnainahmedrana/pov-rajput-android-tv/releases/latest)** · <img src="docs/downloader.png" alt="Downloader" width="16" height="16" align="top"> Downloader codes: **TV `9523728`** · **Phone `9284921`** · **[Website](https://nabrio.app)** · **[Discord](https://discord.gg/dr7PauYM3y)** · [Setup guide](docs/OFFCLOUD.md) · [Release notes](docs/RELEASE_NOTES.md) · [Build and release](docs/BUILD_AND_RELEASE.md)
 
 This is **Rajput's Android TV edition**, forked from [MM-482/pov-android-tv](https://github.com/MM-482/pov-android-tv). The original Android TV port was created by **Mark Mateo**, based on the original POV Kodi add-on by **[kodifitzwell](https://github.com/kodifitzwell/repo)**. Their work, attribution and GPL-3.0 license are preserved.
 
@@ -162,7 +162,7 @@ Choose your main tracking service in **Settings → Tracking**. Press Connect, s
 
 ## Feedback
 
-Found a bug or have an idea? Use **[bug.rajput.cc](https://bug.rajput.cc)** or **[feature.rajput.cc](https://feature.rajput.cc)**, also in the app under **Settings → About**. For help, chat and release news, join the **[Nabrio Discord](https://discord.gg/dr7PauYM3y)**. No account is needed and your email is optional (only for a reply). A bug report opened from the app fills in the app version, device and Android version, shown on the form so you can change or clear it.
+Found a bug or have an idea? Use **[bug.nabrio.app](https://bug.nabrio.app)** or **[feature.nabrio.app](https://feature.nabrio.app)**, also in the app under **Settings → About**. For help, chat and release news, join the **[Nabrio Discord](https://discord.gg/dr7PauYM3y)**. No account is needed and your email is optional (only for a reply). A bug report opened from the app fills in the app version, device and Android version, shown on the form so you can change or clear it.
 
 ## Updates
 
@@ -171,7 +171,7 @@ Found a bug or have an idea? Use **[bug.rajput.cc](https://bug.rajput.cc)** or *
 ## Privacy
 
 - API keys (Offcloud, TorBox, TMDB), your Easynews login (sent only to easynews.com), WeTrakr tokens and source-provider addresses are entered on your device and encrypted with Android Keystore. The app ships Nabrio's public WeTrakr, Trakt and Simkl Client IDs (no client secrets); requests made with your sign-in count against your own WeTrakr or Simkl quota.
-- With a Nabrio account, backups go to backup.rajput.cc (or your own server). Credentials are end-to-end encrypted; settings and local watch progress are encrypted with a key the server holds, and your email is kept to send codes. See [server/backup](server/backup).
+- With a Nabrio account, backups go to nabrio.app (or your own server). Credentials are end-to-end encrypted; settings and local watch progress are encrypted with a key the server holds, and your email is kept to send codes. See [server/backup](server/backup).
 - Nothing personal is included in the repository or release APKs.
 - The microphone is used only while the voice-search screen is open.
 

@@ -38,10 +38,15 @@ CREATE TABLE IF NOT EXISTS resets (
 CREATE TABLE IF NOT EXISTS links (
   id TEXT PRIMARY KEY,
   payload TEXT NOT NULL DEFAULT '',
-  expires INTEGER NOT NULL
+  expires INTEGER NOT NULL,
+  -- For phones that can't scan: a short code typed at /go, the TV's public key it unlocks, and the page mode.
+  code TEXT,
+  tvkey TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT ''
 );
+CREATE UNIQUE INDEX IF NOT EXISTS links_code ON links (code);
 
--- Feature requests and bug reports from feature.rajput.cc / bug.rajput.cc. Also emailed to FEEDBACK_TO (a secret).
+-- Feature requests and bug reports from feature./bug.nabrio.app (and the older feature./bug.rajput.cc). Also emailed to FEEDBACK_TO (a secret).
 CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,             -- feature | bug

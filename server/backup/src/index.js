@@ -62,7 +62,9 @@ async function route(request, env) {
     return Response.redirect(env.SOURCE_URL || "https://github.com/husnainahmedrana/pov-rajput-android-tv", 302);
   }
   // feature.rajput.cc and bug.rajput.cc: the forms people use to reach the developer.
-  const feedbackKind = { [env.FEATURE_HOST || "feature.rajput.cc"]: "feature", [env.BUG_HOST || "bug.rajput.cc"]: "bug" }[url.hostname];
+  // (the rajput.cc names stay for older app versions; nabrio.app is the app's own domain since 0.4.39)
+  const feedbackKind = { [env.FEATURE_HOST || "feature.rajput.cc"]: "feature", [env.BUG_HOST || "bug.rajput.cc"]: "bug",
+    "feature.nabrio.app": "feature", "bug.nabrio.app": "bug" }[url.hostname];
   if (feedbackKind) {
     if (method === "GET" && path === "/") return feedbackPage(feedbackKind);
     if (method === "POST" && path === "/submit") { await limit(request, env, path); return submitFeedback(request, env, feedbackKind); }
@@ -70,10 +72,13 @@ async function route(request, env) {
   }
   if (method === "GET" && path === "/") return landing(env);
   if (method === "GET" && /^\/l\/[A-Za-z0-9_-]{22}$/.test(path)) return linkPage();
+  if (method === "GET" && (path === "/link" || path === "/go")) return goPage();
 
   await limit(request, env, path);
 
-  if (method === "POST" && path === "/v1/link") return createLink(env);
+  if (method === "POST" && path === "/v1/link") return createLink(request, env);
+  const codeMatch = path.match(/^\/v1\/code\/([A-Za-z0-9-]{4,12})$/);
+  if (codeMatch && method === "GET") return readCode(env, codeMatch[1]);
   const linkMatch = path.match(/^\/v1\/link\/([A-Za-z0-9_-]{22})$/);
   if (linkMatch && method === "GET") return readLink(env, linkMatch[1]);
   if (linkMatch && method === "POST") return fillLink(request, env, linkMatch[1]);
@@ -190,20 +195,20 @@ async function sendCode(env, email, id, purpose) {
     "INSERT INTO codes (id, purpose, code_hash, sent, expires, attempts) VALUES (?1, ?2, ?3, ?4, ?5, 0) " +
     "ON CONFLICT(id, purpose) DO UPDATE SET code_hash = ?3, sent = ?4, expires = ?5, attempts = 0"
   ).bind(id, purpose, await sha256(`${purpose}:${code}`), now, now + CODE_TTL).run();
-  const subject = purpose === "signup" ? `${code} is your POV Rajput code` : `${code} is your POV Rajput password reset code`;
-  const intro = purpose === "signup" ? "Enter this code in POV Rajput to finish creating your account:"
-    : "Someone (hopefully you) asked to reset the password of your POV Rajput account. Enter this code in the app:";
+  const subject = purpose === "signup" ? `${code} is your Nabrio code` : `${code} is your Nabrio password reset code`;
+  const intro = purpose === "signup" ? "Enter this code in Nabrio to finish creating your account:"
+    : "Someone (hopefully you) asked to reset the password of your Nabrio account. Enter this code in the app:";
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
     body: JSON.stringify({
-      from: env.MAIL_FROM || "POV Rajput <no-reply@rajput.cc>",
+      from: env.MAIL_FROM || "Nabrio <no-reply@nabrio.app>",
       to: [email],
       subject,
-      text: `${intro}\n\n${code}\n\nThe code works for 15 minutes. If you did not ask for it, you can ignore this email.\n\nPOV Rajput · pov.rajput.cc`,
+      text: `${intro}\n\n${code}\n\nThe code works for 15 minutes. If you did not ask for it, you can ignore this email.\n\nNabrio · nabrio.app`,
       html: `<p>${intro}</p><p style="font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace">${code}</p>` +
         `<p style="color:#666">The code works for 15 minutes. If you did not ask for it, you can ignore this email.</p>` +
-        `<p style="color:#999;font-size:12px">POV Rajput · <a href="https://pov.rajput.cc" style="color:#999">pov.rajput.cc</a></p>`,
+        `<p style="color:#999;font-size:12px">Nabrio · <a href="https://nabrio.app" style="color:#999">nabrio.app</a></p>`,
     }),
   });
   if (!response.ok) {
@@ -293,7 +298,7 @@ async function resetCode(env, body) {
   const email = normalEmail(body.email);
   const id = await accountId(email);
   if (!await env.DB.prepare("SELECT 1 FROM accounts WHERE id = ?").bind(id).first()) {
-    fail(404, "There is no POV Rajput account with this email.");
+    fail(404, "There is no Nabrio account with this email.");
   }
   await sendCode(env, email, id, "reset");
   return json({ ok: true });
@@ -304,7 +309,7 @@ async function resetVerify(env, body) {
   const email = normalEmail(body.email);
   const id = await accountId(email);
   const row = await env.DB.prepare("SELECT * FROM accounts WHERE id = ?").bind(id).first();
-  if (!row) fail(404, "There is no POV Rajput account with this email.");
+  if (!row) fail(404, "There is no Nabrio account with this email.");
   await checkCode(env, id, "reset", body.code);
   const resetToken = randomToken(24);
   await env.DB.prepare("INSERT INTO resets (token_hash, id, expires) VALUES (?, ?, ?)")
@@ -351,10 +356,51 @@ async function remove(env, body) {
 
 // ---------- phone sign-in relay ----------
 
-async function createLink(env) {
+// Letters and digits that can't be mixed up when read off a TV (no 0/O, 1/I/L, U/V).
+const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTWXYZ";
+function shortCode() {
+  const raw = crypto.getRandomValues(new Uint8Array(16));
+  let code = "";
+  for (const b of raw) {
+    if (b >= 232) continue; // 232 = 8 * 29: keeps every letter equally likely
+    code += CODE_ALPHABET[b % 29];
+    if (code.length === 8) return code;
+  }
+  return shortCode();
+}
+
+// A TV that sends its public key also gets a short code (8 characters, ~39 bits), for phones that type instead of
+// scan. The key is public; a phone that fetches it shows a 4-digit check number the TV also shows, so a key swapped
+// on the way would be noticed.
+async function createLink(request, env) {
+  const body = await readBody(request).catch(() => ({}));
   const id = randomToken(16);
-  await env.DB.prepare("INSERT INTO links (id, payload, expires) VALUES (?, '', ?)").bind(id, Date.now() + LINK_TTL).run();
-  return json({ id, expires_in: LINK_TTL / 1000 });
+  const tvkey = String(body.key || "");
+  const mode = ["", "addon", "vpn"].includes(body.mode) ? body.mode : "";
+  if (!/^[A-Za-z0-9_-]{86,88}$/.test(tvkey)) {
+    await env.DB.prepare("INSERT INTO links (id, payload, expires) VALUES (?, '', ?)").bind(id, Date.now() + LINK_TTL).run();
+    return json({ id, expires_in: LINK_TTL / 1000 });
+  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = shortCode();
+    try {
+      await env.DB.prepare("INSERT INTO links (id, payload, expires, code, tvkey, mode) VALUES (?, '', ?, ?, ?, ?)")
+        .bind(id, Date.now() + LINK_TTL, code, tvkey, mode).run();
+      return json({ id, code, expires_in: LINK_TTL / 1000 });
+    } catch (error) {
+      if (!String(error).includes("UNIQUE")) throw error;
+    }
+  }
+  fail(503, "Please try again.");
+}
+
+async function readCode(env, typed) {
+  const code = typed.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const row = code.length === 8
+    ? await env.DB.prepare("SELECT id, tvkey, mode, payload, expires FROM links WHERE code = ?").bind(code).first()
+    : null;
+  if (!row || row.expires < Date.now() || row.payload) fail(404, "That code isn't valid. Check it on your TV, or make a new one there.");
+  return json({ id: row.id, key: row.tvkey, mode: row.mode });
 }
 
 async function readLink(env, id) {
@@ -406,7 +452,7 @@ async function submitFeedback(request, env, kind) {
       method: "POST",
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({
-        from: env.FEEDBACK_FROM || "POV Rajput feedback <no-reply@rajput.cc>",
+        from: env.FEEDBACK_FROM || "Nabrio feedback <no-reply@nabrio.app>",
         to: [env.FEEDBACK_TO],
         ...(email ? { reply_to: email } : {}),
         subject: `[POV ${label} #${number}] ${title}`,
@@ -424,12 +470,12 @@ function feedbackPage(kind) {
   const bug = kind === "bug";
   const page = FEEDBACK_PAGE
     .replaceAll("{{TITLE}}", bug ? "Report a bug" : "Request a feature")
-    .replaceAll("{{INTRO}}", bug ? "Something not working in POV Rajput? Tell us what happened and we'll look into it."
-      : "Have an idea that would make POV Rajput better? Tell us about it.")
+    .replaceAll("{{INTRO}}", bug ? "Something not working in Nabrio? Tell us what happened and we'll look into it."
+      : "Have an idea that would make Nabrio better? Tell us about it.")
     .replaceAll("{{TITLE_HINT}}", bug ? "e.g. Subtitles stop after skipping ahead" : "e.g. Sort my add-ons by name")
     .replaceAll("{{BODY_LABEL}}", bug ? "What happened, and how can we see it too?" : "What would you like, and why?")
     .replaceAll("{{BODY_HINT}}", bug ? "What you did, what you expected, and what happened instead." : "Describe the feature and how you'd use it.")
-    .replaceAll("{{OTHER}}", bug ? `<a href="https://feature.rajput.cc">Request a feature instead</a>` : `<a href="https://bug.rajput.cc">Report a bug instead</a>`);
+    .replaceAll("{{OTHER}}", bug ? `<a href="https://feature.nabrio.app">Request a feature instead</a>` : `<a href="https://bug.nabrio.app">Report a bug instead</a>`);
   return new Response(page, {
     headers: {
       "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
@@ -440,7 +486,7 @@ function feedbackPage(kind) {
 
 // The app opens this page with ?app=<version · device · Android version>; it is shown on the form before sending.
 const FEEDBACK_PAGE = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{TITLE}} · POV Rajput</title>
+<title>{{TITLE}} · Nabrio</title>
 <style>
 body{font:16px/1.45 system-ui,sans-serif;margin:0;background:#141414;color:#eee}
 main{max-width:560px;margin:0 auto;padding:28px 16px 40px}
@@ -469,7 +515,7 @@ footer{margin-top:28px;font-size:13px;color:#777}
 <button id="s" type="submit">Send</button>
 </form>
 <div id="status" role="status"></div>
-<footer>POV Rajput · <a href="https://pov.rajput.cc">pov.rajput.cc</a> · {{OTHER}}</footer>
+<footer>Nabrio · <a href="https://nabrio.app">nabrio.app</a> · {{OTHER}}</footer>
 </main>
 <script>
 const app = new URLSearchParams(location.search).get("app");
@@ -498,8 +544,8 @@ document.getElementById("f").addEventListener("submit", async (event) => {
 function landing(env) {
   const repo = env.SOURCE_URL || "https://github.com/husnainahmedrana/pov-rajput-android-tv";
   return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>POV Rajput backup</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 16px;background:#141414;color:#eee}a{color:#7cc4ff}</style>
-<h1>POV Rajput backup</h1><p>This server keeps encrypted backups for the POV Rajput app. Debrid keys, add-ons and logins are encrypted on your device before they are sent, and this server cannot open them.</p>
+<title>Nabrio backup</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 16px;background:#141414;color:#eee}a{color:#7cc4ff}</style>
+<h1>Nabrio backup</h1><p>This server keeps encrypted backups for the Nabrio app. Debrid keys, add-ons and logins are encrypted on your device before they are sent, and this server cannot open them.</p>
 <p>The code is open source: <a href="${repo}">${repo}</a></p>`, { headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
@@ -514,10 +560,64 @@ function linkPage() {
   });
 }
 
+function goPage() {
+  return new Response(GO_PAGE, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'",
+    },
+  });
+}
+
+// /link (also /go): for phones that can't scan the TV's QR code. The code from the TV opens the same page the QR would.
+const GO_PAGE = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Enter your TV's code</title>
+<style>
+body{font:16px/1.45 system-ui,sans-serif;margin:0;background:#141414;color:#eee}
+main{max-width:420px;margin:0 auto;padding:28px 16px}
+h1{font-size:22px;margin:0 0 6px}p{color:#aaa;margin:0 0 18px}
+input{box-sizing:border-box;width:100%;padding:14px;font-size:26px;letter-spacing:4px;text-align:center;text-transform:uppercase;border-radius:10px;border:1px solid #444;background:#1f1f1f;color:#fff;font-family:ui-monospace,monospace}
+button{margin-top:18px;width:100%;padding:13px;font-size:16px;font-weight:600;border:0;border-radius:10px;background:#e50914;color:#fff}
+button:disabled{opacity:.5}
+#status{margin-top:16px;min-height:22px}.bad{color:#ff8a80}
+</style>
+<main>
+<h1>Enter the code from your TV</h1>
+<p>It's shown under the QR code, like K7M4-QX9P.</p>
+<form id="f"><input id="c" maxlength="12" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX" required autofocus>
+<button id="b" type="submit">Continue</button></form>
+<div id="status" role="status"></div>
+</main>
+<script>
+const s = document.getElementById("status");
+const input = document.getElementById("c");
+const preset = new URLSearchParams(location.search).get("c");
+if (preset) input.value = preset;
+input.addEventListener("input", () => {
+  const raw = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  input.value = raw.length > 4 ? raw.slice(0, 4) + "-" + raw.slice(4) : raw;
+});
+document.getElementById("f").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.getElementById("b"); button.disabled = true; s.textContent = ""; s.className = "";
+  try {
+    const response = await fetch("/v1/code/" + encodeURIComponent(input.value.trim()));
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "That code didn't work.");
+    const query = new URLSearchParams({ via: "code" });
+    if (result.mode) query.set("m", result.mode);
+    location.replace("/l/" + result.id + "?" + query + "#" + result.key);
+  } catch (error) { s.textContent = error.message || String(error); s.className = "bad"; button.disabled = false; }
+});
+</script>
+</html>`;
+
 // The TV's public key is in the URL #fragment, which browsers never send to the server. The phone encrypts the email
 // and password to it (ECDH P-256 + HKDF-SHA256 + AES-GCM), so this server only relays text it cannot open.
 const LINK_PAGE = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>POV Rajput on your TV</title>
+<title>Nabrio on your TV</title>
 <style>
 body{font:16px/1.45 system-ui,sans-serif;margin:0;background:#141414;color:#eee}
 main{max-width:420px;margin:0 auto;padding:28px 16px}
@@ -531,8 +631,8 @@ button:disabled{opacity:.5}
 #status{margin-top:16px;min-height:22px}.ok{color:#46d369}.bad{color:#ff8a80}
 </style>
 <main>
-<h1 id="h">POV Rajput on your TV</h1>
-<p id="i">Type your POV Rajput email and password here. They are encrypted on this phone for your TV only.</p>
+<h1 id="h">Nabrio on your TV</h1>
+<p id="i">Type your Nabrio email and password here. They are encrypted on this phone for your TV only.</p>
 <form id="f">
 <div id="signin">
 <label for="e">Email</label><input id="e" type="email" autocomplete="username" required>
@@ -543,6 +643,12 @@ button:disabled{opacity:.5}
 <div class="hint">Copy it from the add-on's setup page ("Copy install URL" or "Copy manifest").</div>
 <label for="n">Name (optional)</label><input id="n" maxlength="60" placeholder="Leave empty to use the add-on's own name">
 </div>
+<div id="vpn" hidden>
+<label for="cf">WireGuard config file</label><input id="cf" type="file" accept=".conf,text/plain">
+<label for="c">Or paste it</label><textarea id="c" rows="9" maxlength="16000" placeholder="[Interface]&#10;PrivateKey = …&#10;&#10;[Peer]&#10;…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+<div class="hint">Get it from your VPN's website (WireGuard, manual setup). Make a separate config for each device.</div>
+</div>
+<div id="check" hidden class="hint" style="font-size:15px;color:#ddd;margin-top:18px">Your TV should show the check number <b id="cn" style="font-size:20px;letter-spacing:2px"></b>. If it doesn't, don't send: close this page and make a new code on the TV.</div>
 <button id="b" type="submit">Send to TV</button>
 </form>
 <div id="status" role="status"></div>
@@ -555,14 +661,35 @@ const unb64u = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_
 const id = location.pathname.split("/").pop();
 const tvKey = location.hash.slice(1);
 // ?m=addon: the TV is adding a source provider, so the page asks for an add-on link instead of a sign-in.
-const addonMode = new URLSearchParams(location.search).get("m") === "addon";
+const mode = new URLSearchParams(location.search).get("m");
+const addonMode = mode === "addon";
+// ?m=vpn: the TV is setting up its VPN for P2P, so the page takes a WireGuard config.
+const vpnMode = mode === "vpn";
+if (vpnMode) {
+  document.title = "VPN config for your TV";
+  document.getElementById("h").textContent = "Send a VPN config to your TV";
+  document.getElementById("i").textContent = "Open or paste your WireGuard config. It holds a private key, so it is encrypted on this phone for your TV only.";
+  document.getElementById("signin").remove();
+  document.getElementById("vpn").hidden = false;
+  document.getElementById("cf").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (file) document.getElementById("c").value = (await file.text()).slice(0, 16000);
+  });
+}
 if (addonMode) {
-  document.title = "Add an add-on to POV Rajput";
+  document.title = "Add an add-on to Nabrio";
   document.getElementById("h").textContent = "Add an add-on to your TV";
   document.getElementById("i").textContent = "Paste the add-on's install link here. It is encrypted on this phone for your TV only, so it can hold your debrid key safely.";
   document.getElementById("signin").remove();
   document.getElementById("addon").hidden = false;
   document.getElementById("u").required = true;
+}
+// Opened from a typed code (/go): show the check number the TV also shows.
+if (new URLSearchParams(location.search).get("via") === "code" && crypto.subtle && tvKey) {
+  crypto.subtle.digest("SHA-256", unb64u(tvKey)).then((h) => {
+    document.getElementById("cn").textContent = String(new DataView(h).getUint32(0) % 10000).padStart(4, "0");
+    document.getElementById("check").hidden = false;
+  });
 }
 if (!crypto.subtle || !/^[A-Za-z0-9_-]{80,100}$/.test(tvKey)) { say("Scan the QR code on your TV again.", "bad"); document.getElementById("b").disabled = true; }
 document.getElementById("f").addEventListener("submit", async (event) => {
@@ -577,7 +704,11 @@ document.getElementById("f").addEventListener("submit", async (event) => {
       hkdf, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     let message;
-    if (addonMode) {
+    if (vpnMode) {
+      const conf = document.getElementById("c").value.trim();
+      if (!/\\[Interface\\]/i.test(conf) || !/\\[Peer\\]/i.test(conf)) throw new Error("That isn't a WireGuard config: it needs [Interface] and [Peer].");
+      message = { conf };
+    } else if (addonMode) {
       const link = document.getElementById("u").value.trim();
       if (!/^(https?|stremio):\\/\\/\\S+$/i.test(link)) throw new Error("Paste a link that starts with https:// or stremio://");
       message = { url: link, name: document.getElementById("n").value.trim() };
@@ -589,7 +720,8 @@ document.getElementById("f").addEventListener("submit", async (event) => {
       body: JSON.stringify({ payload: b64u(pub) + "." + b64u(iv) + "." + b64u(sealed) }) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Could not reach the TV.");
-    if (!addonMode) document.getElementById("p").value = "";
+    if (!addonMode && !vpnMode) document.getElementById("p").value = "";
+    if (vpnMode) document.getElementById("c").value = "";
     say("Sent. Look at your TV.", "ok");
   } catch (error) { say(error.message || String(error), "bad"); button.disabled = false; }
 });
