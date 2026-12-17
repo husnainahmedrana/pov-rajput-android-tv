@@ -48,8 +48,10 @@ class ProgressiveSearchTest {
             if (step.answered == 2) slow.countDown()
             false
         }
-        assertEquals(listOf(1, 2, 3), steps.map { it.answered })
-        assertEquals(listOf("Add-on 3"), steps[1].waiting)
+        // First a step naming every source before any answers, then one per answer.
+        assertEquals(listOf(0, 1, 2, 3), steps.map { it.answered })
+        assertEquals(listOf("Add-on 1", "Add-on 2", "Add-on 3"), steps[0].waiting)
+        assertEquals(listOf("Add-on 3"), steps[2].waiting)
         assertTrue(steps.last().finished)
         assertEquals(3, result.items.size)
     }

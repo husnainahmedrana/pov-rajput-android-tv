@@ -13,7 +13,7 @@
     <string name="us_other_failed">%1$d couldn\'t play</string>
     <string name="us_worked">%1$d%% worked</string>
     <string name="us_pieces">%1$s pieces</string>
-    <string name="us_best_speed">best %1$d Mbit/s</string>
+    <string name="us_best_speed">best %1$d Mbps</string>
     <string name="us_rescued">%1$d filled in as backup</string>
     <string name="us_missing_share">%1$s missing</string>
     <string name="us_reset">Reset stats</string>

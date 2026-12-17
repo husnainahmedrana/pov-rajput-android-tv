@@ -13,7 +13,7 @@
     <string name="us_other_failed">%1$d nicht abspielbar</string>
     <string name="us_worked">%1$d%% liefen</string>
     <string name="us_pieces">%1$s Teile</string>
-    <string name="us_best_speed">bestens %1$d Mbit/s</string>
+    <string name="us_best_speed">bestens %1$d Mbps</string>
     <string name="us_rescued">%1$d als Backup ergänzt</string>
     <string name="us_missing_share">%1$s fehlen</string>
     <string name="us_reset">Statistik zurücksetzen</string>

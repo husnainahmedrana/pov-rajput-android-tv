@@ -27,6 +27,27 @@ class OpenSubtitlesApiTest {
     }
 
     @Test
+    fun usedUpDownloadsAreToldOnceAndNotAskedAgainToday() {
+        OpenSubtitlesApi.resetUsage()
+        val told = mutableListOf<Boolean>()
+        OpenSubtitlesApi.onUsedUp = { told += it }
+        var downloads = 0
+        val api = OpenSubtitlesApi("key", "Nabrio v1") { _, _, _, _ -> downloads++; 406 to """{"message":"You have downloaded your allowed 5 subtitles"}""" }
+        try {
+            assertTrue(runCatching { api.download(1) }.isFailure)
+            assertTrue(api.usedUp(null))
+            assertTrue(runCatching { api.download(2) }.isFailure)
+            assertEquals(1, downloads)
+            assertEquals(listOf(false), told)
+            // An account has its own allowance: still asked.
+            val session = OpenSubtitlesApi.Session("t", "https://api.opensubtitles.com/api/v1", 20, false)
+            assertTrue(!api.usedUp(session))
+        } finally { OpenSubtitlesApi.onUsedUp = null; OpenSubtitlesApi.resetUsage() }
+        // Resets at the next midnight UTC.
+        assertEquals(86_400_000L * 2, OpenSubtitlesApi.nextMidnightUtc(86_400_000L + 5))
+    }
+
+    @Test
     fun episodesAskByShowSeasonAndEpisode() {
         var url = ""
         val api = OpenSubtitlesApi("key", "Nabrio v1") { _, u, _, _ -> url = u; 200 to """{"data":[]}""" }

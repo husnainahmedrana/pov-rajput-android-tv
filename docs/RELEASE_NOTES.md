@@ -1,16 +1,29 @@
-# Nabrio 0.4.39
+# Nabrio 0.4.40
 
-**VPN for P2P, subtitles for brand-new films, and Nabrio's new home: nabrio.app.**
+**Faster starts, subtitles without pausing, download speed in the player and a TorBox CDN choice.**
 
 ## New
 
-- **VPN for P2P:** use your own VPN for P2P only. WireGuard (recommended) or SOCKS5, in Settings → Sources → P2P streaming. If the VPN doesn't connect, P2P doesn't play.
-- **OpenSubtitles.com:** new films get subtitles even before other sources have them. Sign in with your OpenSubtitles.com account in Settings → Accounts → Subtitle services; with VIP it becomes your main subtitle source.
-- **Can't scan the QR code?** Every "use your phone" screen also shows a short code to type at nabrio.app/link.
-- **nabrio.app:** the website, phone link page and bug and feature forms moved to nabrio.app. Old links keep working.
+- **Download speed in the player:** see how fast the video loads and how many seconds are ready. On by default; Settings → Playback.
+- **Debrid stats:** each service's cached share and response speed, in Settings → Sources (below MediaFlow Proxy).
+- **TorBox CDN:** pick TorBox's server, or test them all and use the fastest.
+- **Season packs switch:** show or hide whole-season releases in the link list.
+- **Up to 8 connections per video,** for far or slow servers.
+- **Crash report:** if Nabrio closes unexpectedly, a screen lets you send us a report.
+
+## Improved
+
+- **Debrid and direct links start faster.**
+- **Faster seeking** in large MKV files, Usenet included.
+- **Subtitles from OpenSubtitles and add-ons** appear without pausing the video.
+- **Links your device can play come first;** VC-1, MPEG-2 and Hi10P files it can't play go lower.
+- **Links show as each indexer answers,** and you can play one while the search continues.
+- **P2P** starts faster and shows its logo in the player's Streams panel.
 
 ## Fixed
 
-- **Search:** Back leaves the search box again, without moving to the mic first.
-- **Home:** no longer freezes while settings sync from another device.
-- **Dialogs:** buttons are no longer cut off on tall dialogs, and phone link screens fit on the TV.
+- **A down indexer** no longer holds up every search.
+- **Subtitles:** your language is picked when a file also has forced subtitles in another language.
+- **TorBox:** fixed a crash while playing on some TVs.
+- **Seek previews** are off by default on 32-bit and low-memory devices, where they could make Nabrio close mid-film. You can still turn them on.
+- **OpenSubtitles** tells you once when the day's free downloads are used up.

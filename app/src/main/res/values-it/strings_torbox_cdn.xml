@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_torbox_cdn">CDN di TorBox</string>
+    <string name="t_torbox_cdn_hint">Da dove TorBox invia i tuoi video</string>
+    <string name="t_cdn_unavailable">Impossibile caricare l\'elenco CDN di TorBox. Riprova tra un momento.</string>
+    <string name="t_cdn_automatic">Automatico (sceglie TorBox)</string>
+    <string name="t_cdn_automatic_hint">TorBox sceglie un server per ogni download</string>
+    <string name="t_cdn_no_answer">nessuna risposta</string>
+    <string name="t_cdn_now">TorBox ora invia i video da %1$s</string>
+    <string name="t_cdn_not_taken">TorBox non ha accettato questa scelta. Non è stato cambiato nulla.</string>
+    <string name="t_cdn_test_all">Prova tutte e usa la più veloce</string>
+    <string name="t_cdn_test_all_hint">Scarica qualche MB da ogni regione su questo dispositivo, poi passa alla più veloce</string>
+    <string name="t_cdn_testing_start">avvio…</string>
+    <string name="t_cdn_testing">prova di %1$s…</string>
+    <string name="t_cdn_already_fastest">%1$s è già la più veloce</string>
+    <string name="t_cdn_regions">Regioni</string>
+    <string name="t_cdn_in_use">in uso</string>
+    <string name="t_cdn_closest">più vicina</string>
+    <string name="t_cdn_note">Cambia l\'impostazione CDN del tuo account TorBox, come Impostazioni su torbox.app, quindi vale in ogni app con cui usi TorBox.</string>
+</resources>

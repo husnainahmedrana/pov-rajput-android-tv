@@ -785,10 +785,19 @@ class PlayerActivity : Activity() {
         override fun run() {
             if (stopped) return
             view.postDelayed(this, 1_000)
+            // The speed counter, read once a second: the speed line shows it, and Debrid stats keep it while the
+            // player is filling its buffer (once the buffer is full it isn't downloading, so that time isn't counted).
+            val tickAt = android.os.SystemClock.elapsedRealtime()
+            PlaybackSpeed.sample(tickAt)
+            player?.let { exo ->
+                // A finished fill's average speed is Debrid stats' speed (topping up only shows the video's bitrate).
+                PlaybackSpeed.track(tickAt, exo.isLoading, loadedMs(exo))?.let(dev.pov.tv.data.DebridStats::speed)
+            }
             val label = view.findViewById<TextView>(R.id.pov_p2p_stats) ?: return
             val space = view.findViewById<View>(R.id.pov_p2p_stats_space)
             fun hide() { label.visibility = View.GONE; space?.visibility = View.GONE }
-            val hash = dev.pov.tv.data.P2pEngine.ADDRESS.find(InAppPlaybackSession.sourceUrl)?.groupValues?.get(1) ?: return hide()
+            val hash = dev.pov.tv.data.P2pEngine.ADDRESS.find(InAppPlaybackSession.sourceUrl)?.groupValues?.get(1)
+                ?: return showSpeed(label, space, ::hide)
             if (p2pStatsBusy) return
             p2pStatsBusy = true
             uiScope.launch {
@@ -814,6 +823,24 @@ class PlayerActivity : Activity() {
             }
         }
     }
+
+    /**
+     * Show download speed (Settings → Playback, on by default): an arrow and how fast the video arrives, in the P2P
+     * line's place (the player's logos already say where it comes from). With the read-ahead full the player isn't
+     * downloading: a check mark, the seconds loaded and the last speed it had instead of 0. Usenet over two or more news providers adds each one's share.
+     */
+    private fun showSpeed(label: TextView, space: View?, hide: () -> Unit) {
+        if (!PlaybackSpeed.shown(dev.pov.tv.data.SecureStore(this))) return hide()
+        val exo = player ?: return hide()
+        label.setCompoundDrawablesRelative(null, null, null, null)
+        label.text = PlaybackSpeed.line(PlaybackSpeed.latest, loadedMs(exo)?.let { it / 1000 },
+            { getString(R.string.t_speed_seconds_loaded, it.toInt()) }, { getString(R.string.t_speed_filled_at, it) }) ?: return
+        label.visibility = View.VISIBLE; space?.visibility = View.VISIBLE
+    }
+
+    /** How far the player has loaded past the picture now showing (ms), null when not known. */
+    private fun loadedMs(exo: Player): Long? =
+        if (exo.duration > 0 && exo.bufferedPosition >= exo.currentPosition) exo.bufferedPosition - exo.currentPosition else null
 
     private val endTimeTicker = object : Runnable {
         override fun run() { updateEndTime(); if (!stopped) view.postDelayed(this, 15_000) }
@@ -1006,9 +1033,10 @@ class PlayerActivity : Activity() {
     /** The Audio and Subtitles buttons show the chosen track's flag beside their icons (none for subtitles off). */
     private fun updateTrackFlags() {
         val tracks = player?.currentTracks ?: return
-        fun chosen(type: Int): String? = tracks.groups.firstOrNull { it.type == type && it.isSelected }?.let { group ->
+        fun chosenTrack(type: Int): String? = tracks.groups.firstOrNull { it.type == type && it.isSelected }?.let { group ->
             (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it).language }
         }
+        fun chosen(type: Int): String? = if (type == C.TRACK_TYPE_TEXT) InAppPlaybackSession.overlayFormat()?.language ?: chosenTrack(type) else chosenTrack(type)
         val marks = TrackFlagIcon.markFor(chosen(C.TRACK_TYPE_AUDIO)) to TrackFlagIcon.markFor(chosen(C.TRACK_TYPE_TEXT))
         if (marks == trackMarks) return
         trackMarks = marks
@@ -1084,7 +1112,8 @@ class PlayerActivity : Activity() {
     private fun streamInfo(): PlayerStreamInfo {
         val video = playingFormat(C.TRACK_TYPE_VIDEO)
         val audio = playingFormat(C.TRACK_TYPE_AUDIO)
-        val subtitle = player?.currentTracks?.groups?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        val drawn = InAppPlaybackSession.overlayFormat()
+        val subtitle = drawn ?: player?.currentTracks?.groups?.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
             ?.let { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
         // The source: the add-on, indexer or news provider names behind the link, then the debrid service.
         val names = InAppPlaybackSession.sourceAddon.orEmpty().split('|').map(String::trim).filter(String::isNotBlank)
@@ -1092,7 +1121,7 @@ class PlayerActivity : Activity() {
         val source = PlayerStreamInfo.sourceLabel(names).ifBlank { intent.getStringExtra("source_name").orEmpty() }
         return PlayerStreamInfo(source = source, engine = if (InAppPlaybackSession.usingMpv) "mpv" else "ExoPlayer",
             fileName = InAppPlaybackSession.mediaName, sizeBytes = InAppPlaybackSession.mediaSize, video = video, audio = audio,
-            subtitle = subtitle, subtitleAdded = subtitle?.id.orEmpty().startsWith("pov-sub:") || subtitle?.id.orEmpty().contains(":pov-sub:"),
+            subtitle = subtitle, subtitleAdded = drawn != null || subtitle?.id.orEmpty().startsWith("pov-sub:") || subtitle?.id.orEmpty().contains(":pov-sub:"),
             durationMs = player?.duration ?: C.TIME_UNSET, videoDecoder = InAppPlaybackSession.videoDecoder, audioDecoder = InAppPlaybackSession.audioDecoder)
     }
 
@@ -1320,7 +1349,13 @@ class PlayerActivity : Activity() {
         else -> getString(R.string.t_the_video_stream_stopped_unexpectedly_even)
     }
 
-    private fun trackChoices(exo: Player) = TRACK_TYPES.flatMap { PlayerTrackOptions.choices(exo.currentTracks, exo.trackSelectionParameters, it) }
+    private fun trackChoices(exo: Player) = TRACK_TYPES.flatMap { trackChoices(exo, it) }
+
+    /** [type]'s menu choices; subtitles include the ones Nabrio draws itself. */
+    private fun trackChoices(exo: Player, type: Int): List<PlayerTrackChoice> {
+        val choices = PlayerTrackOptions.choices(exo.currentTracks, exo.trackSelectionParameters, type)
+        return if (type == C.TRACK_TYPE_TEXT) PlayerTrackOptions.withAdded(choices, InAppPlaybackSession.overlayChoices()) else choices
+    }
 
     /** One sheet for both: Audio and Subtitles side by side, opened with [type]'s column focused. */
     private fun showTracks(type: Int) {
@@ -1331,9 +1366,12 @@ class PlayerActivity : Activity() {
         val title = if (type == C.TRACK_TYPE_TEXT) getString(R.string.t_subtitles) else getString(R.string.t_audio)
         val loading = exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_BUFFERING
         val columns = TRACK_TYPES.filter { it == type }.ifEmpty { listOf(C.TRACK_TYPE_AUDIO) }.map { trackType ->
-            val choices = PlayerTrackOptions.choices(exo.currentTracks, exo.trackSelectionParameters, trackType)
+            val choices = trackChoices(exo, trackType)
             val rows = choices.map { choice -> PlayerSheetChoice(choice.label, choice.checked, selectable = choice.selectable) {
-                if (player === exo && !stopped) {
+                if (player === exo && !stopped && choice.kind == TrackChoiceKind.ADDED) InAppPlaybackSession.chooseOverlay(choice.index)
+                else if (player === exo && !stopped) {
+                    // One of the file's own (or Automatic / Off): Nabrio's drawn subtitle goes off first.
+                    if (trackType == C.TRACK_TYPE_TEXT) InAppPlaybackSession.chooseOverlay(-1)
                     val stillAvailable = choice.kind != TrackChoiceKind.TRACK || exo.currentTracks.groups.any {
                         it.mediaTrackGroup == choice.group && choice.index in 0 until it.length && it.isTrackSupported(choice.index)
                     }
@@ -1344,8 +1382,11 @@ class PlayerActivity : Activity() {
             } }
             val menuRows = if (trackType == C.TRACK_TYPE_TEXT) rows + PlayerSheetChoice(getString(R.string.t_subtitle_sync_x, SubtitleSync.label())) { showSubtitleSync() } +
                 PlayerSheetChoice(getString(R.string.t_subtitle_style)) { showSubtitleStyle() } else rows + PlayerSheetChoice(getString(R.string.t_volume_boost_x, boostLabel())) { showBoost() }
+            // A subtitle from OpenSubtitles.com's API in the list: their required credit under it (only then).
+            val description = PlayerTrackOptions.description(choices, trackType, loading)
+            val credit = trackType == C.TRACK_TYPE_TEXT && choices.any { it.label.contains(dev.pov.tv.data.OpenSubtitlesApi.SOURCE) }
             PlayerSheetColumn(if (trackType == C.TRACK_TYPE_AUDIO) getString(R.string.t_audio) else getString(R.string.t_subtitles),
-                PlayerTrackOptions.description(choices, trackType, loading), menuRows)
+                if (credit) listOf(description, getString(R.string.opensubtitles_credit)).filter { it.isNotBlank() }.joinToString("\n") else description, menuRows)
         }
         showSheet(title, "", columns, 0)
         activeTrackType = type
@@ -1563,13 +1604,15 @@ class PlayerActivity : Activity() {
                 // The link now playing goes first (once), the rest keep their order.
                 val nowPlaying = links.firstOrNull(::isPlaying)
                 val ordered = listOfNotNull(nowPlaying) + links.filter { it !== nowPlaying }.take(STREAMS_SHOWN)
+                val p2pOn = dev.pov.tv.data.P2p.enabled(dev.pov.tv.data.SecureStore(this@PlayerActivity))
                 val entries = ordered.map { source ->
                     val name = SourceBadges.name(source)
                     val current = source === nowPlaying
                     // Only the badges, the release name and the source's own name, as in the source list.
                     StreamsPanel.Entry(source.provider.split(" + ").map(String::trim).filter(String::isNotBlank).ifEmpty { listOf(getString(R.string.t_other)) }, PlayerSheetChoice(name.ifBlank { source.title }, detail = SourceBadges.origin(source),
                         badges = SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true),
-                        logos = PlaybackDebrid.rowLogos(source, checkOnPlay, proxy).first,
+                        // P2P's logo too, as in the link list, on torrents that would play over P2P.
+                        logos = PlaybackDebrid.withP2p(source, PlaybackDebrid.rowLogos(source, checkOnPlay, proxy).first, p2pOn),
                         fadedLogos = PlaybackDebrid.rowLogos(source, checkOnPlay, proxy).second, playing = current,
                         hold = PlaybackDebrid.choices(source, checkOnPlay).takeIf { it.isNotEmpty() }?.let { services -> { pickDebrid(media, source, services) } }) {
                         if (!current) pickStream(media, source)
@@ -1655,6 +1698,8 @@ class PlayerActivity : Activity() {
             .putExtra("stream_subtitles", dev.pov.tv.data.StreamSubtitle.toJson((ready.source ?: source).subtitles))
             // The playing link's logos: an add-on's own (and the service behind it), or the scraper that found the torrent.
             .putExtra("source_addon", (ready.source ?: source).let { played -> if (played.directUrl.isNotEmpty()) PlaybackDebrid.tag(played) else played.scraper })
+            .putExtra("source_provider", (ready.source ?: source).provider)
+            .putExtra("pressed_at", android.os.SystemClock.elapsedRealtime())
         observedError = null
         streamStarting = true; p2pStart = null
         // A link picked in the Streams panel becomes the title's Last played (its next episode plays the same release).

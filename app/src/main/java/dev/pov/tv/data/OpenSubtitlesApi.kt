@@ -70,11 +70,20 @@ internal class OpenSubtitlesApi(
             .map { it.first }
     }
 
+    /** Whether today's downloads (for this account, or without one) are known to be used up; nothing is asked until they reset. */
+    fun usedUp(session: Session?): Boolean = (usedUpUntil[quotaKey(session)] ?: 0L) > System.currentTimeMillis()
+
     /** A short-lived address of the subtitle file (SubRip). Uses one download from the quota. */
     fun download(fileId: Long, session: Session? = null): String {
+        if (usedUp(session)) throw IllegalStateException("Today's OpenSubtitles downloads are used up.")
         val (code, text) = http("POST", (session?.base ?: API) + "/download", headers(session), JSONObject().put("file_id", fileId).toString())
-        // 406: the day's downloads are used up (they reset at midnight UTC).
-        if (code == 406) throw IllegalStateException("Today's OpenSubtitles downloads are used up.")
+        // 406: the day's downloads are used up (they reset at midnight UTC). Not asked again until then; the viewer is
+        // told once, and without an account asked to sign in (OpenSubtitles' terms: the 5 free ones aren't a quota to rely on).
+        if (code == 406) {
+            usedUpUntil[quotaKey(session)] = nextMidnightUtc(System.currentTimeMillis())
+            runCatching { onUsedUp?.invoke(session != null) }
+            throw IllegalStateException("Today's OpenSubtitles downloads are used up.")
+        }
         check(code in 200..299) { "OpenSubtitles download failed ($code)." }
         return JSONObject(text).getString("link")
     }
@@ -89,6 +98,17 @@ internal class OpenSubtitlesApi(
         private const val SESSION_MS = 23 * 60 * 60 * 1000L
         private val sessions = java.util.concurrent.ConcurrentHashMap<String, Pair<Session, Long>>()
         private val refused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** Until when downloads are used up, by quota (signed in, or this IP without an account). */
+        private val usedUpUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private fun quotaKey(session: Session?) = if (session == null) "anonymous" else "account:${session.base}"
+        /** Told once when a day's downloads run out ([signedIn]: the viewer's own account's); set by the app. */
+        @Volatile var onUsedUp: ((signedIn: Boolean) -> Unit)? = null
+        /** The source name its subtitles carry in the player's list, which the credit line looks for. */
+        const val SOURCE = "OpenSubtitles.com"
+
+        internal fun nextMidnightUtc(now: Long): Long = (now / DAY_MS + 1) * DAY_MS
+        private const val DAY_MS = 24 * 60 * 60 * 1000L
+        internal fun resetUsage() = usedUpUntil.clear()
 
         /** Nabrio's own API key (from the build, -PpovOpenSubtitlesKey); without one OpenSubtitles.com is skipped. */
         fun forApp() = OpenSubtitlesApi(dev.pov.tv.BuildConfig.OPENSUBTITLES_KEY,

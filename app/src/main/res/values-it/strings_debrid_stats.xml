@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_title">Statistiche debrid</string>
+    <string name="ds_row_hint">Riproduzioni, tempi di avvio, velocità, tempo di visione e link in cache per ogni servizio</string>
+    <string name="ds_nothing_yet_hint">Compare dopo aver cercato o riprodotto link debrid</string>
+    <string name="ds_tile_plays">Riproduzioni</string>
+    <string name="ds_tile_start">Avvio medio</string>
+    <string name="ds_tile_speed">Velocità media</string>
+    <string name="ds_tile_hits">In cache</string>
+    <string name="ds_award_quickest">Avvio più rapido</string>
+    <string name="ds_award_watched">Più visto</string>
+    <string name="ds_plays">%1$d riproduzioni</string>
+    <string name="ds_legend_not_cached">Non in cache</string>
+    <string name="ds_legend_dead">File rimosso</string>
+    <string name="ds_legend_error">Errore del servizio</string>
+    <string name="ds_legend_slow">Troppo lento</string>
+    <string name="ds_start_line">Avvio: %1$s in media, %2$s il più rapido</string>
+    <string name="ds_speed_line">Velocità: %1$s in media, %2$s massima</string>
+    <string name="ds_watch_line">Visto: %1$s</string>
+    <string name="ds_hits_line">In cache: %1$d di %2$d link controllati (%3$d%%)</string>
+    <string name="ds_api_line">API: %1$d ms in media, %2$d%% senza risposta</string>
+    <string name="ds_compare_start">Tempo di avvio</string>
+    <string name="ds_compare_hits">Percentuale in cache</string>
+    <string name="ds_compare_watch">Tempo di visione</string>
+    <string name="ds_compare_api">Risposta API</string>
+    <string name="ds_reset_confirm">Cancellare tutte le statistiche debrid su questo dispositivo?</string>
+</resources>

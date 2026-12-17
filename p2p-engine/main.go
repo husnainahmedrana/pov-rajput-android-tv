@@ -329,11 +329,28 @@ func (e *engine) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	ahead := e.ahead
 	if v, _ := strconv.ParseInt(os.Getenv("P2P_AHEAD_MB"), 10, 64); v > 0 {
-		ahead = v << 20
+		reader.SetReadahead(v << 20)
+	} else {
+		// Small window first: from where the player starts reading (the start, or after a seek) only startAhead is
+		// asked for, so every peer's speed goes to the bytes the picture needs; it grows by twice what was read,
+		// back to the full window within the first seconds of playback.
+		reader.SetReadaheadFunc(func(c torrent.ReadaheadContext) int64 {
+			return rampedAhead(c.CurrentPos-c.ContiguousReadStartPos, ahead)
+		})
 	}
-	reader.SetReadahead(ahead)
 	w.Header().Set("Accept-Ranges", "bytes")
 	http.ServeContent(w, r, r.PathValue("name"), time.Time{}, trackedReader{reader, a, index})
+}
+
+// The read-ahead at the start of a stretch of reading.
+const startAhead = 4 << 20
+
+// The read-ahead after read bytes of one stretch: startAhead, growing by twice what was read, at most full.
+func rampedAhead(read, full int64) int64 {
+	if full <= startAhead {
+		return full
+	}
+	return min(full, startAhead+2*max(read, 0))
 }
 
 // Peers and download speed, for the app's status line.

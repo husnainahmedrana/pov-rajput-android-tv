@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_speed_seconds_loaded">%1$d s carregados</string>
+    <string name="t_show_download_speed">Mostrar velocidade de download</string>
+    <string name="t_show_download_speed_hint">A que velocidade chega o vídeo (debrid, Usenet, add-ons), junto aos controlos do leitor. O P2P mostra sempre a sua.</string>
+    <string name="t_speed_filled_at">carregado a %1$s</string>
+</resources>

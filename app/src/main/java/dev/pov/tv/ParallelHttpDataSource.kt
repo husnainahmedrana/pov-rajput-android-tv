@@ -62,7 +62,11 @@ internal class ParallelHttpDataSource(
         if (connections <= 1 || dataSpec.uri.host in singleHosts) canSwitch = false
         spec = dataSpec; consumed = 0
         active = single
-        return single.open(dataSpec)
+        // Start timing (logcat PovStart): each request the player makes while opening a file, and how long it took.
+        val asked = android.os.SystemClock.elapsedRealtime()
+        val length = single.open(dataSpec)
+        dev.pov.tv.DiagLog.i("PovStart") { "read at ${dataSpec.position}: answered in ${android.os.SystemClock.elapsedRealtime() - asked} ms" }
+        return length
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -94,7 +98,10 @@ internal class ParallelHttpDataSource(
     private fun switchToPieces() {
         canSwitch = false
         val from = spec ?: return
-        val parallel = Pieces(headers, connections, chunkSize, allocate)
+        // Memory: about (connections + 2) pieces are held, so more connections get smaller pieces (4 MB at 4, 2 MB at 8)
+        // and the total stays near 24 MB. A 32-bit app on a TV has little room: 8 × 4 MB pieces crashed the TCL (2026-12-17).
+        val pieceBytes = minOf(chunkSize, maxOf(1 shl 20, (16 shl 20) / connections.coerceAtLeast(1)))
+        val parallel = Pieces(headers, connections, pieceBytes, allocate)
         listeners.forEach(parallel::addTransferListener)
         val opened = try { parallel.openOrNull(from.subrange(consumed)) } catch (_: IOException) { null } catch (_: RuntimeException) { null }
         if (opened == null) {
@@ -129,6 +136,13 @@ internal class ParallelHttpDataSource(
         }
 
         private val live: MutableSet<HttpURLConnection> = Collections.synchronizedSet(HashSet())
+        /**
+         * Connections the server takes: starts at the setting and comes down when the server refuses one (HTTP 429 or
+         * 503, or a 403 while others are open), so "8" on a service that allows 4 runs on 4 instead of failing to 1.
+         */
+        @Volatile private var allowed = connections
+        private var running = 0
+        private val slots = Object()
         private val pieces = ArrayDeque<Piece>()
         private var pool: ExecutorService? = null
         @Volatile private var target = ""
@@ -171,7 +185,7 @@ internal class ParallelHttpDataSource(
         private fun schedule(recycled: ByteArray? = null) {
             var spare = recycled
             val executor = pool ?: return
-            while (!closed && pieces.size < connections + 2 && next < end) {
+            while (!closed && pieces.size < allowed + 2 && next < end) {
                 val size = minOf(chunkSize.toLong(), end - next).toInt()
                 val piece = Piece(next, size, spare ?: allocate(size))
                 spare = null
@@ -184,12 +198,18 @@ internal class ParallelHttpDataSource(
             var connection = first
             var attempts = 0
             while (!closed && piece.filled < piece.size) {
+                // Wait for a free connection within what the server allows.
+                synchronized(slots) {
+                    while (!closed && running >= allowed) try { slots.wait(500) } catch (_: InterruptedException) { return }
+                    running++
+                }
                 try {
                     val current = connection ?: request(target, piece.start + piece.filled, piece.start + piece.size - 1).first
                     connection = null
                     var reusable = false
                     try {
                         val status = current.responseCode
+                        if (refused(status)) throw Refused(status)
                         if (status != 206) throw IOException("The video server returned HTTP $status.")
                         val from = current.getHeaderField("Content-Range")?.substringAfter("bytes ")?.substringBefore('-')?.trim()?.toLongOrNull()
                         if (from != piece.start + piece.filled) throw IOException("The video server returned an unexpected byte range.")
@@ -203,6 +223,16 @@ internal class ParallelHttpDataSource(
                     } finally {
                         if (reusable) live -= current else disconnect(current)
                     }
+                } catch (error: Refused) {
+                    if (closed) return
+                    // Too many connections for this server: one fewer from now on, and this piece waits its turn.
+                    synchronized(slots) {
+                        val before = allowed
+                        allowed = maxOf(1, minOf(allowed, running) - 1)
+                        if (allowed < before) android.util.Log.i(TAG, "server refused a connection (HTTP ${error.status}): now ${allowed} at once")
+                    }
+                    if (allowed <= 1 && ++attempts >= 4) { piece.fail(error); return }
+                    try { Thread.sleep(300) } catch (_: InterruptedException) { return }
                 } catch (error: IOException) {
                     if (closed) return
                     android.util.Log.w(TAG, "piece at ${piece.start} stopped at ${piece.filled}/${piece.size} (attempt ${attempts + 1}): ${error.javaClass.simpleName}")
@@ -211,9 +241,16 @@ internal class ParallelHttpDataSource(
                 } catch (_: RuntimeException) {
                     if (closed) return
                     if (++attempts >= 4) { piece.fail(IOException("The video connection failed.")); return }
+                } finally {
+                    synchronized(slots) { running--; slots.notifyAll() }
                 }
             }
         }
+
+        /** A server's "too many connections" answers. */
+        private fun refused(status: Int) = status == 429 || status == 503 || (status == 403 && running > 1)
+
+        private class Refused(val status: Int) : IOException("The video server refused another connection (HTTP $status).")
 
         private fun copy(input: InputStream, piece: Piece) {
             while (!closed && piece.filled < piece.size) {

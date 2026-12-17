@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_title">Debrid-Statistik</string>
+    <string name="ds_row_hint">Wiedergaben, Startzeiten, Geschwindigkeit, Sehdauer und Cache-Treffer je Dienst</string>
+    <string name="ds_nothing_yet_hint">Erscheint, sobald du Debrid-Links suchst oder abspielst</string>
+    <string name="ds_tile_plays">Wiedergaben</string>
+    <string name="ds_tile_start">Ø Start</string>
+    <string name="ds_tile_speed">Ø Geschwindigkeit</string>
+    <string name="ds_tile_hits">Cache-Treffer</string>
+    <string name="ds_award_quickest">Schnellster Start</string>
+    <string name="ds_award_watched">Am meisten gesehen</string>
+    <string name="ds_plays">%1$d Wiedergaben</string>
+    <string name="ds_legend_not_cached">Nicht im Cache</string>
+    <string name="ds_legend_dead">Datei weg</string>
+    <string name="ds_legend_error">Dienstfehler</string>
+    <string name="ds_legend_slow">Zu langsam</string>
+    <string name="ds_start_line">Start: %1$s im Schnitt, %2$s am schnellsten</string>
+    <string name="ds_speed_line">Geschwindigkeit: %1$s im Schnitt, %2$s maximal</string>
+    <string name="ds_watch_line">Gesehen: %1$s</string>
+    <string name="ds_hits_line">Im Cache: %1$d von %2$d geprüften Links (%3$d%%)</string>
+    <string name="ds_api_line">API: %1$d ms im Schnitt, %2$d%% ohne Antwort</string>
+    <string name="ds_compare_start">Startzeit</string>
+    <string name="ds_compare_hits">Cache-Trefferquote</string>
+    <string name="ds_compare_watch">Sehdauer</string>
+    <string name="ds_compare_api">API-Antwortzeit</string>
+    <string name="ds_reset_confirm">Alle Debrid-Statistiken auf diesem Gerät löschen?</string>
+</resources>

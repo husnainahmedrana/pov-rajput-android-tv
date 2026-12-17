@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 9 and older only: the crash screen's "Save to Download" button (asked for only when pressed). -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -21,7 +23,7 @@
         <!-- Settings → Playback → Play videos with: lists the video players on this device. -->
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="http" android:mimeType="video/*" /></intent>
     </queries>
-    <application android:allowBackup="false" android:largeHeap="true"
+    <application android:name=".NabrioApplication" android:allowBackup="false" android:largeHeap="true"
         android:fullBackupContent="@xml/backup_exclusions"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/pov_icon"
@@ -41,6 +43,7 @@
                 <action android:name="android.media.tv.action.PREVIEW_PROGRAM_BROWSABLE_DISABLED" />
             </intent-filter>
         </receiver>
+        <activity android:name=".CrashActivity" android:process=":crash" android:exported="false" android:excludeFromRecents="true" />
         <activity android:name=".UpdateActivity" android:exported="false" android:screenOrientation="${mainOrientation}" />
         <activity android:name=".PlayerActivity" android:exported="false" android:screenOrientation="${playerOrientation}"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode" />

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crash_title">%1$s closed because of an error</string>
+    <string name="crash_note">Send the report so it can be fixed. It holds only the error, the app version and your device model.</string>
+    <string name="crash_saved_x">Saved as %1$s</string>
+    <string name="crash_send">Send report</string>
+    <string name="crash_close">Close</string>
+    <string name="crash_sending">Sending…</string>
+    <string name="crash_sent">Sent, thank you!</string>
+    <string name="crash_sent_x">Sent, thank you! Report #%1$s</string>
+    <string name="crash_failed">Couldn\'t send it. Check the internet connection and try again.</string>
+    <string name="crash_save">Save to Download</string>
+</resources>

@@ -35,6 +35,11 @@ class SourceResolver internal constructor(
                         val fallback: Boolean = false,
                         /** For a fallback search: whether the links found without it are enough (by default, any at all). */
                         val enough: (List<SourceItem>) -> Boolean = { it.isNotEmpty() },
+                        /**
+                         * The search told how long it has (ms, 0 = no limit), so it can answer with what it has in time, and
+                         * handed a callback for the links found so far, shown before it is done; used over [search] when set.
+                         */
+                        val within: ((PlaybackIdentity, Long, (List<SourceItem>) -> Unit) -> List<SourceItem>)? = null,
                         val search: (PlaybackIdentity) -> List<SourceItem>)
 
     constructor(store: SecureStore, torbox: TorBoxApi) : this({ store.get("sources.endpoint") }, object : SourceTorBox {
@@ -67,6 +72,9 @@ class SourceResolver internal constructor(
                                      val stoppedEarly: Boolean = false)
 
     /** One step of a search: what has arrived so far, how many add-ons answered, and which are still being waited for. */
+    /** An arrival that is not an answer: a search reported the links it found so far. */
+    private val PARTIAL = -1
+
     internal data class SearchProgress(val items: List<SourceItem>, val answered: Int, val total: Int, val waiting: List<String>,
                                        val unavailable: List<String>, val finished: Boolean)
 
@@ -105,7 +113,11 @@ class SourceResolver internal constructor(
         val endpoints = providers.map { SourceProviders.endpoint(it.address) }
         val names = providers.map { it.name } + extras.map { it.name }
         val executor = java.util.concurrent.Executors.newFixedThreadPool(maxOf(1, names.size))
-        val done = java.util.concurrent.ExecutorCompletionService<Triple<Int, List<SourceItem>?, Long?>>(executor)
+        // Answers arrive here; a search that reports links before it is done ([IndexerSearch.within]) puts a wake-up
+        // here too (index [PARTIAL]), straight into the queue: every pool thread may be busy searching.
+        val arrivals = java.util.concurrent.LinkedBlockingQueue<java.util.concurrent.Future<Triple<Int, List<SourceItem>?, Long?>>>()
+        val done = java.util.concurrent.ExecutorCompletionService(executor, arrivals)
+        val partials = java.util.concurrent.ConcurrentLinkedQueue<Pair<Int, List<SourceItem>>>()
         val failures = mutableListOf<String>()
         var successful = 0
         // Kept per add-on so the combined list stays in the configured add-on order, whatever order they answer in.
@@ -145,9 +157,16 @@ class SourceResolver internal constructor(
                 // answer that arrives past its deadline is counted once, as late, and never also as a timing.
                 Triple(index, items, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
             } }
-            fun launch(offset: Int) { val extra = extras[offset]; done.submit {
+            fun launch(offset: Int) { val extra = extras[offset]
+                val deadline = deadlines[providers.size + offset]
+                val budget = if (deadline == Long.MAX_VALUE) 0L else (deadline - (System.nanoTime() - started) / 1_000_000).coerceAtLeast(1)
+                done.submit {
                 val began = System.nanoTime()
-                val items = try { extra.search(identity) }
+                val index = providers.size + offset
+                val items = try { extra.within?.invoke(identity, budget) { found ->
+                    partials += index to found
+                    arrivals += java.util.concurrent.FutureTask { Triple(PARTIAL, null as List<SourceItem>?, null as Long?) }.apply { run() }
+                } ?: extra.search(identity) }
                 catch (error: InterruptedException) { throw error }
                 catch (error: java.util.concurrent.CancellationException) { throw error }
                 catch (_: Exception) { null }
@@ -156,7 +175,11 @@ class SourceResolver internal constructor(
             // Fallback searches (Usenet indexers, when the viewer chose "only when nothing else is found") wait.
             val held = extras.indices.filter { extras[it].fallback }.toMutableList()
             extras.indices.filter { it !in held }.forEach(::launch)
+            // Named at once: "waiting for NinjaCentral, Usenet indexers…" from the start, not from the first answer.
+            fun announce() { progress?.invoke(SearchProgress(results(), names.size - pending.size - held.size, names.size,
+                pending.sorted().map { names[it] }.distinct(), failures.toList(), false)) }
             pending -= held.map { providers.size + it }.toSet()
+            announce()
             while (true) {
                 if (pending.isEmpty()) {
                     // Everything else is done. Not enough found (nothing, or nothing at the quality asked for): now ask the
@@ -166,7 +189,7 @@ class SourceResolver internal constructor(
                     val now = (System.nanoTime() - started) / 1_000_000
                     held.forEach { offset -> val index = providers.size + offset
                         pending += index; deadlines[index] = if (deadlines[index] == Long.MAX_VALUE) Long.MAX_VALUE else now + deadlines[index]; launch(offset) }
-                    held.clear()
+                    held.clear(); announce()
                 }
                 val elapsed = (System.nanoTime() - started) / 1_000_000
                 // Add-ons past their deadline stop being waited for; the rest keep going.
@@ -176,6 +199,24 @@ class SourceResolver internal constructor(
                 val next = (if (nearest == Long.MAX_VALUE) done.take() else done.poll(nearest - elapsed, java.util.concurrent.TimeUnit.MILLISECONDS)) ?: continue
                 val (index, found, answerMs) = try { next.get() }
                     catch (error: java.util.concurrent.ExecutionException) { throw (error.cause as? Exception ?: error) }
+                // Links a search found so far (each Usenet priority, each indexer as it answers): shown now; its full
+                // answer replaces them when it is done, and they stay even if it runs out of time.
+                if (index == PARTIAL) {
+                    var changed = false
+                    while (true) {
+                        val (at, so) = partials.poll() ?: break
+                        if (at !in pending) continue
+                        val shown = so.filter { kindOn(SourceKinds.of(it)) }
+                        answers[at] = shown; changed = true
+                        val fresh = shown.map { it.infoHash }.filter { it.isNotBlank() && checked.add(it) }.distinct()
+                        if (fresh.isNotEmpty()) checkCaches(services, fresh).forEach { result ->
+                            cachedOn[result.service]?.addAll(result.hashes); if (result.failed) failedServices += result.service
+                        }
+                    }
+                    if (changed && progress?.invoke(SearchProgress(results(), names.size - pending.size, names.size,
+                            pending.sorted().map { names[it] }.distinct(), failures.toList(), false)) == true) { stoppedEarly = true; break }
+                    continue
+                }
                 if (index !in pending) continue
                 pending -= index
                 // Reported here, once, only for an answer taken before its deadline; expired add-ons are reported
@@ -202,7 +243,8 @@ class SourceResolver internal constructor(
         // Add-ons that ran out of time, then those still being waited for when enough good links ended the search.
         expired.forEach { index -> timing?.invoke(timedAs(index), null) }
         val late = (expired + pending.sorted()).map { names[it] }
-        check(successful > 0) {
+        // A search that ran out of time still counts when it had shown links (see PARTIAL).
+        check(successful > 0 || answers.any { !it.isNullOrEmpty() }) {
             if (late.isNotEmpty() && failures.isEmpty()) L10n.tr(R.string.t_no_source_provider_answered_in_time, "No source provider answered in time. Try again, or raise the time limits in Settings.")
             else L10n.tr(R.string.t_the_enabled_source_providers_could_not, "The enabled source providers could not be reached. Try again or check source providers in Settings.")
         }
@@ -363,7 +405,8 @@ class SourceResolver internal constructor(
                 }
                 hits += found.map { it.lowercase(Locale.ROOT) }.filter { it in batch }
             }
-            return try {
+            val began = System.nanoTime()
+            val result = try {
                 if (batches.size == 1) check(batches.single()) else {
                     val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(batches.size, 4))
                     try {
@@ -375,6 +418,9 @@ class SourceResolver internal constructor(
                 CacheResult(service, hits.toSet(), false)
             } catch (error: InterruptedException) { throw error }
             catch (_: Exception) { CacheResult(service, hits.toSet(), true) }
+            // Debrid stats: the share of links it had cached, and how fast its API answered.
+            DebridStats.cacheCheck(service, hashes.size, result.hashes.size, (System.nanoTime() - began) / 1_000_000, result.failed)
+            return result
         }
         if (services.size < 2) return services.map(::probe)
         val executor = java.util.concurrent.Executors.newFixedThreadPool(services.size)
@@ -481,14 +527,19 @@ class SourceResolver internal constructor(
                 if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_cancelled, "Source preparation cancelled."))
                 if (service == RealDebridFilter.SERVICE && RealDebridFilter.refused(source)) continue
                 progress(index + 1, tries.size, service)
+                val began = System.nanoTime()
+                var unanswered = false
                 val prepared = try { api.prepare(service, source, identity) }
                     catch (error: InterruptedException) { throw error }
                     // A rejected key fails every link the same way; say so instead of trying the rest.
-                    catch (error: ApiException) { if (error.code == 401 || error.code == 403) throw error; null }
+                    catch (error: ApiException) { if (error.code == 401 || error.code == 403) throw error; unanswered = error.code == 0 || error.code >= 500; null }
                     // Real-Debrid is refusing every add on the account for a while: the other links would only be refused too.
                     catch (error: RealDebridPausedException) { throw error }
                     catch (_: IllegalStateException) { null }
-                if (prepared != null && prepared.files.isNotEmpty()) return prepared
+                // Debrid stats: these services only say whether a link is cached by trying it.
+                val hit = prepared != null && prepared.files.isNotEmpty()
+                DebridStats.cacheCheck(service, 1, if (hit) 1 else 0, (System.nanoTime() - began) / 1_000_000, unanswered)
+                if (hit) return prepared
             }
         }
         return null

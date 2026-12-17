@@ -90,10 +90,39 @@ object InAppPlaybackSession {
      * nobody had asked for; they are added when the viewer opens the subtitle menu instead ([addPendingSubtitles]).
      */
     private var pendingSubtitles: (() -> Unit)? = null
+    /** Online and add-on subtitles drawn by Nabrio over ExoPlayer's video, so adding one never reopens it (see OverlaySubtitles). */
+    private val overlay = OverlaySubtitles()
+    /** The lines last drawn from [overlay]; null makes the next tick draw again. */
+    private var overlayShown: List<androidx.media3.common.text.Cue>? = null
+    private val overlayTick = object : Runnable {
+        override fun run() {
+            val exo = player
+            if (exo == null || releasing || usingMpv || overlay.active == null) { clearOverlayView(); return }
+            val cues = overlay.cuesAt(exo.currentPosition)
+            if (cues != overlayShown) {
+                overlayShown = cues
+                targetView?.get()?.let { target -> target.subtitleView?.setCues(SubtitlePreferences(target.context).positionedCues(cues)) }
+            }
+            handler.postDelayed(this, OVERLAY_TICK_MS)
+        }
+    }
+
+    private fun clearOverlayView() {
+        handler.removeCallbacks(overlayTick)
+        if (!overlayShown.isNullOrEmpty()) targetView?.get()?.subtitleView?.setCues(emptyList())
+        overlayShown = null
+    }
+
+    private fun tickOverlay() { handler.removeCallbacks(overlayTick); overlayShown = null; handler.post(overlayTick) }
     const val WYZIE_KEY = "subtitles.wyzie_key"
+    /** How often Nabrio's own subtitle checks the position for the next line. */
+    private const val OVERLAY_TICK_MS = 80L
     const val SUBDL_KEY = "subtitles.subdl_key"
     /** The viewer's own OpenSubtitles.com account (VIP members get far more downloads a day). */
     const val OPENSUBTITLES_USER = "subtitles.opensubtitles_user"
+    /** A link to Easynews' own web streaming servers (members.easynews.com and its farms). */
+    internal fun isEasynewsWeb(address: String) = runCatching { java.net.URI(address).host.orEmpty().lowercase() }
+        .getOrDefault("").let { it == "easynews.com" || it.endsWith(".easynews.com") }
     const val OPENSUBTITLES_PASSWORD = "subtitles.opensubtitles_password"
     var debridService: String? = null
     /** The add-on whose own badge shows for this video (PenguPlay), when it has one. */
@@ -158,6 +187,8 @@ object InAppPlaybackSession {
             previous?.keepScreenOn = false
             targetView = WeakReference(view)
             SubtitlePreferences(view.context).applyTo(view)
+            // A new view: Nabrio's own subtitle is drawn on it from the next tick.
+            if (overlay.active != null && !usingMpv) tickOverlay()
             view.keepScreenOn = exo.isPlaying
             // Pending attachment can finish after Activity.onStart. Refresh controller scheduling
             // only after ownership is committed; same-target reentry below does not notify again.
@@ -252,6 +283,7 @@ object InAppPlaybackSession {
         dev.pov.tv.data.TorrentFiles.dir = java.io.File(app.filesDir, "torrents")
         dev.pov.tv.data.Torznab.capsFile = java.io.File(app.filesDir, "torznab-caps.json")
         dev.pov.tv.usenet.UsenetStats.file = java.io.File(app.filesDir, "usenet-stats.json")
+        dev.pov.tv.data.DebridStats.file = java.io.File(app.filesDir, "debrid-stats.json")
         dev.pov.tv.data.UnseekableHosts.file = java.io.File(app.filesDir, "unseekable-hosts.txt")
         history = PlaybackStore(app)
         secureStore = SecureStore(app)
@@ -299,13 +331,20 @@ object InAppPlaybackSession {
         playbackAccount = saved?.getString("playback_account") ?: intent.getStringExtra("playback_account")
         lastLinkSaved = false
         debridService = PlaybackDebrid.normalize(saved?.getString("debrid_service") ?: intent.getStringExtra("debrid_service"))
+        // Debrid stats: timed from when play was pressed (the app's link list or the Streams panel), else from now.
+        if (saved == null) dev.pov.tv.data.DebridStats.beginPlay(debridService, intent.getLongExtra("pressed_at", 0L))
         // The loading card's first line: Usenet links report their own steps; the rest name where the video comes from.
         if (saved == null) { if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) UsenetStartTimes.begin() else UsenetStartTimes.cancel() }
         PlaybackStatus.reset(if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) null
             // P2P: the engine on this device fetches from peers; the player updates this with peers and speed.
             else if (dev.pov.tv.data.P2pEngine.ADDRESS.matches(sourceUrl)) "Connecting to the swarm…"
+            // Easynews Web (its streaming servers); with Easynews NNTP on, UsenetDataSource then says "Easynews NNTP".
+            else if (isEasynewsWeb(sourceUrl)) L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews Web")
+            // A debrid link names its service; a direct add-on link names the add-on ("Connecting to PlavioHD").
             else L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s",
-                debridService?.let(dev.pov.tv.data.DebridServices::name) ?: L10n.tr(R.string.t_status_video_server, "the video server")))
+                debridService?.let(dev.pov.tv.data.DebridServices::name)
+                    ?: intent.getStringExtra("source_provider")?.trim()?.takeIf { it.isNotBlank() }?.take(40)
+                    ?: L10n.tr(R.string.t_status_video_server, "the video server")))
         sourceAddon = saved?.getString("source_addon") ?: intent.getStringExtra("source_addon")
         sourceOrigin = saved?.getString("source_origin") ?: intent.getStringExtra("source_origin").orEmpty()
         streamSubtitles = dev.pov.tv.data.StreamSubtitle.fromJson(intent.getStringExtra("stream_subtitles"))
@@ -316,7 +355,7 @@ object InAppPlaybackSession {
         latinAudioChecked = saved != null
         externalSubtitlesChecked = false
         pendingSubtitles = null
-        if (saved == null) addedSubtitles = emptyList()
+        if (saved == null) { addedSubtitles = emptyList(); overlay.reset(); clearOverlayView() }
         mediaName = intent.getStringExtra("media_name").orEmpty().take(4000)
         mediaSize = intent.getLongExtra("media_size", 0L).takeIf { it > 0 }
         identity = try { intent.getStringExtra("identity")?.let { PlaybackIdentity.fromJson(JSONObject(it)) } } catch (_: Exception) { null }
@@ -431,13 +470,21 @@ object InAppPlaybackSession {
             // Only the link's own host is noted; a proxy in between would otherwise hide every link it carries.
             noRanges = { if (!routed.proxied) dev.pov.tv.data.UnseekableHosts.learn(playing) })
         val playerSources = DefaultDataSource.Factory(application!!,
+                // What the player read while opening is kept, so a re-open (an online subtitle added) reads it from memory.
+                StartBytes.Factory(
+                // A bloated MKV seek index (a point for nearly every frame) is thinned to about one a second.
+                MkvCueThinning.Factory(
                 // MKVs that list their seek index only through a second seek head get it pointed at, or can't seek.
                 MkvChainedIndex.Factory(
                 // Easynews links get the saved login inside the player; it is never in the link or the intent.
                 EasynewsRoutingDataSource.Factory(fast, { if (easynewsSingle) 1 else dev.pov.tv.data.Easynews.connections(secureStore) },
                     usenet = { address -> UsenetPlayback.session(address, secureStore, application?.cacheDir) { note -> UsenetLog.i("failure: $note") } }) { dev.pov.tv.data.Easynews.credentials(secureStore)?.let { (user, password) ->
-                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } }))
-        val mediaSources = DefaultMediaSourceFactory(playerSources)
+                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } }))))
+        // Every byte the player gets is counted for Show download speed (Settings → Playback).
+        PlaybackSpeed.reset()
+        // Debrid and direct files keep their opening bytes; Usenet has its own memory budget, so nothing is kept for it.
+        StartBytes.reset(if (dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url)
+        val mediaSources = DefaultMediaSourceFactory(PlaybackSpeed.counting(playerSources))
             // A Usenet link already found unplayable fails straight away instead of being asked three more times.
             .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long =
@@ -449,7 +496,7 @@ object InAppPlaybackSession {
         mpvServer?.close(); mpvServer = null
         if (usingMpv) {
             val name = mediaName.substringBefore(" · ").lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { title }
-            mpvServer = try { LocalStreamServer(playerSources, Uri.parse(routed.url), name) { android.util.Log.i("PovMpv", it) } }
+            mpvServer = try { LocalStreamServer(PlaybackSpeed.counting(playerSources), Uri.parse(routed.url), name) { android.util.Log.i("PovMpv", it) } }
                 catch (failure: Exception) { android.util.Log.w("PovMpv", "local server failed", failure); usingMpv = false; null }
         }
         // Eligible before the build (back buffer is fixed at construction): TV, positively http/https, not live,
@@ -497,7 +544,10 @@ object InAppPlaybackSession {
             override fun onEvents(player: Player, events: Player.Events) {
                 // PlayerView has received onCues before this batched callback. Apply custom
                 // text positions last so embedded cue regions cannot restore the old location.
-                if (isCurrent(exo) && events.contains(Player.EVENT_CUES)) {
+                // Nabrio's own subtitle is on: ExoPlayer's (empty) cues must not wipe it.
+                if (isCurrent(exo) && events.contains(Player.EVENT_CUES) && overlay.active != null && !usingMpv) {
+                    targetView?.get()?.let { target -> target.subtitleView?.setCues(SubtitlePreferences(target.context).positionedCues(overlayShown.orEmpty())) }
+                } else if (isCurrent(exo) && events.contains(Player.EVENT_CUES)) {
                     targetView?.get()?.let { target -> target.subtitleView?.setCues(
                         SubtitlePreferences(target.context).positionedCues(player.currentCues.cues)) }
                 }
@@ -512,10 +562,13 @@ object InAppPlaybackSession {
                 notifyChanged()
             }
             override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+                // A subtitle of the file's own turned on: Nabrio's drawn one goes off (only one shows at a time).
+                if (isCurrent(exo) && overlay.active != null && C.TRACK_TYPE_TEXT !in parameters.disabledTrackTypes) { overlay.choose(-1); clearOverlayView() }
                 if (isCurrent(exo)) notifyChanged()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isCurrent(exo)) return
+                dev.pov.tv.data.DebridStats.playing(isPlaying)
                 if (isPlaying && enforceVideoCompatibility(exo)) return
                 targetView?.get()?.keepScreenOn = isPlaying
                 // Buffering is not a user pause. Only genuine playback starts are recorded here.
@@ -547,6 +600,7 @@ object InAppPlaybackSession {
             override fun onPlaybackStateChanged(state: Int) {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
+                if (state == Player.STATE_READY) dev.pov.tv.data.DebridStats.picture()
                 if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
                 // seeks between builds and apps. A seek inside what is already buffered never leaves READY: not logged.
@@ -663,7 +717,7 @@ object InAppPlaybackSession {
                 // The full reason, so a link that keeps failing can be diagnosed from the log.
                 android.util.Log.e("PovPlayer", "Playback failed: ${failure.errorCodeName} (${failure.cause?.javaClass?.simpleName}: ${failure.cause?.message})" +
                     if (aioStreams) L10n.tr(R.string.t_aiostreams_link, " · AIOStreams link") else "", failure)
-                if (error !is VideoCompatibilityException) error = failure
+                if (error !is VideoCompatibilityException) { error = failure; dev.pov.tv.data.DebridStats.failedStart(dev.pov.tv.data.DebridStats.reasonOf(failure)) }
                 saveLocal(); sync("pause")
                 exo.pause()
                 volumeBoost.resetGain()
@@ -765,6 +819,7 @@ object InAppPlaybackSession {
     fun stop() = stopInternal(notify = true)
 
     private fun stopInternal(notify: Boolean) {
+        dev.pov.tv.data.DebridStats.endPlay()
         // Usenet stats: the stream stays open for resuming, so its provider figures are saved now (off the main thread).
         Thread { UsenetSessions.flushStats() }.start()
         val exo = player
@@ -1037,6 +1092,11 @@ object InAppPlaybackSession {
         val playing = sourceUrl; val fileName = mediaName; val key = secureStore.get(WYZIE_KEY); val subdlKey = secureStore.get(SUBDL_KEY)
         val osLogin = secureStore.get(OPENSUBTITLES_USER).takeIf { it.isNotBlank() }?.let { it to secureStore.get(OPENSUBTITLES_PASSWORD) }
         val osApi = dev.pov.tv.data.OpenSubtitlesApi.forApp()
+        dev.pov.tv.data.OpenSubtitlesApi.onUsedUp = { signedIn ->
+            val message = if (signedIn) "Today's OpenSubtitles.com downloads for your account are used. They reset at midnight UTC."
+                else "Today's 5 free OpenSubtitles.com subtitles are used. Sign in under Settings → OpenSubtitles.com for 20 a day."
+            handler.post { android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_LONG).show() }
+        }
         val subtitleCache = java.io.File(app.cacheDir, "subtitles")
         val attached = streamSubtitles
         Thread {
@@ -1049,6 +1109,8 @@ object InAppPlaybackSession {
             val found = if (headerBound && online.isNotEmpty()) finder.localCopies(online, java.io.File(subtitleCache, "local")) else online
             handler.post {
                 if (found.isEmpty() || !isCurrent(exo) || sourceUrl != playing) return@post
+                // ExoPlayer: drawn by Nabrio, no reload. mpv adds files itself; a format Media3 can't read goes the old way.
+                if (!usingMpv && found.all { OverlaySubtitles.supports(it.mime) }) { showOverlay(exo, found, choose = !extrasOnly, wanted = wanted); return@post }
                 val add = add@{
                     if (!isCurrent(exo) || sourceUrl != playing) return@add
                     val item = exo.currentMediaItem ?: return@add
@@ -1069,6 +1131,78 @@ object InAppPlaybackSession {
         }.apply { isDaemon = true; name = "pov-subtitles" }.start()
     }
 
+    /** Reads [found] in the background and lists them in the subtitle menu; [choose]: shows the first once it's read. */
+    private fun showOverlay(exo: Player, found: List<dev.pov.tv.data.ExternalSubtitle>, choose: Boolean, wanted: String) {
+        val app = application ?: return
+        val items = found.mapIndexed { index, subtitle -> OverlaySubtitles.Item(subtitle, if (found.size > 1) "${subtitle.label} ${index + 1}" else subtitle.label) }
+        // The player was rebuilt for the same video (its saved choices kept): the subtitle that showed comes back.
+        val wasShowing = overlay.active?.subtitle?.url
+        addedSubtitles = found
+        overlay.set(items)
+        android.util.Log.i("PovSubtitles", "added ${found.size} online subtitles (${found.first().label}), drawn over the video")
+        Thread {
+            items.forEachIndexed { index, item ->
+                item.lines = runCatching { OverlaySubtitles.parse(readSubtitle(app, item.subtitle.url), item.subtitle.mime) }
+                    .onFailure { android.util.Log.w("PovSubtitles", "couldn't read ${item.label}: ${it.javaClass.simpleName}") }.getOrNull()
+                handler.post {
+                    if (!isCurrent(exo) || overlay.items !== items) return@post
+                    // Needed (no subtitle in the viewer's language): the first one shows, unless the viewer chose otherwise.
+                    val parameters = exo.trackSelectionParameters
+                    val again = item.lines != null && item.subtitle.url == wasShowing
+                    // A subtitle of the file's own in another language (the file's default, or its full track put in place
+                    // of a forced one) gives way: only one in the viewer's language counts as their choice.
+                    val showing = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                        .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } }
+                    val theirs = showing != null && dev.pov.tv.data.ExternalSubtitles.iso3(showing.language.orEmpty()) == dev.pov.tv.data.ExternalSubtitles.iso3(wanted)
+                    if (again || choose && overlay.active == null && item.lines != null && index == items.indexOfFirst { it.lines != null } &&
+                        C.TRACK_TYPE_TEXT !in parameters.disabledTrackTypes && !theirs) {
+                        chooseOverlay(index)
+                    } else notifyChanged()
+                }
+            }
+        }.apply { isDaemon = true; name = "pov-subtitle-read" }.start()
+    }
+
+    private fun readSubtitle(app: Context, url: String): ByteArray {
+        val http = androidx.media3.datasource.DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000).setReadTimeoutMs(15_000)
+        val source = androidx.media3.datasource.DefaultDataSource.Factory(app, http).createDataSource()
+        try {
+            source.open(androidx.media3.datasource.DataSpec(Uri.parse(url)))
+            return androidx.media3.datasource.DataSourceUtil.readToEnd(source)
+        } finally { runCatching { source.close() } }
+    }
+
+    /** The subtitle menu's added subtitles: format (for the label), shown now, read and ready. */
+    internal fun overlayChoices(): List<Triple<Format, Boolean, Boolean>> =
+        if (usingMpv) emptyList() else overlay.items.mapIndexed { index, item -> Triple(item.format, index == overlay.chosen, item.lines != null) }
+
+    /** The added subtitle shown now, as a Format (Info sheet, language flag); null when none. */
+    internal fun overlayFormat(): Format? = if (usingMpv) null else overlay.active?.format
+
+    /** Shows added subtitle [index] (-1: none). Turns the file's own subtitles off while one shows. */
+    internal fun chooseOverlay(index: Int): Boolean {
+        val exo = player ?: return false
+        if (index < 0 && overlay.active == null) return true
+        if (!overlay.choose(index)) return false
+        if (index >= 0) {
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            tickOverlay()
+        } else clearOverlayView()
+        autoSyncSubtitles(exo, exo.currentTracks)
+        notifyChanged()
+        return true
+    }
+
+    /** The chosen subtitle when it is one Nabrio added: drawn by Nabrio, or (mpv, older path) one of the player's tracks. */
+    private fun chosenAdded(tracks: Tracks?): dev.pov.tv.data.ExternalSubtitle? {
+        overlay.active?.let { if (!usingMpv) return it.subtitle }
+        val chosen = tracks?.groups?.filter { it.type == C.TRACK_TYPE_TEXT }
+            ?.firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } }
+        return chosen?.id?.let { Regex("pov-sub:(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }?.let { addedSubtitles.getOrNull(it) }
+    }
+
     /** The viewer's add-ons (source providers that are on, and catalog add-ons) that may offer subtitles. */
     private fun subtitleAddons(): List<dev.pov.tv.data.SubtitleAddon> {
         val sources = runCatching { dev.pov.tv.data.SourceProviders(secureStore).load().filter { it.enabled }
@@ -1081,22 +1215,14 @@ object InAppPlaybackSession {
     }
 
     /** The address of the chosen subtitle when it is one Nabrio added (a whole file it can read), else null. */
-    fun chosenAddedSubtitleUrl(): String? {
-        val tracks = player?.currentTracks ?: return null
-        val chosen = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } }
-        return chosen?.id?.let { Regex("pov-sub:(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }?.let { addedSubtitles.getOrNull(it) }?.url
-    }
+    fun chosenAddedSubtitleUrl(): String? = chosenAdded(player?.currentTracks)?.url
 
     /**
      * Auto subtitle sync: a subtitle Nabrio added (not the file's own, not one sent with the stream) is lined up with a
      * subtitle made for this exact file, once per subtitle, unless the viewer has moved the timing by hand.
      */
     private fun autoSyncSubtitles(exo: Player, tracks: Tracks) {
-        val chosen = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-            .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } }
-        val subtitle = chosen?.id?.let { Regex("pov-sub:(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
-            ?.let { addedSubtitles.getOrNull(it) }
+        val subtitle = chosenAdded(tracks)
         // The correction belongs to the one added subtitle it was worked out for: an embedded track (or none)
         // clears it, and coming back to that subtitle applies its stored answer again (see SubtitleSync).
         if (!SubtitleSync.autoTrackChanged(subtitle?.url)) return
@@ -1200,6 +1326,10 @@ object InAppPlaybackSession {
         fun forced(format: Format) = SubtitleChoice.forced(format)
         val chosen = text.firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } } ?: return
         if (!forced(chosen)) { preferSpanishSubtitleVariant(exo, text, chosen); return }
+        // A forced track in another language (the file's default, when the viewer's language isn't in it) isn't swapped for
+        // that language's full track: the online search for the viewer's language follows and replaces it.
+        val wantedLanguage = SubtitlePreferences(application!!).language
+        if (wantedLanguage.length in 2..3 && dev.pov.tv.data.ExternalSubtitles.iso3(chosen.language.orEmpty()) != dev.pov.tv.data.ExternalSubtitles.iso3(wantedLanguage)) return
         val full = text.flatMap { group -> (0 until group.length).map { group to it } }.firstOrNull { (group, index) ->
             val format = group.getTrackFormat(index)
             group.isTrackSupported(index) && !forced(format) && (chosen.language == null || format.language == chosen.language)

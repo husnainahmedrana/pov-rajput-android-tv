@@ -102,9 +102,9 @@
                     android:shadowColor="#99000000" android:shadowRadius="6" />
             </LinearLayout>
             <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-            <!-- P2P playback: peers and download speed, centred in the gap before Audio (PlayerActivity). -->
+            <!-- P2P peers and speed, or the download speed line, centred in the gap before Audio (PlayerActivity); capped to the gap. -->
             <TextView android:id="@+id/pov_p2p_stats" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:maxLines="1" android:includeFontPadding="false" android:textColor="#E6FFFFFF" android:textSize="14sp"
+                android:maxLines="1" android:maxWidth="320dp" android:ellipsize="end" android:includeFontPadding="false" android:textColor="#E6FFFFFF" android:textSize="14sp"
                 android:fontFamily="sans-serif-medium" android:shadowColor="#99000000" android:shadowRadius="6"
                 android:drawablePadding="8dp" android:focusable="false"
                 android:visibility="gone" />

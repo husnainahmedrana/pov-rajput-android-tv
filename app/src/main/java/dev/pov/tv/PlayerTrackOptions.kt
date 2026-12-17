@@ -8,7 +8,8 @@ import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import java.util.Locale
 
-internal enum class TrackChoiceKind { AUTOMATIC, OFF, TRACK }
+/** ADDED: an online or add-on subtitle Nabrio draws itself ([index] is its place in that list). */
+internal enum class TrackChoiceKind { AUTOMATIC, OFF, TRACK, ADDED }
 
 internal data class PlayerTrackChoice(
     val label: String,
@@ -53,7 +54,23 @@ internal object PlayerTrackOptions {
         return result
     }
 
+    /**
+     * The subtitle list with Nabrio's added subtitles after the file's own ([added]: format, shown now, ready). While one
+     * of them shows, Automatic and Off aren't ticked (the file's own subtitles are off underneath).
+     */
+    fun withAdded(choices: List<PlayerTrackChoice>, added: List<Triple<Format, Boolean, Boolean>>): List<PlayerTrackChoice> {
+        if (added.isEmpty()) return choices
+        val showing = added.any { it.second }
+        val base = if (showing) choices.map { if (it.kind == TrackChoiceKind.TRACK) it else it.copy(checked = false) } else choices
+        var ordinal = base.count { it.kind == TrackChoiceKind.TRACK }
+        return base + added.mapIndexed { index, (format, shown, ready) ->
+            PlayerTrackChoice(label(format, ++ordinal) + if (shown) L10n.tr(R.string.t_selected_for_playback, " · Selected for playback") else "",
+                C.TRACK_TYPE_TEXT, TrackChoiceKind.ADDED, shown, index = index, selectable = ready, selected = shown)
+        }
+    }
+
     fun apply(parameters: TrackSelectionParameters, choice: PlayerTrackChoice): TrackSelectionParameters {
+        require(choice.kind != TrackChoiceKind.ADDED)
         require(choice.type == C.TRACK_TYPE_AUDIO || choice.type == C.TRACK_TYPE_TEXT)
         require(choice.kind != TrackChoiceKind.OFF || choice.type == C.TRACK_TYPE_TEXT)
         require(choice.selectable) { L10n.tr(R.string.t_this_device_cannot_select_the_track, "This device cannot select the track's format") }

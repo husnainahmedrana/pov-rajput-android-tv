@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_title">Estadísticas debrid</string>
+    <string name="ds_row_hint">Reproducciones, tiempos de inicio, velocidad, tiempo visto y aciertos de caché por servicio</string>
+    <string name="ds_nothing_yet_hint">Aparece cuando buscas o reproduces enlaces debrid</string>
+    <string name="ds_tile_plays">Reproducciones</string>
+    <string name="ds_tile_start">Inicio medio</string>
+    <string name="ds_tile_speed">Velocidad media</string>
+    <string name="ds_tile_hits">Aciertos de caché</string>
+    <string name="ds_award_quickest">Inicio más rápido</string>
+    <string name="ds_award_watched">Más visto</string>
+    <string name="ds_plays">%1$d reproducciones</string>
+    <string name="ds_legend_not_cached">Sin caché</string>
+    <string name="ds_legend_dead">Archivo caído</string>
+    <string name="ds_legend_error">Error del servicio</string>
+    <string name="ds_legend_slow">Demasiado lento</string>
+    <string name="ds_start_line">Inicio: %1$s de media, %2$s el más rápido</string>
+    <string name="ds_speed_line">Velocidad: %1$s de media, %2$s máxima</string>
+    <string name="ds_watch_line">Visto: %1$s</string>
+    <string name="ds_hits_line">En caché: %1$d de %2$d enlaces comprobados (%3$d%%)</string>
+    <string name="ds_api_line">API: %1$d ms de media, %2$d%% sin respuesta</string>
+    <string name="ds_compare_start">Tiempo de inicio</string>
+    <string name="ds_compare_hits">Tasa de aciertos de caché</string>
+    <string name="ds_compare_watch">Tiempo visto</string>
+    <string name="ds_compare_api">Respuesta de la API</string>
+    <string name="ds_reset_confirm">¿Borrar todas las estadísticas debrid de este dispositivo?</string>
+</resources>

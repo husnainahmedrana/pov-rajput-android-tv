@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crash_title">%1$s is gesloten door een fout</string>
+    <string name="crash_note">Stuur het rapport zodat het opgelost kan worden. Het bevat alleen de fout, de app-versie en je apparaatmodel.</string>
+    <string name="crash_saved_x">Opgeslagen als %1$s</string>
+    <string name="crash_send">Rapport versturen</string>
+    <string name="crash_close">Sluiten</string>
+    <string name="crash_sending">Versturen…</string>
+    <string name="crash_sent">Verstuurd, bedankt!</string>
+    <string name="crash_sent_x">Verstuurd, bedankt! Rapport #%1$s</string>
+    <string name="crash_failed">Versturen mislukt. Controleer de internetverbinding en probeer het opnieuw.</string>
+    <string name="crash_save">Opslaan in Download</string>
+</resources>

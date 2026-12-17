@@ -88,7 +88,12 @@ class LinkDebrids internal constructor(
         check(ownsTag(prepared.service, prepared.accountTag)) { L10n.tr(R.string.t_the_x_account_changed_select_the, "The %1\$s account changed. Select the source again.", DebridServices.name(prepared.service)) }
         val key = credential(prepared.service)
         val url = when (prepared.service) {
-            "realdebrid" -> unrestrict(key, file.link)
+            "realdebrid" -> {
+                // Unlocked a moment ago while preparing (kept 10 minutes; Real-Debrid's links last for hours).
+                val kept = unlocked.remove(file.link)?.takeIf { System.nanoTime() - it.first < UNLOCK_KEEP_NS }?.second
+                val unlocked = kept ?: unrestricted(key, file.link)
+                unlocked.optString("download")
+            }
             "alldebrid" -> {
                 val data = allDebridData(transport.get("$ALL_DEBRID/v4/link/unlock?agent=$AGENT&link=${Net.encode(file.link)}", bearer(key)))
                 data.optString("link").ifBlank {
@@ -113,6 +118,21 @@ class LinkDebrids internal constructor(
 
     private fun realDebrid(key: String, hash: String, source: SourceItem, identity: PlaybackIdentity): List<DebridFile>? {
         val auth = bearer(key)
+        // A torrent this app already made ready on this account (a replay, the next episode of a pack): ask about it
+        // instead of adding the magnet again, which costs three more round trips and leaves a duplicate in the list.
+        RD_TORRENTS["${tag(key)}:$hash"]?.let { known ->
+            val reused = try {
+                val info = json(transport.get("$REAL_DEBRID/torrents/info/$known", auth))
+                if (info.optString("status") != "downloaded") null else {
+                    val selectedFiles = info.optJSONArray("files")?.let { all -> (0 until all.length()).mapNotNull { all.optJSONObject(it) } }.orEmpty()
+                        .filter { it.optInt("selected") == 1 }.map { VideoCandidate(it.optLong("id"), it.optString("path"), it.optLong("bytes")) }
+                    val wanted = try { EpisodeFilename.choices(selectedFiles, source.title, identity).map { it.id }.toSet() } catch (_: IllegalStateException) { null }
+                    wanted?.let { readyFiles(key, known, info, it, source, hash) }
+                }
+            } catch (error: InterruptedException) { throw error } catch (_: Exception) { null }
+            if (reused != null) { log(source, hash, "reused"); return reused }
+            RD_TORRENTS.remove("${tag(key)}:$hash")
+        }
         val id = json(transport.form("POST", "$REAL_DEBRID/torrents/addMagnet", auth, listOf("magnet" to magnet(hash)))).optString("id")
         check(TORRENT_ID.matches(id)) { L10n.tr(R.string.t_real_debrid_did_not_accept_this, "Real-Debrid did not accept this link.") }
         var keep = false
@@ -134,25 +154,33 @@ class LinkDebrids internal constructor(
                     ?: return null
             }
             if (info.optString("status") != "downloaded") { log(source, hash, "not cached (${info.optString("status")})", info.optString("filename")); return null }
-            val all = info.optJSONArray("files") ?: return null
-            val selected = (0 until all.length()).mapNotNull { all.optJSONObject(it) }.filter { it.optInt("selected") == 1 }.sortedBy { it.optLong("id") }
-            val links = info.optJSONArray("links") ?: return null
-            // Links follow the selected files in order; a mismatch means the files were packed into an archive.
-            if (links.length() != selected.size) return null
-            // Real-Debrid's copyright filter also judges each file's own name at unrestrict time: a file named like
-            // that never plays, and a torrent that looks cached may still be refused, so ask once for the main file.
-            val files = selected.mapIndexed { index, file -> DebridFile(file.optLong("id"), file.optString("path").substringAfterLast('/'), file.optLong("bytes"), links.getString(index)) }
-                .filterNot { RealDebridFilter.refusedName(it.name) }
-            // Ask once for the file that will play (this title's, when a whole pack was selected).
-            val main = files.filter { wantedIds.isEmpty() || it.id in wantedIds }.maxByOrNull { it.size } ?: files.maxByOrNull { it.size } ?: return null
-            try { unrestrict(key, main.link) }
-            catch (error: ApiException) { if (RealDebridFilter.refusal(error)) { log(source, hash, "refused (file name)", main.name); return null } else throw error }
+            val files = readyFiles(key, id, info, wantedIds, source, hash) ?: return null
             keep = true
-            log(source, hash, "ready (${files.size} file${if (files.size == 1) "" else "s"})", info.optString("filename"))
+            RD_TORRENTS["${tag(key)}:$hash"] = id
             return files
         } finally {
             if (!keep) runCatching { transport.delete("$REAL_DEBRID/torrents/delete/$id", auth) }
         }
+    }
+
+    /** A downloaded Real-Debrid torrent's playable files, with the main one unlocked once (kept for pressing play). */
+    private fun readyFiles(key: String, id: String, info: JSONObject, wantedIds: Set<Long>, source: SourceItem, hash: String): List<DebridFile>? {
+        val all = info.optJSONArray("files") ?: return null
+        val selected = (0 until all.length()).mapNotNull { all.optJSONObject(it) }.filter { it.optInt("selected") == 1 }.sortedBy { it.optLong("id") }
+        val links = info.optJSONArray("links") ?: return null
+        // Links follow the selected files in order; a mismatch means the files were packed into an archive.
+        if (links.length() != selected.size) return null
+        // Real-Debrid's copyright filter also judges each file's own name at unrestrict time: a file named like
+        // that never plays, and a torrent that looks cached may still be refused, so ask once for the main file.
+        val files = selected.mapIndexed { index, file -> DebridFile(file.optLong("id"), file.optString("path").substringAfterLast('/'), file.optLong("bytes"), links.getString(index)) }
+            .filterNot { RealDebridFilter.refusedName(it.name) }
+        // Ask once for the file that will play (this title's, when a whole pack was selected).
+        val main = files.filter { wantedIds.isEmpty() || it.id in wantedIds }.maxByOrNull { it.size } ?: files.maxByOrNull { it.size } ?: return null
+        // The answer is kept: pressing play then uses it instead of asking Real-Debrid again (one round trip less).
+        try { unlocked[main.link] = System.nanoTime() to unrestricted(key, main.link) }
+        catch (error: ApiException) { if (RealDebridFilter.refusal(error)) { log(source, hash, "refused (file name)", main.name); return null } else throw error }
+        log(source, hash, "ready (${files.size} file${if (files.size == 1) "" else "s"}, torrent $id)", info.optString("filename"))
+        return files
     }
 
     /** One line per Real-Debrid try (no key): which torrent, and what Real-Debrid said. */
@@ -160,8 +188,14 @@ class LinkDebrids internal constructor(
         runCatching { android.util.Log.i(LOG_TAG, "${hash.take(8)} ${outcome}: ${(torrent.ifBlank { source.torrentName.ifBlank { source.title } }).take(120)}") }
     }
 
-    private fun unrestrict(key: String, link: String): String = try {
-        json(transport.form("POST", "$REAL_DEBRID/unrestrict/link", bearer(key), listOf("link" to link))).optString("download")
+    private fun unrestrict(key: String, link: String): String = unrestricted(key, link).optString("download")
+
+    /** Real-Debrid unlock answers from preparing a source, by hoster link, with when they were got (see UNLOCK_KEEP_NS). */
+    private val unlocked: MutableMap<String, Pair<Long, JSONObject>> get() = UNLOCKED
+
+    /** Real-Debrid's answer for a hoster link: its "download" address and its download "id" (for streams). */
+    private fun unrestricted(key: String, link: String): JSONObject = try {
+        json(transport.form("POST", "$REAL_DEBRID/unrestrict/link", bearer(key), listOf("link" to link)))
     } catch (error: ApiException) {
         if (RealDebridFilter.refusal(error)) throw ApiException(451, refusedMessage(), "infringing_file") else throw error
     }
@@ -405,7 +439,8 @@ class LinkDebrids internal constructor(
             if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_cancelled, "Source preparation cancelled."))
             attempt()?.let { return it }
             if (now() >= deadline) return null
-            pause(700)
+            // Real-Debrid usually answers on the first or second look; a short wait keeps the start quick.
+            pause(300)
         }
     }
 
@@ -455,6 +490,15 @@ class LinkDebrids internal constructor(
         private const val DEEPBRID_WAIT_MS = 6_000L
         /** How long a download started from the hold menu waits for Real-Debrid to read the torrent. */
         private const val KEEP_WAIT_MS = 12_000L
+        /** Shared by every LinkDebrids (the app makes a new one per step), for a short time only. */
+        private val UNLOCKED: MutableMap<String, Pair<Long, JSONObject>> = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, Pair<Long, JSONObject>>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, JSONObject>>?) = size > 20
+        })
+        private const val UNLOCK_KEEP_NS = 10L * 60 * 1_000_000_000
+        /** Real-Debrid torrents made ready by this app, by account tag and hash, for as long as the app runs. */
+        private val RD_TORRENTS: MutableMap<String, String> = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, String>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 300
+        })
         internal fun isDeepbridHost(link: String) = try {
             java.net.URI(link).host?.lowercase()?.let { it == "deepbrid.com" || it.endsWith(".deepbrid.com") } == true
         } catch (_: Exception) { false }

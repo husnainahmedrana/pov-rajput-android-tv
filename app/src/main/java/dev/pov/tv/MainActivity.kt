@@ -217,6 +217,10 @@ class MainActivity : Activity() {
     private var playingGuideChannel = ""
     /** The IPTV source's name for the player ("IPTV · uncrustable"). */
     private var playingSourceName = ""
+    /** The add-on (as the viewer named it) the playing link came from: the loading card says "Connecting to <it>". */
+    private var playingProvider = ""
+    /** When play was pressed on a link (elapsedRealtime), for Debrid stats' start times; 0 when not from a press. */
+    private var pressedAt = 0L
     private val guidePool by lazy { java.util.concurrent.Executors.newFixedThreadPool(4) }
     /** Channel cards re-read their guide on this when the programme on now ends, so a card left on screen moves on. */
     private val cardGuideHandler = Handler(Looper.getMainLooper())
@@ -361,6 +365,7 @@ class MainActivity : Activity() {
         if (DeviceLayout.tv) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         else { window.statusBarColor = 0xFF141414.toInt(); window.navigationBarColor = PHONE_BAR_COLOR }
         store = SecureStore(this)
+        dev.pov.tv.data.SeasonPacks.enabled = { store.get(dev.pov.tv.data.SeasonPacks.ENABLED) != "false" }
         // Same account on several devices: settings another device changed last are checked in the background once
         // the app is up (checkNewerBackup from onResume), so a slow or far server never holds up the start.
         runCatching { PosterServices.reload(store) }; runCatching { loadPosterQuality() }
@@ -907,6 +912,9 @@ class MainActivity : Activity() {
                 val target = focusController.next(direction)
                 val ontoCard = (target?.tag as? String)?.startsWith("settings-section:") == true
                 when {
+                    // Inside a grid row (the About logos, tile switches), Left and Right move along the row; only at
+                    // its ends do they change section.
+                    (direction == View.FOCUS_RIGHT || direction == View.FOCUS_LEFT) && sameGridRow(currentFocus, target) -> Unit
                     direction == View.FOCUS_RIGHT || direction == View.FOCUS_LEFT -> {
                         val index = settingsSections.indexOfFirst { it.first == settingsSection }
                         val next = settingsSections.getOrNull(index + if (direction == View.FOCUS_RIGHT) 1 else -1)?.first
@@ -6491,7 +6499,7 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val RENDER_GAP_MS = 250L; const val RENDER_INPUT_GAP_MS = 700L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -8095,7 +8103,7 @@ class MainActivity : Activity() {
         }
         activeSearch = search
         // The season pack already being watched is on the list at once; the search fills in the rest below it.
-        search.pinned = SeasonPackMemory(this).forEpisode(identity)
+        search.pinned = if (dev.pov.tv.data.SeasonPacks.enabled()) SeasonPackMemory(this).forEpisode(identity) else null
         val status = text(getString(R.string.t_searching_for_links), 13, muted); body.addView(status, margin(-1, -2, top = 12, bottom = 12))
         if (search.pinned != null) { search.items = search.withPinned(emptyList()); scheduleRender(search) }
         // Auto-play waits a few seconds for the remembered release instead of taking whatever answers first.
@@ -8185,12 +8193,25 @@ class MainActivity : Activity() {
     /** Back on a filtered link list shows every link again (true when it did). */
     private var clearSourceFilter: (() -> Boolean)? = null
 
+    /** A play picked from the link list failed: the links that arrived while it was being prepared are shown now. */
+    private fun catchUpSearch() {
+        val search = activeSearch ?: return
+        if (resumed && search.needsRender && search.rendered && generation == search.generation) { search.needsRender = false; renderSearch(search) }
+    }
+
+    /** A link was picked: whatever the search still finds, it no longer auto-plays one. */
+    private fun pickedFromSearch() { activeSearch?.takeIf { it.generation == generation }?.autoplayDone = true }
+
     /** Re-renders at most about twice a second while add-ons keep answering, keeping focus on the same link. */
     private fun scheduleRender(search: LinkSearch) {
         if (generation != search.generation || search.renderQueued || search.finished) return
         // Behind the player the list is not redrawn: that work would take the TV's processor from the video.
         if (!resumed) { search.needsRender = true; return }
-        val wait = (800 - (android.os.SystemClock.elapsedRealtime() - search.lastRender)).coerceAtLeast(0)
+        // New links show within RENDER_GAP_MS; while the viewer is moving through the list (a key in the last
+        // RENDER_INPUT_GAP_MS) the redraw waits a little longer, so rows don't shift under the remote.
+        val now = android.os.SystemClock.elapsedRealtime()
+        val gap = if (now - lastInputAt < RENDER_INPUT_GAP_MS) RENDER_INPUT_GAP_MS else RENDER_GAP_MS
+        val wait = (gap - (now - search.lastRender)).coerceAtLeast(0)
         search.renderQueued = true
         countdownHandler.postDelayed({
             search.renderQueued = false
@@ -8199,6 +8220,9 @@ class MainActivity : Activity() {
     }
 
     private fun renderSearch(search: LinkSearch) {
+        // A link picked from this list is being prepared while the search goes on: redrawing would open a new page and
+        // drop that play. The list waits, and catches up when the player closes or the link fails (catchUpSearch).
+        if (generation == search.generation && (resolvingGeneration == generation || launchingPlayer)) { search.needsRender = true; return }
         // Until links were on screen there is nothing worth keeping focus on: the first links get it.
         val captured = if (search.rendered && search.hadLinks && generation == search.generation) focusController.capture() else null
         // Still on the top link (the viewer hasn't moved): focus follows the top spot, so a better link that arrives gets it.
@@ -8213,7 +8237,8 @@ class MainActivity : Activity() {
         if (keep != null && (keep.key == null || !DeviceLayout.tv)) body.post { if (generation == search.generation) scroller.scrollTo(0, keep.scrollY) }
     }
 
-    private fun searchLine(search: LinkSearch): String = if (search.answered == 0) L10n.tr(R.string.t_searching_x_add_ons, "Searching %1\$s add-ons…", search.total.takeIf { it > 0 } ?: "").replace("  ", " ")
+    // Names what is being waited for from the start (indexers too), not only from the first answer.
+    private fun searchLine(search: LinkSearch): String = if (search.answered == 0 && search.waiting.isEmpty()) L10n.tr(R.string.t_searching_x_add_ons, "Searching %1\$s add-ons…", search.total.takeIf { it > 0 } ?: "").replace("  ", " ")
         else L10n.tr(R.string.t_searching_x_x_waiting_for_x, "Searching %1\$s/%2\$s · waiting for %3\$s%4\$s", search.answered, search.total, search.waiting.take(3).joinToString(", "), if (search.waiting.size > 3) " +${search.waiting.size - 3}" else "")
 
     /** Good links (play at once, fit this device) among [items]; run on a worker to decide an early stop. */
@@ -8456,6 +8481,8 @@ class MainActivity : Activity() {
             .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
             .let { all -> if (hideUnseekable()) all.filterNot(::cantSeek) else all }
             .let { all -> if (hideLow) all.filterNot(LowQualityReleases::matches) else all }
+            // Season packs switched off: add-on pack links go too (indexers already leave them out).
+            .let { all -> if (dev.pov.tv.data.SeasonPacks.enabled()) all else all.filterNot { it.seasonPack || SourceBadges.isTorrentPack(it) } }
         // Link filters (Settings → Playback → Links & sorting); the list can show what they hid.
         val rules = SourceSortPreferences(this).rules
         val ruleCaps = DeviceVideoSupport.caps()
@@ -8582,7 +8609,7 @@ class MainActivity : Activity() {
         val p2pRows = dev.pov.tv.data.P2p.enabled(store)
         fun rowLogos(source: SourceItem) = logoCache.getOrPut(source) {
             PlaybackDebrid.rowLogos(source, checkOnPlay, proxySettings).let { (logos, faded) ->
-                if (p2pRows && !playsAtOnce(source) && dev.pov.tv.data.P2p.playable(source)) (logos + R.drawable.pov_p2p_logo) to faded else logos to faded
+                PlaybackDebrid.withP2p(source, logos, p2pRows) to faded
             }
         }
         // Check-on-play services shown as "~N": their chip lists the torrents they would try.
@@ -8885,8 +8912,8 @@ class MainActivity : Activity() {
      * cached on (the preferred one first), then the connected services that can only check when played.
      */
     private fun debridMenu(source: SourceItem, identity: PlaybackIdentity, checkOnPlay: List<String>): Boolean {
-        val options = PlaybackDebrid.choices(source, checkOnPlay, dev.pov.tv.data.P2p.enabled(store)).map { (service, label) -> label to { resolve(source, identity, service) } } +
-            downloadChoices(source)
+        val choices = PlaybackDebrid.choices(source, checkOnPlay, dev.pov.tv.data.P2p.enabled(store))
+        val options = choices.map { (service, label) -> label to { resolve(source, identity, service) } } + downloadChoices(source)
         if (options.isEmpty()) return false
         holdMenu(getString(R.string.t_play_with), options)
         return true
@@ -8954,6 +8981,7 @@ class MainActivity : Activity() {
                 if (request == generation && !isFinishing && !isDestroyed) {
                     resolvingGeneration = null; progress.end()
                     if (error !is InterruptedException) linkFailed(error)
+                    catchUpSearch()
                 }
             } }
         }
@@ -8997,7 +9025,8 @@ class MainActivity : Activity() {
      */
     private fun resolveFirstCached(candidates: List<SourceItem>, identity: PlaybackIdentity, picked: SourceItem?) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_source)); return }
-        cancelAutoplayCountdown()
+        cancelAutoplayCountdown(); pickedFromSearch()
+        pressedAt = android.os.SystemClock.elapsedRealtime()
         playingSourceText = ""; playingMedia = null
         val request = generation; resolvingGeneration = request
         val progress = statusBubble(getString(R.string.t_checking_links))
@@ -9029,6 +9058,8 @@ class MainActivity : Activity() {
                         resolvingGeneration = null; progress.end()
                         when {
                             prepared == null -> {
+                                // Debrid stats: none of the links tried was cached on the services that check on play.
+                                resolver.checkOnPlayServices().forEach { dev.pov.tv.data.DebridStats.failedBeforePlay(it, dev.pov.tv.data.DebridStats.Reason.NOT_CACHED) }
                                 val tried = minOf(candidates.count { it.infoHash.isNotBlank() }, LinkDebrids.checkLimit(resolver.checkOnPlayServices()))
                                 toast(getString(R.string.t_none_of_the_first_x_links, tried))
                                 if (picked != null && (dev.pov.tv.data.P2p.enabled(store) || DebridServices.connected(store).any { it in DebridServices.TRANSFERS || it == "deepbrid" })) offerTransfer(picked, identity)
@@ -9039,7 +9070,8 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
-                if (request == generation && !isFinishing && !isDestroyed) { resolvingGeneration = null; progress.end(); linkFailed(error) }
+                dev.pov.tv.data.DebridStats.failedBeforePlay(resolver.checkOnPlayServices().firstOrNull(), dev.pov.tv.data.DebridStats.reasonOf(error))
+                if (request == generation && !isFinishing && !isDestroyed) { resolvingGeneration = null; progress.end(); linkFailed(error); catchUpSearch() }
             } }
         }
     }
@@ -9082,7 +9114,9 @@ class MainActivity : Activity() {
         val request = generation
         worker.execute {
             try {
+                val unlocking = android.os.SystemClock.elapsedRealtime()
                 val url = resolver.streamUrl(prepared, file)
+                dev.pov.tv.DiagLog.i("PovStart") { "unlock ${android.os.SystemClock.elapsedRealtime() - unlocking} ms (${prepared.service})" }
                 runOnUiThread { if (request == generation && !isFinishing && !isDestroyed)
                     play(url, identity.title, identity, "media:${identity.imdbId}:${identity.season}:${identity.episode}", prepared.service) }
             } catch (error: Exception) { runOnUiThread { if (request == generation && !isFinishing && !isDestroyed) linkFailed(error) } }
@@ -9097,7 +9131,8 @@ class MainActivity : Activity() {
             val ordered = if (StreamChoices.key == StreamChoices.keyOf(identity)) StreamChoices.items.orEmpty() else emptyList()
             val at = ordered.indexOfFirst { it.directUrl.isNotBlank() && it.directUrl == source.directUrl }
             playAddonLink(source, target, if (at >= 0) ordered.drop(at + 1) else emptyList()); return }
-        cancelAutoplayCountdown()
+        cancelAutoplayCountdown(); pickedFromSearch()
+        pressedAt = android.os.SystemClock.elapsedRealtime()
         // A show's next episode auto-plays from the same release group when it can, so quality stays the same.
         if (identity.type == "series") LinkRules.releaseGroup(source.title)?.let { getSharedPreferences("pov_last_group", 0).edit().putString(identity.imdbId, it).apply() }
         if (byHand) rememberPick(identity, source) else rememberAuto(identity, source)
@@ -9114,7 +9149,10 @@ class MainActivity : Activity() {
             progress.text = "Connecting to the swarm…"
         worker.execute {
             try {
+                val preparing = android.os.SystemClock.elapsedRealtime()
                 val prepared = resolver.prepare(source, identity, service)
+                // Start timing (logcat PovStart): getting the link here, unlocking it next, the picture in the player.
+                dev.pov.tv.DiagLog.i("PovStart") { "prepare ${android.os.SystemClock.elapsedRealtime() - preparing} ms (${service ?: source.cachedServices.firstOrNull() ?: source.scraper})" }
                 runOnUiThread {
                     if (request == generation && !isFinishing && !isDestroyed) {
                         resolvingGeneration = null; progress.end()
@@ -9124,6 +9162,7 @@ class MainActivity : Activity() {
                             else if (prepared is PreparedSource.Direct) PlaybackDebrid.tag(source) else source.scraper
                         playingIptv = source.providerId.startsWith("iptv-")
                         playingSourceName = if (playingIptv) source.provider else ""
+                        playingProvider = source.provider
                         // A P2P stream is a local address: never through MediaFlow.
                         playingOrigin = if (p2pPlay) "" else MediaFlowProxy.Origin.of(source).encode()
                         playingSubtitles = source.subtitles
@@ -9148,8 +9187,10 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
+                // Debrid stats: the service it was to play on (picked by hand, else the first with it cached).
+                if (error !is InterruptedException) dev.pov.tv.data.DebridStats.failedBeforePlay(service ?: source.cachedServices.firstOrNull(), dev.pov.tv.data.DebridStats.reasonOf(error))
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; progress.end(); linkFailed(error)
+                    resolvingGeneration = null; progress.end(); linkFailed(error); catchUpSearch()
                 }
             } }
         }
@@ -9963,7 +10004,7 @@ class MainActivity : Activity() {
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; progress.end(); linkFailed(error)
+                    resolvingGeneration = null; progress.end(); linkFailed(error); catchUpSearch()
                 }
             } }
         }
@@ -10051,6 +10092,8 @@ class MainActivity : Activity() {
                 .putExtra("epg_account", playingGuideAccount.takeIf { live }.orEmpty().also { playingGuideAccount = "" })
                 .putExtra("epg_channel", playingGuideChannel.takeIf { live }.orEmpty().also { playingGuideChannel = "" })
                 .putExtra("source_name", playingSourceName.also { playingSourceName = "" })
+                .putExtra("source_provider", playingProvider.also { playingProvider = "" })
+                .putExtra("pressed_at", pressedAt.also { pressedAt = 0L })
                 .putExtra("keep_session", pendingGuideChannel.isNotEmpty())
                 .putExtra("iptv", (playingIptv || Iptv.isIptvLink(url)).also { playingIptv = false })
                 .putExtra("live_backups", PlaybackFallback.encodeBackups(backups))
@@ -10349,6 +10392,86 @@ class MainActivity : Activity() {
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
     }
 
+    /** TorBox CDN page: TorBox's regions (null until loaded), the account's choice, and speeds measured here (bits/s, -1 failed). */
+    private var cdnRegions: List<dev.pov.tv.data.TorBoxApi.CdnRegion>? = null
+    private var cdnCurrent: String? = null
+    private val cdnSpeeds = HashMap<String, Long>()
+    /** The region being tested now ("" between tests), or null when no test runs. */
+    private var cdnTesting: String? = null
+
+    /**
+     * Settings → Debrid services → TorBox → CDN: where TorBox sends videos from. It sets the TorBox account's own CDN
+     * choice through TorBox's settings call (as torbox.app does), from the regions TorBox lists itself; "Test all"
+     * downloads a few MB from each region here and switches to the fastest.
+     */
+    private fun torboxCdnPage(focusTag: String? = null) {
+        val keepScroll = scroller.scrollY
+        current = { torboxCdnPage() }
+        destination = "settings"; refreshNavigation()
+        val id = page(getString(R.string.t_torbox_cdn), getString(R.string.t_torbox_cdn_hint))
+        val regions = cdnRegions
+        if (regions == null) {
+            body.addView(text(getString(R.string.t_loading), 14, muted), margin(-1, -2, top = 8))
+            worker.execute {
+                val listed = runCatching { torbox.cdnRegions() }
+                val chosen = runCatching { torbox.cdn() }
+                runOnUiThread {
+                    cdnRegions = listed.getOrNull() ?: emptyList(); cdnCurrent = chosen.getOrNull()
+                    if (listed.isFailure || chosen.isFailure) toast(getString(R.string.t_cdn_unavailable))
+                    if (id == generation && !isFinishing && !isDestroyed) torboxCdnPage()
+                }
+            }
+            focusAfterRender(id); return
+        }
+        fun label(code: String?) = if (code == null) getString(R.string.t_cdn_automatic) else dev.pov.tv.data.TorBoxApi.cdnName(code)
+        fun speed(code: String) = cdnSpeeds[code]?.let { if (it < 0) getString(R.string.t_cdn_no_answer) else PlaybackSpeed.label(it) }
+        fun choose(code: String?, done: () -> Unit = {}) = worker.execute {
+            val taken = runCatching { torbox.setCdn(code) }.getOrDefault(false)
+            runOnUiThread {
+                if (taken) { cdnCurrent = code; toast(getString(R.string.t_cdn_now, label(code))) } else toast(getString(R.string.t_cdn_not_taken))
+                done()
+                if (destination == "settings" && current != null) torboxCdnPage("setting:" + label(code))
+            }
+        }
+        val test = settingsGroup("", null, heading = false)
+        val testing = cdnTesting
+        settingsRow(test, getString(R.string.t_cdn_test_all), when {
+            testing == null -> ""
+            testing.isEmpty() -> getString(R.string.t_cdn_testing_start)
+            else -> getString(R.string.t_cdn_testing, label(testing))
+        }, getString(R.string.t_cdn_test_all_hint)) {
+            if (cdnTesting != null || regions.isEmpty()) return@settingsRow
+            cdnTesting = ""; cdnSpeeds.clear(); torboxCdnPage("setting:" + getString(R.string.t_cdn_test_all))
+            worker.execute {
+                regions.forEach { region ->
+                    runOnUiThread { cdnTesting = region.code; if (destination == "settings") torboxCdnPage("setting:" + getString(R.string.t_cdn_test_all)) }
+                    val measured = dev.pov.tv.data.TorBoxApi.measureSpeed(region.testUrl)
+                    runOnUiThread { cdnSpeeds[region.code] = measured }
+                }
+                runOnUiThread {
+                    cdnTesting = null
+                    val best = regions.maxByOrNull { cdnSpeeds[it.code] ?: -1 }?.takeIf { (cdnSpeeds[it.code] ?: -1) > 0 }
+                    if (best == null) { toast(getString(R.string.t_cdn_unavailable)); if (destination == "settings") torboxCdnPage() }
+                    else if (best.code == cdnCurrent) { toast(getString(R.string.t_cdn_already_fastest, label(best.code))); if (destination == "settings") torboxCdnPage() }
+                    else choose(best.code)
+                }
+            }
+        }
+        val list = settingsGroup(getString(R.string.t_cdn_regions), "library")
+        settingsRow(list, label(null), if (cdnCurrent == null) getString(R.string.t_cdn_in_use) else "", getString(R.string.t_cdn_automatic_hint)) { if (cdnCurrent != null) choose(null) }
+        // Fastest first once tested; until then TorBox's closest first, then its own order.
+        val ordered = if (cdnSpeeds.isNotEmpty()) regions.sortedByDescending { cdnSpeeds[it.code] ?: -2 } else regions.sortedByDescending { it.closest }
+        val shown = ordered + listOfNotNull(cdnCurrent?.takeIf { code -> regions.none { it.code == code } }?.let { dev.pov.tv.data.TorBoxApi.CdnRegion(it, "", "", false) })
+        shown.forEach { region ->
+            val value = listOfNotNull(speed(region.code), if (region.closest) getString(R.string.t_cdn_closest) else null,
+                if (region.code == cdnCurrent) getString(R.string.t_cdn_in_use) else null).joinToString(" · ")
+            settingsRow(list, label(region.code), value, region.server) { if (region.code != cdnCurrent && region.testUrl.isNotEmpty()) choose(region.code) }
+        }
+        body.addView(text(getString(R.string.t_cdn_note), 11, muted).apply { setLineSpacing(dp(1).toFloat(), 1f) }, margin(-1, -2, top = 12))
+        body.addView(View(this), margin(-1, 24))
+        if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
     /** Connect, replace the key of, or remove one debrid account. */
     private fun debridActions(id: String) {
         val name = DebridServices.name(id)
@@ -10357,6 +10480,8 @@ class MainActivity : Activity() {
         when (id) {
             "offcloud" -> actions += (if (linked) getString(R.string.t_replace_api_key) else getString(R.string.t_connect_with_your_api_key)) to { connectOffcloud() }
             "torbox" -> {
+                // The account's CDN (where TorBox sends videos from), set as torbox.app does.
+                if (linked) actions += getString(R.string.t_torbox_cdn) to { cdnRegions = null; navigate { torboxCdnPage() } }
                 actions += getString(R.string.t_sign_in_with_a_code) to { startTorBox() }
                 actions += (if (linked) getString(R.string.t_replace_with_an_api_key) else getString(R.string.t_paste_an_api_key)) to {
                     inputSetting(getString(R.string.t_torbox_api_key), getString(R.string.t_paste_your_own_torbox_api_key), "", true) { key -> load(generation, { torbox.setApiKey(key) }) { toast(getString(R.string.t_torbox_connected)); refreshSettings() } }
@@ -10373,6 +10498,7 @@ class MainActivity : Activity() {
                     }).also { it.show() }
             }
         }
+        // Real-Debrid: play its converted stream instead of the original file (for files this device can't play, or always).
         if (linked) actions += getString(R.string.t_disconnect) to {
             confirm(getString(R.string.t_disconnect_x_on_this_device, name)) {
                 when (id) { "offcloud" -> OffcloudApi(store).disconnect(); "torbox" -> torbox.disconnect(); else -> LinkDebrids(store).disconnect(id) }
@@ -10715,6 +10841,8 @@ class MainActivity : Activity() {
     /** Usenet stats: per indexer, how its releases played; per news provider, pieces missing, rescues, data and speed. */
     /** Indexers and providers opened on the Usenet stats page to show their detail ("i:<id>" / "p:<name>"). */
     private val usenetStatsOpen = HashSet<String>()
+    /** Opens the stats page now shown again (Usenet or debrid), at the given focus; a ranking row toggles its detail with it. */
+    private var statsPage: (String) -> Unit = { usenetStatsPage(it) }
     private var usenetSampleFilled = false
     /** The Usenet stats page's tab: "indexers" or "providers". */
     private var usenetStatsTab = "indexers"
@@ -10728,6 +10856,7 @@ class MainActivity : Activity() {
     private fun usenetStatsPage(focusTag: String? = null) {
         val keepScroll = scroller.scrollY
         current = { usenetStatsPage() }
+        statsPage = { usenetStatsPage(it) }
         destination = "settings"; refreshNavigation()
         val period = usenetStatsPeriod
         page(getString(R.string.us_title), when (period) {
@@ -10750,8 +10879,6 @@ class MainActivity : Activity() {
         val indexers = dev.pov.tv.usenet.UsenetStats.indexers(period)
         val providers = dev.pov.tv.usenet.UsenetStats.providers(period)
         // The period: every figure below follows it (the daily graphs always show the last 30 days).
-        val periods = listOf<Pair<Long?, Int>>(1L to R.string.us_period_today, 7L to R.string.us_period_week,
-            dev.pov.tv.usenet.UsenetStats.DAYS to R.string.us_period_month, null to R.string.us_period_all)
         fun chip(label: String, chosen: Boolean, key: String, pick: () -> Unit) = text(label, 13, if (chosen) Color.BLACK else ink, true).apply {
             tag = key; gravity = Gravity.CENTER
             setPadding(dp(16), dp(8), dp(16), dp(8)); isClickable = true
@@ -10767,22 +10894,7 @@ class MainActivity : Activity() {
             tabRow.addView(chip(getString(label), tab == usenetStatsTab, "stat-tab:$tab") { usenetStatsTab = tab }, margin(-2, -2).apply { if (index > 0) leftMargin = dp(8) })
         }
         // The period is one button at the end of the tab row ("30 days ▾"); it opens a short menu of the periods.
-        val periodLabel = getString(periods.first { it.first == period }.second)
-        val periodButton = text("$periodLabel  \u25BE", 13, ink, true).apply {
-            tag = "stat-period"; gravity = Gravity.CENTER; contentDescription = periodLabel
-            setPadding(dp(16), dp(8), dp(14), dp(8)); isClickable = true
-            background = rounded(Color.TRANSPARENT, 18, withAlpha(Color.WHITE, 60))
-            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv
-            setOnFocusChangeListener { view, focused ->
-                view.foreground = if (focused) FocusRingDrawable(if (flix) Color.WHITE else accent, dp(18).toFloat(), true, dp(1).toFloat()) else null
-            }
-            setOnClickListener {
-                PovAlertBuilder(this@MainActivity).setSingleChoiceItems(periods.map { getString(it.second) }.toTypedArray(), periods.indexOfFirst { it.first == period }) { dialog, picked ->
-                    dialog.dismiss()
-                    if (periods[picked].first != period) { usenetStatsPeriod = periods[picked].first; usenetStatsPage("stat-period") }
-                }.show()
-            }
-        }.pressable(18)
+        val periodButton = statPeriodButton(period) { usenetStatsPeriod = it; usenetStatsPage("stat-period") }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         bar.addView(tabRow, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(periodButton, margin(-2, -2).apply { leftMargin = dp(10) })
@@ -10790,14 +10902,14 @@ class MainActivity : Activity() {
         val locale = java.util.Locale.getDefault()
         fun seconds(ms: Long) = String.format(locale, "%.1f s", ms / 1000.0)
         fun share(perMille: Long) = String.format(locale, "%.1f%%", perMille / 10.0)
-        fun mbits(rate: Long) = "${rate * 8 / 1_000_000} Mbit/s"
+        fun mbits(rate: Long) = "${rate * 8 / 1_000_000} Mbps"
         fun grade(good: Boolean, fair: Boolean) = when { good -> USENET_PLAYED; fair -> USENET_MISSING; else -> USENET_GRAB }
         fun searchMs(indexer: dev.pov.tv.usenet.UsenetStats.IndexerSummary) =
             searchPreferences.averageMs(if (indexer.id == "easynews") "easynews" else "indexer:${indexer.id}")
 
         if (usenetStatsTab == "indexers") {
             // Indexers.
-            if (indexers.isEmpty()) statEmpty() else {
+            if (indexers.isEmpty()) statEmpty(getString(R.string.us_nothing_yet_hint)) else {
                 val total = indexers.sumOf { it.total }
                 val searched = indexers.map { searchMs(it) }.filter { it >= 0 }
                 statTiles(listOf(
@@ -10848,7 +10960,7 @@ class MainActivity : Activity() {
             }
         } else {
             // News providers.
-            if (providers.isEmpty()) statEmpty() else {
+            if (providers.isEmpty()) statEmpty(getString(R.string.us_nothing_yet_hint)) else {
                 val pieces = providers.sumOf { it.articles + it.missing }
                 val bytes = providers.sumOf { it.bytes }
                 statTiles(listOf(
@@ -10915,6 +11027,153 @@ class MainActivity : Activity() {
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
     }
 
+    /** The Debrid stats page's period in days (1 = today), or null for all time. */
+    private var debridStatsPeriod: Long? = dev.pov.tv.data.DebridStats.DAYS
+    private var debridSampleFilled = false
+
+    /**
+     * Settings → Debrid services → Debrid stats: for each service, plays and failed starts, time to the picture,
+     * download speed, time watched, cache hits and API response time, as tiles, the top three, awards, a ranking (OK
+     * opens one's detail) and side-by-side bars, over a chosen period.
+     */
+    private fun debridStatsPage(focusTag: String? = null) {
+        val keepScroll = scroller.scrollY
+        current = { debridStatsPage() }
+        statsPage = { debridStatsPage(it) }
+        destination = "settings"; refreshNavigation()
+        val period = debridStatsPeriod
+        page(getString(R.string.ds_title), when (period) {
+            null -> getString(R.string.us_subtitle_all)
+            1L -> getString(R.string.us_subtitle_today)
+            else -> getString(R.string.us_subtitle, period)
+        })
+        val stats = dev.pov.tv.data.DebridStats
+        if (stats.file == null) stats.file = java.io.File(filesDir, "debrid-stats.json")
+        // Preview builds: made-up figures (once) when there are none yet, to look at the page before any playback.
+        if (BuildConfig.SAMPLE_STATS && !debridSampleFilled && stats.services(null).isEmpty()) { debridSampleFilled = true; stats.fillSample() }
+        val services = stats.services(period)
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(statPeriodButton(period) { debridStatsPeriod = it; debridStatsPage("stat-period") }, margin(-2, -2))
+        body.addView(bar, margin(-1, -2, top = 4, bottom = 4))
+        val locale = java.util.Locale.getDefault()
+        fun seconds(ms: Long) = String.format(locale, "%.1f s", ms / 1000.0)
+        fun mbits(bits: Long) = String.format(locale, if (bits >= 10_000_000) "%.0f Mbps" else "%.1f Mbps", bits / 1_000_000.0)
+        fun watched(ms: Long) = if (ms < 3_600_000) "${ms / 60_000} min" else String.format(locale, "%.1f h", ms / 3_600_000.0)
+        fun grade(good: Boolean, fair: Boolean) = when { good -> USENET_PLAYED; fair -> USENET_MISSING; else -> USENET_GRAB }
+
+        if (services.isEmpty()) statEmpty(getString(R.string.ds_nothing_yet_hint)) else {
+            val plays = services.sumOf { it.plays }
+            val started = services.filter { it.startMs > 0 }
+            val sped = services.filter { it.bitsPerSecond > 0 }
+            val checked = services.sumOf { it.checked }
+            statTiles(listOf(
+                StatTile(getString(R.string.ds_tile_plays), String.format(locale, "%,d", plays), USENET_DATA),
+                StatTile(getString(R.string.ds_tile_start), if (started.isEmpty()) "–"
+                    else seconds(started.sumOf { it.startMs * it.plays } / started.sumOf { it.plays }.coerceAtLeast(1)), USENET_PLAYED),
+                StatTile(getString(R.string.ds_tile_speed), if (sped.isEmpty()) "–" else mbits(sped.map { it.bitsPerSecond }.average().toLong()), USENET_BROKE),
+                StatTile(getString(R.string.ds_tile_hits), if (checked == 0L) "–" else "${services.sumOf { it.cached } * 100 / checked}%", USENET_MISSING)))
+            // Ranked by how often its starts showed a picture, trusted more as it has more of them, then by start time.
+            val ranked = services.sortedWith(compareByDescending<dev.pov.tv.data.DebridStats.Summary> { it.worked * minOf(it.total, 5) }
+                .thenBy { if (it.startMs > 0) it.startMs else Long.MAX_VALUE })
+            val qualified = ranked.filter { it.total >= 3 }
+            if (qualified.size >= 2) statPodium(qualified.take(3).map { it.name to getString(R.string.us_worked, it.worked) })
+            statTiles(listOfNotNull(
+                qualified.maxByOrNull { it.worked }?.let { StatTile(getString(R.string.us_award_reliable), it.name, USENET_PLAYED, getString(R.string.us_worked, it.worked)) },
+                started.minByOrNull { it.startMs }?.let { StatTile(getString(R.string.ds_award_quickest), it.name, USENET_MISSING, seconds(it.startMs)) },
+                sped.maxByOrNull { it.bitsPerSecond }?.let { StatTile(getString(R.string.us_award_fastest), it.name, USENET_BROKE, mbits(it.bitsPerSecond)) },
+                services.filter { it.watchMs > 0 }.maxByOrNull { it.watchMs }?.let { StatTile(getString(R.string.ds_award_watched), it.name, USENET_DATA, watched(it.watchMs)) }))
+            val rankCard = statCard(getString(R.string.us_rankings))
+            ranked.forEachIndexed { index, service ->
+                val sub = listOfNotNull(getString(R.string.ds_plays, service.plays), service.watchMs.takeIf { it > 0 }?.let(::watched)).joinToString(" · ")
+                statRankRow(rankCard, "d:${service.service}", index + 1, service.name, sub,
+                    if (service.total > 0) getString(R.string.us_worked, service.worked) else "–", service.worked / 100f,
+                    if (service.total == 0) USENET_OTHER else grade(service.worked >= 85, service.worked >= 60)) { detail ->
+                    if (service.total > 0) {
+                        val outcomes = listOf(service.plays) + service.failures.toList()
+                        val colours = listOf(USENET_PLAYED, USENET_MISSING, USENET_BROKE, USENET_GRAB, USENET_OTHER)
+                        detail.addView(UsenetShareBar(this, outcomes.zip(colours), dp(1).toFloat(), withAlpha(Color.WHITE, 20)), margin(-1, 10, bottom = 8))
+                        detail.addView(statLegend(colours, listOf(R.string.us_legend_played, R.string.ds_legend_not_cached, R.string.ds_legend_dead,
+                            R.string.ds_legend_error, R.string.ds_legend_slow).map { getString(it) }.zip(outcomes).filter { it.second > 0 }
+                            .map { (name, count) -> "$name $count" }, outcomes.map { it > 0 }))
+                    }
+                    listOfNotNull(
+                        service.startMs.takeIf { it > 0 }?.let { getString(R.string.ds_start_line, seconds(it), seconds(service.fastestStartMs)) },
+                        service.bitsPerSecond.takeIf { it > 0 }?.let { getString(R.string.ds_speed_line, mbits(it), mbits(service.bestBitsPerSecond)) },
+                        service.watchMs.takeIf { it > 0 }?.let { getString(R.string.ds_watch_line, watched(it)) },
+                        service.hitRate.takeIf { it >= 0 }?.let { getString(R.string.ds_hits_line, service.cached, service.checked, it) },
+                        service.apiCalls.takeIf { it > 0 }?.let { getString(R.string.ds_api_line, service.apiMs, service.apiFailedRate) }
+                    ).forEach { detail.addView(text(it, 11, muted), margin(-1, -2, top = 6)) }
+                }
+            }
+            val compare = statCard(getString(R.string.us_compare))
+            val tried = ranked.filter { it.total > 0 }
+            if (tried.isNotEmpty()) statBars(compare, getString(R.string.us_tile_worked), tried.map {
+                StatBar(it.name, it.worked / 100f, grade(it.worked >= 85, it.worked >= 60), "${it.worked}%")
+            })
+            if (started.isNotEmpty()) {
+                val slowest = started.maxOf { it.startMs }.coerceAtLeast(1)
+                statBars(compare, getString(R.string.ds_compare_start), started.sortedBy { it.startMs }.map {
+                    StatBar(it.name, it.startMs / slowest.toFloat(), grade(it.startMs < 3_000, it.startMs < 8_000), seconds(it.startMs))
+                })
+            }
+            if (sped.isNotEmpty()) {
+                val fastest = sped.maxOf { it.bitsPerSecond }.coerceAtLeast(1)
+                statBars(compare, getString(R.string.ds_tile_speed), sped.sortedByDescending { it.bitsPerSecond }.map {
+                    StatBar(it.name, it.bitsPerSecond / fastest.toFloat(), USENET_BROKE, mbits(it.bitsPerSecond))
+                })
+            }
+            val hitting = services.filter { it.hitRate >= 0 }
+            if (hitting.isNotEmpty()) statBars(compare, getString(R.string.ds_compare_hits), hitting.sortedByDescending { it.hitRate }.map {
+                StatBar(it.name, it.hitRate / 100f, grade(it.hitRate >= 50, it.hitRate >= 20), "${it.hitRate}%")
+            })
+            val watching = services.filter { it.watchMs > 0 }
+            if (watching.isNotEmpty()) {
+                val most = watching.maxOf { it.watchMs }.coerceAtLeast(1)
+                statBars(compare, getString(R.string.ds_compare_watch), watching.sortedByDescending { it.watchMs }.map {
+                    StatBar(it.name, it.watchMs / most.toFloat(), USENET_DATA, watched(it.watchMs))
+                })
+            }
+            val asked = services.filter { it.apiCalls > 0 && it.apiMs > 0 }
+            if (asked.isNotEmpty()) {
+                val slowest = asked.maxOf { it.apiMs }.coerceAtLeast(1)
+                statBars(compare, getString(R.string.ds_compare_api), asked.sortedBy { it.apiMs }.map {
+                    StatBar(it.name, it.apiMs / slowest.toFloat(), grade(it.apiMs < 600 && it.apiFailedRate < 5, it.apiMs < 2_000 && it.apiFailedRate < 20), "${it.apiMs} ms")
+                })
+            }
+        }
+
+        val resetCard = settingsGroup("", null, heading = false)
+        settingsRow(resetCard, getString(R.string.us_reset), "", getString(R.string.us_reset_hint), danger = true) {
+            PovAlertBuilder(this).setTitle(getString(R.string.us_reset)).setMessage(getString(R.string.ds_reset_confirm))
+                .setPositiveButton(getString(R.string.us_reset)) { _, _ -> stats.reset(); usenetStatsOpen.clear(); debridStatsPage() }
+                .setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        body.addView(View(this), margin(-1, 24))
+        if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
+    /** The stats pages' period: one button ("30 days ▾") opening a short menu of the periods; [choose] gets a new pick. */
+    private fun statPeriodButton(period: Long?, choose: (Long?) -> Unit): TextView {
+        val periods = listOf<Pair<Long?, Int>>(1L to R.string.us_period_today, 7L to R.string.us_period_week, 30L to R.string.us_period_month, null to R.string.us_period_all)
+        val periodLabel = getString(periods.first { it.first == period }.second)
+        return text("$periodLabel  \u25BE", 13, ink, true).apply {
+            tag = "stat-period"; gravity = Gravity.CENTER; contentDescription = periodLabel
+            setPadding(dp(16), dp(8), dp(14), dp(8)); isClickable = true
+            background = rounded(Color.TRANSPARENT, 18, withAlpha(Color.WHITE, 60))
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv
+            setOnFocusChangeListener { view, focused ->
+                view.foreground = if (focused) FocusRingDrawable(if (flix) Color.WHITE else accent, dp(18).toFloat(), true, dp(1).toFloat()) else null
+            }
+            setOnClickListener {
+                PovAlertBuilder(this@MainActivity).setSingleChoiceItems(periods.map { getString(it.second) }.toTypedArray(), periods.indexOfFirst { it.first == period }) { dialog, picked ->
+                    dialog.dismiss()
+                    if (periods[picked].first != period) choose(periods[picked].first)
+                }.show()
+            }
+        }.pressable(18)
+    }
+
     private class StatTile(val label: String, val value: String, val colour: Int, val note: String = "")
     private class StatBar(val name: String, val fraction: Float, val colour: Int, val label: String)
 
@@ -10928,9 +11187,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun statEmpty() {
+    private fun statEmpty(hint: String) {
         val card = settingsGroup("", null, heading = false)
-        settingsRow(card, getString(R.string.us_nothing_yet), "", getString(R.string.us_nothing_yet_hint)) {}
+        settingsRow(card, getString(R.string.us_nothing_yet), "", hint) {}
     }
 
     private fun statCard(title: String): LinearLayout {
@@ -11027,7 +11286,7 @@ class MainActivity : Activity() {
         statFocusable(row, 9)
         row.setOnClickListener {
             if (!usenetStatsOpen.remove(key)) usenetStatsOpen += key
-            usenetStatsPage("setting:stat:$key")
+            statsPage("setting:stat:$key")
         }
         card.addView(row.pressable(9), margin(-1, -2))
         if (open) {
@@ -12015,6 +12274,8 @@ class MainActivity : Activity() {
             settingsRow(sources, getString(R.string.t_mediaflow_proxy),
                 if (!mediaFlow.ready) getString(R.string.t_off) else getString(R.string.t_mediaflow_x_items, mediaFlow.debrid.size, mediaFlow.addons.size),
                 getString(R.string.t_mediaflow_row_desc), status = mediaFlow.ready && (mediaFlow.debrid.isNotEmpty() || mediaFlow.addons.isNotEmpty())) { navigate { mediaFlowPage() } }
+            // Debrid stats, under MediaFlow Proxy, once a service is linked (as Usenet stats sits in the Usenet group).
+            if (linkedDebrids.isNotEmpty()) settingsRow(sources, getString(R.string.ds_title), "", getString(R.string.ds_row_hint)) { navigate { debridStatsPage() } }
             val usenetGroup = settingsGroup(getString(R.string.t_usenet), "library")
             val easynewsLinked = Easynews.credentials(store) != null
             settingsRow(usenetGroup, getString(R.string.rg_easynews_row), if (!easynewsLinked) getString(R.string.t_not_connected) else if (Easynews.enabled(store)) getString(R.string.t_on) else getString(R.string.t_off),
@@ -12102,7 +12363,7 @@ class MainActivity : Activity() {
                 Triple(R.drawable.pov_about_introdb, getString(R.string.t_theintrodb), getString(R.string.t_skip_intro_recap_and_credits_times)),
                 Triple(R.drawable.pov_about_skipdb, getString(R.string.t_skipdb), getString(R.string.t_skipdb_credit)),
                 Triple(0, getString(R.string.t_aniskip), getString(R.string.t_anime_skip_times)),
-                Triple(R.drawable.pov_about_opensubtitles, getString(R.string.t_opensubtitles), getString(R.string.t_subtitles_found_online)),
+                Triple(R.drawable.pov_about_opensubtitles, getString(R.string.t_opensubtitles), getString(R.string.opensubtitles_credit)),
                 Triple(R.drawable.pov_about_subdl, getString(R.string.t_subdl), getString(R.string.t_subtitles_found_online)),
                 Triple(R.drawable.pov_about_wyzie, getString(R.string.t_wyzie_subs), getString(R.string.t_subtitles_with_your_key)),
                 Triple(R.drawable.pov_about_seekr, getString(R.string.t_seekr), getString(R.string.t_seek_previews_with_your_key)),
@@ -12299,7 +12560,8 @@ class MainActivity : Activity() {
         val osUser = store.get(InAppPlaybackSession.OPENSUBTITLES_USER)
         settingsRow(card, "OpenSubtitles.com", osUser.ifBlank { getString(R.string.t_not_set) },
             "Optional: your OpenSubtitles.com account. With VIP it becomes the main subtitle source. Otherwise OpenSubtitles.com " +
-                "is used when the other sources have no subtitle (mostly new films), with or without an account.", status = osUser.isNotBlank()) {
+                "is used when the other sources have no subtitle (mostly new films): 5 a day without an account, 20 with a free one. " +
+                getString(R.string.opensubtitles_credit) + ".", status = osUser.isNotBlank()) {
             keyActions("OpenSubtitles.com", osUser.isNotBlank(), change = { openSubtitlesSignIn() }) {
                 confirm("Sign out of OpenSubtitles.com on this device?") {
                     store.remove(InAppPlaybackSession.OPENSUBTITLES_USER); store.remove(InAppPlaybackSession.OPENSUBTITLES_PASSWORD); refreshSettings()
@@ -12335,6 +12597,8 @@ class MainActivity : Activity() {
             MiniPlayerPreferences(this).enabled) { on -> MiniPlayerPreferences(this).enabled = on }
         settingsToggle(screens, getString(R.string.t_pause_info_screen), getString(R.string.t_pause_info_screen_hint),
             PauseInfoPreferences(this).enabled) { on -> PauseInfoPreferences(this).enabled = on }
+        settingsToggle(screens, getString(R.string.t_show_download_speed), getString(R.string.t_show_download_speed_hint),
+            PlaybackSpeed.shown(store)) { on -> store.put(PlaybackSpeed.SHOW, on.toString()) }
         val skipStep = SkipStepPreferences(this)
         settingsRow(screens, getString(R.string.t_skip_step), getString(R.string.t_x_seconds_short, skipStep.seconds), getString(R.string.t_skip_step_hint)) {
             val options = SkipStepPreferences.OPTIONS
@@ -12351,6 +12615,9 @@ class MainActivity : Activity() {
         settingsToggle(episodes, getString(R.string.t_auto_play_next_episode), getString(R.string.t_when_an_episode_s_credits_start) +
             getString(R.string.t_in_the_last_12_seconds_when),
             SkipButtonPreferences(this).autoNext) { on -> SkipButtonPreferences(this).autoNext = on }
+        // Season packs only matter for episodes, so they sit here rather than among the link filters.
+        settingsToggle(episodes, getString(R.string.t_season_packs_setting), getString(R.string.t_season_packs_setting_hint),
+            dev.pov.tv.data.SeasonPacks.enabled()) { on -> store.put(dev.pov.tv.data.SeasonPacks.ENABLED, on.toString()) }
 
         val video = settingsGroup(getString(R.string.rg_video_engine), "nowplaying")
         settingsRow(video, getString(R.string.t_player_engine), PlayerEngine.label(this),
@@ -12426,11 +12693,13 @@ class MainActivity : Activity() {
         }
         // Seek previews last: the Seekr card carries a QR code, which sits better at the end of the tab.
         val previews = settingsGroup(getString(R.string.rg_seek_previews), "nowplaying")
-        settingsToggle(previews, getString(R.string.t_seek_previews_seekr), getString(R.string.t_shows_a_thumbnail_of_the_scene),
+        // 32-bit and low-RAM devices: previews take memory they don't have to spare (Seekr's sheets ~150–200 MB on the TCL).
+        fun previewNote(hint: String) = if (DeviceMemory.lowEnd(this)) hint + "\n\n" + getString(R.string.t_seek_previews_memory_note) else hint
+        settingsToggle(previews, getString(R.string.t_seek_previews_seekr), previewNote(getString(R.string.t_shows_a_thumbnail_of_the_scene)),
             SeekrPreferences(this).enabled) { on -> SeekrPreferences(this).enabled = on }
         // Built-in previews, made on this device from the video itself (for titles Seekr doesn't have).
         val builtIn = BuiltInPreviewPreferences(this)
-        settingsToggle(previews, getString(R.string.t_built_in_seek_previews), getString(R.string.t_built_in_seek_previews_hint),
+        settingsToggle(previews, getString(R.string.t_built_in_seek_previews), previewNote(getString(R.string.t_built_in_seek_previews_hint)),
             builtIn.enabled) { on -> BuiltInPreviewPreferences(this).enabled = on; refreshSettings() }
         if (builtIn.enabled) settingsRow(previews, getString(R.string.t_start_playback_when), getString(R.string.t_x_of_previews_ready, builtIn.startAt),
             getString(R.string.t_start_playback_when_hint)) {
@@ -13506,7 +13775,7 @@ class MainActivity : Activity() {
             val line = object : LinearLayout(this) {
                 override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
                     super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            }.apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false; setPadding(dp(4), 0, dp(4), 0) }
+            }.apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false; setPadding(dp(4), 0, dp(4), 0); setTag(R.id.pov_grid_row, true) }
             chunk.forEachIndexed { index, view -> line.addView(view, LinearLayout.LayoutParams(0, -1, 1f).apply { if (index > 0) leftMargin = dp(gap) }) }
             // The spacers that fill a short row match its height too: one fixed-height child made the row (and with it
             // every match-height cell) only as tall as that child, so a part-filled row of tiles collapsed to a line.
@@ -13514,6 +13783,17 @@ class MainActivity : Activity() {
             card.addView(line, margin(-1, -2, top = if (rowIndex == 0) 6 else gap, bottom = 0))
         }
         card.addView(View(this), margin(-1, 6))
+    }
+
+    /** Whether [from] and [to] are cells of the same [gridRows] row. */
+    private fun sameGridRow(from: View?, to: View?): Boolean {
+        if (from == null || to == null) return false
+        var row: View? = from
+        while (row != null && row.getTag(R.id.pov_grid_row) != true) row = row.parent as? View
+        if (row == null) return false
+        var at: View? = to
+        while (at != null && at !== row) at = at.parent as? View
+        return at === row
     }
 
     private fun tileGrid(card: LinearLayout, tiles: List<Tile>, columns: Int = tileColumns()) = gridRows(card, tiles.map(::switchTile), columns)
@@ -13997,7 +14277,7 @@ class MainActivity : Activity() {
                     OffcloudApi(store).setApiKey(key) { cancelled.get() }
                     runOnUiThread {
                         if (dialog.isShowing && request == generation && !isFinishing && !isDestroyed) {
-                            if (store.get("playback.priority").isBlank() && !store.has("torbox.token")) store.put("playback.service", "offcloud")
+                            if (store.get("playback.priority").isBlank() && !store.has("torbox.token")) { store.put("playback.service", "offcloud") }
                             dialog.dismiss()
                             toast(getString(R.string.t_offcloud_connected)); refreshSettings()
                         }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- OpenSubtitles.com's required credit for apps on a free API key: their exact wording, so it stays English. -->
+    <string name="opensubtitles_credit" translatable="false">Subtitles provided by OpenSubtitles.com</string>
+</resources>

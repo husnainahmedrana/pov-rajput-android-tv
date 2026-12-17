@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_seek_previews_memory_note">No recomendado en este dispositivo: las vistas previas usan memoria extra y Nabrio puede cerrarse al reproducir.</string>
+</resources>

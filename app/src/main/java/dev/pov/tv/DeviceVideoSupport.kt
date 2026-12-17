@@ -18,6 +18,11 @@ internal object DeviceVideoSupport {
         /** A hardware HEVC decoder with the Main 10 profile (HDR and 10-bit releases). */
         val hevc10: Boolean,
         val dolbyVision: Boolean,
+        /**
+         * Codecs played in software unless a hardware decoder exists: those found in hardware ("vc1", "mpeg2", and
+         * "avc10" for a Hi10P-capable H.264 one). Null: not known (nothing is marked for them).
+         */
+        val hardwareExtras: Set<String>? = null,
     )
 
     @Volatile private var cached: Caps? = null
@@ -25,6 +30,9 @@ internal object DeviceVideoSupport {
 
     private const val SOFTWARE_LIMIT = 1080
     private val HEIGHTS = listOf(4320, 2160, 1440, 1080, 720, 480)
+    /** Codecs Nabrio can still play with its software decoder (FFmpeg), too slowly above 720p on most TV chips. */
+    private val EXTRA_TYPES = mapOf("video/wvc1" to "vc1", "video/vc1" to "vc1", "video/mpeg2" to "mpeg2")
+    private const val EXTRA_SOFTWARE_LIMIT = 720
     private val TYPES = mapOf("video/hevc" to "hevc", "video/avc" to "avc", "video/av01" to "av1", "video/x-vnd.on2.vp9" to "vp9")
 
     private fun hardware(info: MediaCodecInfo): Boolean =
@@ -36,10 +44,16 @@ internal object DeviceVideoSupport {
         val heights = mutableMapOf<String, Int>()
         var hevc10 = false
         var dolbyVision = false
+        val extras = mutableSetOf<String>()
         decoders.forEach { info ->
             info.supportedTypes.forEach { type ->
                 val mime = type.lowercase()
                 if (mime == "video/dolby-vision") { dolbyVision = true; return@forEach }
+                // Some chips list software decoders under their own name (Amlogic's c2.amlogic.vc1.decoder.sw).
+                val realHw = hardware(info) && !info.name.endsWith(".sw", true)
+                EXTRA_TYPES[mime]?.let { extra -> if (realHw) extras += extra; return@forEach }
+                if (mime == "video/avc" && realHw && runCatching { info.getCapabilitiesForType(type).profileLevels.any {
+                        it.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10 } }.getOrDefault(false)) extras += "avc10"
                 val codec = TYPES[mime] ?: return@forEach
                 val caps = runCatching { info.getCapabilitiesForType(type) }.getOrNull() ?: return@forEach
                 val video = caps.videoCapabilities ?: return@forEach
@@ -54,7 +68,7 @@ internal object DeviceVideoSupport {
                     }) hevc10 = true
             }
         }
-        return Caps(heights, hevc10, dolbyVision)
+        return Caps(heights, hevc10, dolbyVision, extras)
     }
 
     /** "TV" or "DEVICE" for the short capital notes in the link list. */
@@ -76,6 +90,19 @@ internal object DeviceVideoSupport {
         val hdrBase = has("HDR10\\+|HDR10PLUS|HDR10|HDR|HLG")
         // Dolby Vision with no HDR10/HLG picture underneath (Profile 5, common on web releases) needs a real DV decoder.
         if (dv && !hdrBase && !caps.dolbyVision) return dolbyVisionOnlyNote()
+        // VC-1 (older Blu-rays), MPEG-2 (DVDs, broadcasts) and Hi10P (10-bit H.264, anime): played in software without a
+        // hardware decoder, which stutters above 720p on TV chips. VC-1 without a height is nearly always a 1080p remux.
+        caps.hardwareExtras?.let { hw ->
+            val avc = has("AVC|[HX][ ._-]?264")
+            val (extra, label, assumed) = when {
+                has("VC[ ._-]?1|WVC1") -> Triple("vc1", "VC-1", 1080)
+                has("MPEG[ ._-]?2|MPEG2VIDEO") -> Triple("mpeg2", "MPEG-2", 0)
+                has("HI10P?") || (avc && has("10[ ._-]?BITS?")) -> Triple("avc10", "10-BIT H.264", 0)
+                else -> Triple("", "", 0)
+            }
+            if (extra.isNotEmpty() && extra !in hw && (height ?: assumed) > EXTRA_SOFTWARE_LIMIT)
+                return L10n.tr(R.string.t_x_software_only_on_this_x, "%1\$s · SOFTWARE ONLY ON THIS %2\$s", label, noun)
+        }
         val codec = when {
             has("AV1") -> "av1"
             has("HEVC|[HX][ ._-]?265") -> "hevc"

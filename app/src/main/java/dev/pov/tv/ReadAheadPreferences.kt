@@ -29,10 +29,12 @@ internal class ReadAheadPreferences(context: Context) {
         // only 2–3 s buffered the picture froze at 0:02–0:03 on nearly every start; the opening articles are now
         // fetched beside the seek index ([dev.pov.tv.usenet.UsenetMedia.warmIndex]), so the start needs less.
         // TRIAL (2026-11-28): if starts freeze again at 0:02–0:03, set USENET_FIRST_START_MS back to USENET_START_MS.
-        val startMs = if (usenet) USENET_FIRST_START_MS else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS
+        // Debrid and direct files: the picture starts on 1.5 s of video (Media3's default waits for 2.5 s); the read-ahead
+        // keeps filling behind it, and a stall still restarts on the usual 5 s.
+        val startMs = if (usenet) USENET_FIRST_START_MS else FILE_START_MS
         val restartMs = if (usenet) USENET_START_MS else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
         if (read == ReadAhead.STANDARD) {
-            if (!usenet) return builder.build()
+            if (!usenet) return builder.setBufferDurationsMs(DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, startMs, restartMs).build()
             return builder.setBufferDurationsMs(DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, startMs, restartMs)
                 .setTargetBufferBytes(usenetBudgetBytes(Runtime.getRuntime().maxMemory(), DefaultLoadControl.DEFAULT_MAX_BUFFER_MS / 1000))
                 .setPrioritizeTimeOverSizeThresholds(false).build()
@@ -50,6 +52,8 @@ internal class ReadAheadPreferences(context: Context) {
         /** Ten seconds covers the keyframe gap of almost every film encode. */
         const val BACK_BUFFER_MS = 10_000
         const val PROGRESSIVE_BACK_BUFFER_MS = 3_000
+        /** Video the picture starts on for debrid and direct files. */
+        const val FILE_START_MS = 1_500
 
         /** 3 s only for an eligible TV progressive HTTP file on MAXIMUM, not Usenet; otherwise 10 s, so a skip back plays from memory. */
         internal fun retainedBackBufferMs(usenet: Boolean, read: ReadAhead, tvProgressiveFile: Boolean): Int =

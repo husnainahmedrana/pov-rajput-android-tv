@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_title">Debrid-statistieken</string>
+    <string name="ds_row_hint">Afspelingen, starttijden, snelheid, kijktijd en cachetreffers per dienst</string>
+    <string name="ds_nothing_yet_hint">Verschijnt nadat je debrid-links zoekt of afspeelt</string>
+    <string name="ds_tile_plays">Afspelingen</string>
+    <string name="ds_tile_start">Gem. start</string>
+    <string name="ds_tile_speed">Gem. snelheid</string>
+    <string name="ds_tile_hits">Cachetreffers</string>
+    <string name="ds_award_quickest">Snelste start</string>
+    <string name="ds_award_watched">Meest bekeken</string>
+    <string name="ds_plays">%1$d afspelingen</string>
+    <string name="ds_legend_not_cached">Niet in cache</string>
+    <string name="ds_legend_dead">Bestand weg</string>
+    <string name="ds_legend_error">Dienstfout</string>
+    <string name="ds_legend_slow">Te traag</string>
+    <string name="ds_start_line">Start: %1$s gemiddeld, %2$s snelst</string>
+    <string name="ds_speed_line">Snelheid: %1$s gemiddeld, %2$s hoogst</string>
+    <string name="ds_watch_line">Bekeken: %1$s</string>
+    <string name="ds_hits_line">In cache: %1$d van %2$d gecontroleerde links (%3$d%%)</string>
+    <string name="ds_api_line">API: %1$d ms gemiddeld, %2$d%% geen antwoord</string>
+    <string name="ds_compare_start">Starttijd</string>
+    <string name="ds_compare_hits">Cachetreffers</string>
+    <string name="ds_compare_watch">Kijktijd</string>
+    <string name="ds_compare_api">API-reactietijd</string>
+    <string name="ds_reset_confirm">Alle debrid-statistieken op dit apparaat wissen?</string>
+</resources>

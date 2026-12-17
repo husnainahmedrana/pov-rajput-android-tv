@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crash_title">%1$s s\'est fermé à cause d\'une erreur</string>
+    <string name="crash_note">Envoyez le rapport pour que ce soit corrigé. Il contient seulement l\'erreur, la version de l\'app et le modèle de votre appareil.</string>
+    <string name="crash_saved_x">Enregistré sous %1$s</string>
+    <string name="crash_send">Envoyer le rapport</string>
+    <string name="crash_close">Fermer</string>
+    <string name="crash_sending">Envoi…</string>
+    <string name="crash_sent">Envoyé, merci !</string>
+    <string name="crash_sent_x">Envoyé, merci ! Rapport n° %1$s</string>
+    <string name="crash_failed">Échec de l\'envoi. Vérifiez la connexion Internet et réessayez.</string>
+    <string name="crash_save">Enregistrer dans Téléchargements</string>
+</resources>

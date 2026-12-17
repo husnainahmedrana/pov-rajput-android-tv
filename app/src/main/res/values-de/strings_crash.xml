@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crash_title">%1$s wurde wegen eines Fehlers beendet</string>
+    <string name="crash_note">Sende den Bericht, damit es behoben werden kann. Er enthält nur den Fehler, die App-Version und dein Gerätemodell.</string>
+    <string name="crash_saved_x">Gespeichert als %1$s</string>
+    <string name="crash_send">Bericht senden</string>
+    <string name="crash_close">Schließen</string>
+    <string name="crash_sending">Wird gesendet…</string>
+    <string name="crash_sent">Gesendet, danke!</string>
+    <string name="crash_sent_x">Gesendet, danke! Bericht Nr. %1$s</string>
+    <string name="crash_failed">Senden fehlgeschlagen. Prüfe die Internetverbindung und versuche es erneut.</string>
+    <string name="crash_save">In Download speichern</string>
+</resources>

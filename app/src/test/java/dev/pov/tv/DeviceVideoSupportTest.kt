@@ -21,6 +21,23 @@ class DeviceVideoSupportTest {
         assertNull(problem("anything", 2160, DeviceVideoSupport.Caps(emptyMap(), false, false)))
     }
 
+    @Test fun `VC-1, MPEG-2 and Hi10P above 720p are software only without a hardware decoder`() {
+        val tv = budget.copy(hardwareExtras = emptySet())
+        assertTrue(problem("Movie.2008.1080p.BluRay.REMUX.VC-1.DTS-HD.MA", 1080, tv)!!.startsWith("VC-1 · SOFTWARE ONLY ON THIS"))
+        // A VC-1 remux without a height is still taken as 1080p.
+        assertTrue(problem("Movie 2008 BluRay Remux VC1 TrueHD", null, tv)!!.startsWith("VC-1"))
+        assertTrue(problem("Concert.1080i.BluRay.REMUX.MPEG-2", 1080, tv)!!.startsWith("MPEG-2"))
+        assertTrue(problem("[Group] Anime - 01 [1080p Hi10P]", 1080, tv)!!.startsWith("10-BIT H.264"))
+        assertTrue(problem("Anime.S01E01.1080p.BluRay.10bit.x264", 1080, tv)!!.startsWith("10-BIT H.264"))
+        // 720p and below, DVD MPEG-2 without a height, and 10-bit HEVC are left alone.
+        assertNull(problem("Movie.720p.BluRay.VC-1", 720, tv))
+        assertNull(problem("Movie.DVD.MPEG-2", null, tv))
+        assertNull(problem("Movie 1080p 10bit HEVC", 1080, tv))
+        // Hardware for them, or capabilities unknown: never marked.
+        assertNull(problem("Movie.2008.1080p.BluRay.REMUX.VC-1", 1080, budget.copy(hardwareExtras = setOf("vc1", "mpeg2", "avc10"))))
+        assertNull(problem("Movie.2008.1080p.BluRay.REMUX.VC-1", 1080, budget))
+    }
+
     @Test fun `Dolby Vision without an HDR10 picture needs a DV decoder, DV with HDR10 does not`() {
         assertTrue(problem("Show.S01E01.2160p.WEB-DL.DV.HEVC", 2160, strong)!!.startsWith("DOLBY VISION ONLY"))
         assertNull(problem("Movie.2160p.BluRay.REMUX.DV.HDR10.HEVC", 2160, strong))

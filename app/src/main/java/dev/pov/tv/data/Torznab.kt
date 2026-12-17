@@ -237,7 +237,7 @@ class Torznab(
         val series = identity.type == "series"
         // Season packs: private trackers often keep only those, and an aggregate's other trackers answering the
         // episode would otherwise hide them. Kept a while, so the next episode of the season finds them at once.
-        val packs: java.util.concurrent.Future<List<Release>>? = if (series && identity.title.isNotBlank())
+        val packs: java.util.concurrent.Future<List<Release>>? = if (series && identity.title.isNotBlank() && SeasonPacks.enabled())
             submit { runCatching { ask(indexer, "t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}", agent) }.getOrDefault(emptyList()) } else null
         val otherSearches = names(others).map { other -> submit {
             runCatching { if (series) ask(indexer, "t=tvsearch&q=${Net.encode(other)}&season=${identity.season}", agent)
@@ -265,6 +265,8 @@ class Torznab(
             .sortedByDescending { it.seeders ?: -1 }.take(limit).let { kept ->
                 // A whole season: its size is the season's, so the limit and sorting use the share per episode.
                 val packs = if (series) kept.filter { SeasonPacks.isPackFor(it.title, identity.season) } else emptyList()
+                // Season packs switched off: left out.
+                if (packs.isNotEmpty() && !SeasonPacks.enabled()) return@let kept.filter { it !in packs }.map { it to null }
                 val episodes = if (packs.isEmpty()) null else episodesIn(identity.imdbId, identity.season, identity.episode)
                 kept.map { release -> release to episodes?.takeIf { release in packs && release.size != null } }
             }.map { (release, episodes) ->

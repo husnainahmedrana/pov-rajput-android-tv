@@ -78,6 +78,9 @@ class Newznab(
         // with it, are often not linked to the IMDb id, so the id search never returns them. One or two more searches.
         if (local != null) releases = (releases + localSearch(identity, year, local, ::ask)).distinctBy { it.link }
         if (!series) return links(indexer, releases, newsProvider)
+        // Season packs switched off: only this episode's own releases, and no season search (one API hit saved).
+        if (!SeasonPacks.enabled()) return links(indexer, releases.filter { episodeOf(it.title)?.let { (season, episode) ->
+            season == identity.season && episode == identity.episode } == true }, newsProvider)
         // Whole-season packs: those this answer already has, and one season search per indexer (kept 2 hours, so the
         // season's other episodes cost no more searches). An indexer that refuses a season-only search just gives
         // none this time; that failure is not kept, so the next search asks again.
@@ -355,6 +358,9 @@ class Newznab(
             return Regex("^(?:(?:19|20)\\d\\d )?(?:s\\d{1,2}|seasons? ?\\d{1,2}|complete)").containsMatchIn(rest)
         }
 
+        /** [ApiException.errorKey] of a request that got no answer at all (refused, timed out, no route). */
+        const val UNREACHABLE = "unreachable"
+
         /** A plain GET over HTTP or HTTPS (a home NZBHydra2 is usually plain HTTP), capped at [limit] bytes. */
         fun fetch(address: String, agent: String, limit: Int): String {
             val url = try { URL(address) } catch (_: Exception) { throw ApiException(0, L10n.tr(R.string.t_the_indexer_address_is_invalid, "The indexer address is invalid.")) }
@@ -382,7 +388,7 @@ class Newznab(
                 }
                 return out.toString("UTF-8")
             } catch (error: ApiException) { throw error
-            } catch (error: IOException) { throw ApiException(0, L10n.tr(R.string.t_the_indexer_couldn_t_be_reached, "The indexer couldn't be reached."))
+            } catch (error: IOException) { throw ApiException(0, L10n.tr(R.string.t_the_indexer_couldn_t_be_reached, "The indexer couldn't be reached."), UNREACHABLE)
             } finally { connection.disconnect() }
         }
     }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="crash_title">%1$s si è chiuso per un errore</string>
+    <string name="crash_note">Invia il rapporto così si può correggere. Contiene solo l\'errore, la versione dell\'app e il modello del dispositivo.</string>
+    <string name="crash_saved_x">Salvato come %1$s</string>
+    <string name="crash_send">Invia rapporto</string>
+    <string name="crash_close">Chiudi</string>
+    <string name="crash_sending">Invio…</string>
+    <string name="crash_sent">Inviato, grazie!</string>
+    <string name="crash_sent_x">Inviato, grazie! Rapporto n. %1$s</string>
+    <string name="crash_failed">Invio non riuscito. Controlla la connessione a internet e riprova.</string>
+    <string name="crash_save">Salva in Download</string>
+</resources>

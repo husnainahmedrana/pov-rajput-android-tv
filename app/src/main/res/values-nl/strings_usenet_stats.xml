@@ -13,7 +13,7 @@
     <string name="us_other_failed">%1$d niet af te spelen</string>
     <string name="us_worked">%1$d%% werkte</string>
     <string name="us_pieces">%1$s stukken</string>
-    <string name="us_best_speed">max. %1$d Mbit/s</string>
+    <string name="us_best_speed">max. %1$d Mbps</string>
     <string name="us_rescued">%1$d aangevuld als back-up</string>
     <string name="us_missing_share">%1$s ontbreekt</string>
     <string name="us_reset">Statistieken wissen</string>

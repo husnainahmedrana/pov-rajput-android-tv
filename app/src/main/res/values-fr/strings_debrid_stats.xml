@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_title">Statistiques debrid</string>
+    <string name="ds_row_hint">Lectures, temps de démarrage, vitesse, temps regardé et liens en cache pour chaque service</string>
+    <string name="ds_nothing_yet_hint">Apparaît après avoir cherché ou lu des liens debrid</string>
+    <string name="ds_tile_plays">Lectures</string>
+    <string name="ds_tile_start">Démarrage moyen</string>
+    <string name="ds_tile_speed">Vitesse moyenne</string>
+    <string name="ds_tile_hits">En cache</string>
+    <string name="ds_award_quickest">Démarrage le plus rapide</string>
+    <string name="ds_award_watched">Le plus regardé</string>
+    <string name="ds_plays">%1$d lectures</string>
+    <string name="ds_legend_not_cached">Pas en cache</string>
+    <string name="ds_legend_dead">Fichier supprimé</string>
+    <string name="ds_legend_error">Erreur du service</string>
+    <string name="ds_legend_slow">Trop lent</string>
+    <string name="ds_start_line">Démarrage : %1$s en moyenne, %2$s au plus rapide</string>
+    <string name="ds_speed_line">Vitesse : %1$s en moyenne, %2$s au maximum</string>
+    <string name="ds_watch_line">Regardé : %1$s</string>
+    <string name="ds_hits_line">En cache : %1$d sur %2$d liens vérifiés (%3$d %%)</string>
+    <string name="ds_api_line">API : %1$d ms en moyenne, %2$d %% sans réponse</string>
+    <string name="ds_compare_start">Temps de démarrage</string>
+    <string name="ds_compare_hits">Taux de liens en cache</string>
+    <string name="ds_compare_watch">Temps regardé</string>
+    <string name="ds_compare_api">Réponse de l\'API</string>
+    <string name="ds_reset_confirm">Effacer toutes les statistiques debrid de cet appareil ?</string>
+</resources>

@@ -345,6 +345,36 @@ class TorBoxApi internal constructor(
         }
     }
 
+    /** One of TorBox's CDN regions ("indi", "erth"…), its server, a test file on it, and whether it is the closest. */
+    class CdnRegion(val code: String, val server: String, val testUrl: String, val closest: Boolean)
+
+    /**
+     * TorBox's CDN regions as TorBox lists them now (its speed-test route, which needs no account): the only values the
+     * account's CDN setting takes ("any available CDN", per TorBox's API).
+     */
+    fun cdnRegions(): List<CdnRegion> {
+        val list = call("/speedtest", authenticated = false) as? JSONArray ?: malformed()
+        return (0 until list.length()).mapNotNull { list.optJSONObject(it) }.mapNotNull { item ->
+            val code = item.optString("region").takeIf { it.matches(Regex("[a-z0-9_-]{2,16}")) } ?: return@mapNotNull null
+            val url = item.optString("url").takeIf { it.startsWith("https://") } ?: return@mapNotNull null
+            CdnRegion(code, item.optString("name"), url, item.optBoolean("closest"))
+        }.distinctBy { it.code }
+    }
+
+    /** The account's CDN setting (TorBox website → Settings → CDN selection): a region code, or null for TorBox's own pick. */
+    fun cdn(): String? = (objectData(call("/user/me?settings=true")).optJSONObject("settings")?.opt("cdn_selection") as? String)
+        ?.takeIf { it.isNotBlank() && it != AUTO_CDN }
+
+    /**
+     * Changes the account's CDN setting through TorBox's own settings call (as its website does); null lets TorBox pick.
+     * True when TorBox then reports the new value.
+     */
+    fun setCdn(code: String?): Boolean {
+        // torbox.app's own value for its "Auto" choice is "auto" (null isn't taken).
+        call("/user/settings/editsettings", "PUT", JSONObject().put("cdn_selection", code ?: AUTO_CDN))
+        return cdn() == code
+    }
+
     private fun verifyAccount(token: String): JSONObject = objectData(unwrap(transport("$BASE/user/me", "GET", mapOf("Authorization" to "Bearer $token"), null)))
 
     private fun token(): String = store.get("torbox.token").takeIf { it.isNotBlank() }
@@ -392,6 +422,42 @@ class TorBoxApi internal constructor(
     }
 
     companion object {
+        /** TorBox's names for its regions (support article "TorBox CDN (Hyperdrive)"); others show their code. */
+        private val NAMES = mapOf("erth" to "Cloudflare (global)", "hare" to "BunnyCDN (global)", "earth" to "Earth",
+            "wnam" to "US West", "enam" to "US East", "cnam" to "US Central", "snam" to "US South", "latm" to "Latin America",
+            "ecan" to "Canada East",
+            "apac" to "Asia Pacific", "soce" to "South Oceania", "indi" to "India", "japn" to "Japan",
+            "weur" to "West Europe", "neur" to "North Europe", "ceur" to "Central Europe", "seur" to "South Europe",
+            "nord" to "Norway", "slav" to "Ukraine", "safr" to "South Africa", "meas" to "Middle East")
+
+        fun cdnName(code: String): String = NAMES[code] ?: code.uppercase()
+
+        /** The account setting's value for TorBox picking the server itself (as torbox.app saves it). */
+        const val AUTO_CDN = "auto"
+
+        /**
+         * This device's download speed from a TorBox test file (bits per second): up to 12 MB or 6 s, timed from the
+         * first byte so the connection's set-up isn't counted. -1 when it doesn't answer.
+         */
+        fun measureSpeed(url: String): Long = try {
+            val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = 5_000; connection.readTimeout = 5_000
+            connection.setRequestProperty("Range", "bytes=0-${12L * 1024 * 1024 - 1}")
+            try {
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    if (input.read(buffer) < 0) return@use -1L
+                    val started = System.nanoTime()
+                    var read = 0L
+                    while (System.nanoTime() - started < 6_000_000_000L) {
+                        val n = input.read(buffer); if (n < 0) break; read += n
+                    }
+                    val seconds = (System.nanoTime() - started) / 1e9
+                    if (read <= 0 || seconds <= 0.05) -1L else (read * 8 / seconds).toLong()
+                }
+            } finally { connection.disconnect() }
+        } catch (_: Exception) { -1L }
+
         private const val BASE = "https://api.torbox.app/v1/api"
         private val authStateLock = Any()
         private var credentialGeneration = 0L

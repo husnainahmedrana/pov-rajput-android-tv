@@ -13,7 +13,7 @@
     <string name="us_other_failed">%1$d no se pudieron reproducir</string>
     <string name="us_worked">%1$d%% funcionaron</string>
     <string name="us_pieces">%1$s piezas</string>
-    <string name="us_best_speed">máx. %1$d Mbit/s</string>
+    <string name="us_best_speed">máx. %1$d Mbps</string>
     <string name="us_rescued">%1$d completadas como respaldo</string>
     <string name="us_missing_share">faltan %1$s</string>
     <string name="us_reset">Restablecer estadísticas</string>

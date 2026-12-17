@@ -8,6 +8,10 @@ import java.util.concurrent.ConcurrentHashMap
  * pack to play) and TorBox / Deepbrid Usenet (which of the served files to stream).
  */
 object SeasonPacks {
+    /** Settings → Sources: "false" leaves whole-season packs out (no season searches, no pack links). On by default. */
+    const val ENABLED = "sources.season_packs"
+    /** Whether season packs are wanted; the app wires this to [ENABLED] (tests and early searches: on). */
+    @Volatile var enabled: () -> Boolean = { true }
     /** An episode named in a release or file: S01E02, s1.e2, 1x02. */
     private val EPISODE = Regex("(?i)(?<![a-z0-9])s\\d{1,2}[ ._-]?e\\d{1,3}(?!\\d)|(?<![a-z0-9])\\d{1,2}x\\d{2,3}(?![0-9a-z])")
     /** S01, S01-S03, S01-03, S01.S03 (never followed by an episode). */

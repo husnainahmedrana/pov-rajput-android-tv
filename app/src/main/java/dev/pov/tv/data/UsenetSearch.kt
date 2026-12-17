@@ -32,29 +32,78 @@ object UsenetSearch {
     fun tiers(indexers: List<NewznabIndexer>): List<List<NewznabIndexer>> =
         indexers.groupBy { if (it.backupOnly) Int.MAX_VALUE else it.priority }.toSortedMap().values.toList()
 
+    /** The longest a priority waits for its slowest indexer before the next priority is asked beside it. */
+    internal const val TIER_WAIT_MS = 10_000L
+    /** Answers are handed back this long before the time limit, so the link list still takes them. */
+    private const val DEADLINE_MARGIN_MS = 300L
+
     /**
      * Searches [tiers] in order: one priority's indexers together, then the next only while [enough] says the links so
      * far fall short; backup-only indexers only when nothing at all was found. A tier whose every indexer failed counts
      * as finding nothing; when every indexer searched failed, the last failure is reported.
+     *
+     * An indexer that hangs (down, but not refusing) must not hold the rest back: a priority is waited for at most
+     * [TIER_WAIT_MS], and with a time limit ([budgetMs] > 0) two thirds of the time left, the rest kept for later priorities. Then
+     * the next priority is asked beside it; a late answer from the slow one still counts until the time limit. What has
+     * answered by then is returned; indexers still out are passed to [slow].
      */
-    fun <T> searchTiers(tiers: List<List<T>>, backupTier: Boolean, quality: Int,
+    fun <T> searchTiers(tiers: List<List<T>>, backupTier: Boolean, quality: Int, budgetMs: Long = 0,
+                        slow: (T) -> Unit = {},
+                        /** The links found so far, each time an indexer adds some (shown before the rest answer). */
+                        partial: (List<SourceItem>) -> Unit = {},
                         search: (T) -> List<SourceItem>): List<SourceItem> {
         val found = mutableListOf<SourceItem>()
         var failure: Exception? = null
         var answered = false
-        tiers.forEachIndexed { index, tier ->
-            val backup = backupTier && index == tiers.lastIndex
-            if (index > 0 && (if (backup) found.isNotEmpty() else enough(found, quality))) return found
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(tier.size.coerceIn(1, 8))
-            try {
-                pool.invokeAll(tier.map { indexer -> java.util.concurrent.Callable { runCatching { search(indexer) } } }).forEach { future ->
-                    future.get().onSuccess { answered = true; found += it }.onFailure { failure = it as? Exception ?: Exception(it) }
-                }
-            } finally { pool.shutdownNow() }
+        val now = { System.nanoTime() / 1_000_000 }
+        val end = if (budgetMs > 0) now() + (budgetMs - DEADLINE_MARGIN_MS).coerceAtLeast(budgetMs / 2) else Long.MAX_VALUE
+        val pool = java.util.concurrent.Executors.newCachedThreadPool { task -> Thread(task, "usenet-tier").apply { isDaemon = true } }
+        val done = java.util.concurrent.ExecutorCompletionService<Pair<Int, Result<List<SourceItem>>>>(pool)
+        val out = HashMap<Int, T>()
+        var next = 0
+        /** Takes answers until every indexer asked has answered or [until] passes. */
+        fun collect(until: Long) {
+            while (out.isNotEmpty()) {
+                val left = until - now()
+                if (left <= 0) return
+                val future = (if (until == Long.MAX_VALUE) done.take() else done.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS)) ?: return
+                val (key, result) = future.get()
+                out.remove(key)
+                result.onSuccess { answered = true; found += it; if (it.isNotEmpty()) runCatching { partial(found.toList()) } }
+                    .onFailure { failure = it as? Exception ?: Exception(it) }
+            }
         }
-        if (!answered) failure?.let { throw it }
+        try {
+            for ((index, tier) in tiers.withIndex()) {
+                val backup = backupTier && index == tiers.lastIndex
+                if (index > 0 && (if (backup) found.isNotEmpty() else enough(found, quality))) break
+                tier.forEach { indexer -> val key = next++; out[key] = indexer; done.submit { key to runCatching { search(indexer) } } }
+                val later = index < tiers.lastIndex
+                // A priority with more after it gets two thirds of the time left (at most TIER_WAIT_MS); the last, all of it.
+                collect(if (!later) end else now().let { at -> at + minOf(TIER_WAIT_MS, if (end == Long.MAX_VALUE) TIER_WAIT_MS else (end - at) * 2 / 3) })
+                if (now() >= end) break
+            }
+            collect(end)
+        } finally {
+            out.values.forEach(slow)
+            pool.shutdownNow()
+        }
+        if (!answered) {
+            failure?.let { throw it }
+            if (out.isNotEmpty()) throw java.util.concurrent.TimeoutException("No indexer answered in time")
+        }
         return found
     }
+
+    /** Indexers that just failed to answer (unreachable, timed out, server error), skipped until this time. */
+    private val downUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** How long an indexer that didn't answer is left out before it is asked again. */
+    internal const val DOWN_MS = 5 * 60_000L
+    internal fun markDown(id: String) { downUntil[id] = System.currentTimeMillis() + DOWN_MS }
+    internal fun isDown(id: String) = (downUntil[id] ?: 0L) > System.currentTimeMillis()
+    /** Whether [error] says the indexer itself is down, not that it refused this request (key, limit). */
+    internal fun meansDown(error: Throwable) = error is java.util.concurrent.TimeoutException || error is java.net.SocketTimeoutException ||
+        (error is ApiException && (error.errorKey == Newznab.UNREACHABLE || error.code >= 500))
 
     /** Settings → Usenet → Search in your audio language: on unless turned off; does nothing for English or automatic audio. */
     const val LOCAL_SEARCH = "usenet.local_search"
@@ -106,10 +155,17 @@ object UsenetSearch {
         fun search(indexer: NewznabIndexer, identity: PlaybackIdentity): List<SourceItem> {
             // Out of today's searches (its own limit or the one the indexer reports): skipped like an indexer that is down.
             if (config.exhausted(indexer)) throw IllegalStateException(L10n.tr(R.string.t_x_used_today_s_searches, "%1\$s has used today's searches", indexer.name))
+            // Down a moment ago: not asked again for a few minutes, so the other indexers aren't kept waiting on it.
+            if (isDown(indexer.id)) throw IllegalStateException("${indexer.name} didn't answer recently; skipped for now")
             config.noteSearch(indexer.id)
-            if (EasynewsIndexer.isEasynews(indexer)) return EasynewsIndexer.search(indexer, identity, provider)
-            return client.search(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, provider, local(store, identity)) { usage ->
-                config.noteUsage(indexer.id, usage) }
+            return try {
+                if (EasynewsIndexer.isEasynews(indexer)) EasynewsIndexer.search(indexer, identity, provider)
+                else client.search(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, provider, local(store, identity)) { usage ->
+                    config.noteUsage(indexer.id, usage) }
+            } catch (error: Exception) {
+                if (meansDown(error)) { markDown(indexer.id); Newznab.log("${indexer.name}: down (${error.message}), skipped for ${DOWN_MS / 60_000} min") }
+                throw error
+            }
         }
         val tiers = tiers(indexers)
         // One priority and no backups: every indexer is its own search, as before.
@@ -118,9 +174,12 @@ object UsenetSearch {
         }
         val quality = nextTierQuality(store)
         val backupTier = indexers.any { it.backupOnly }
-        return listOf(SourceResolver.IndexerSearch("indexers", L10n.tr(R.string.t_usenet_indexers, "Usenet indexers"), fallback = fallbackOnly(store), enough = fallbackEnough(store)) { identity ->
-            searchTiers(tiers, backupTier, quality) { indexer -> search(indexer, identity) }
-        })
+        val byPriority: (PlaybackIdentity, Long, (List<SourceItem>) -> Unit) -> List<SourceItem> = { identity, budgetMs, partial ->
+            searchTiers(tiers, backupTier, quality, budgetMs, partial = partial, slow = { indexer ->
+                markDown(indexer.id); Newznab.log("${indexer.name}: no answer in time, skipped for ${DOWN_MS / 60_000} min") }) { indexer -> search(indexer, identity) }
+        }
+        return listOf(SourceResolver.IndexerSearch("indexers", L10n.tr(R.string.t_usenet_indexers, "Usenet indexers"), fallback = fallbackOnly(store),
+            enough = fallbackEnough(store), within = byPriority) { identity -> byPriority(identity, 0) {} })
     }
 
     /** The free-text search's categories: a Newznab category, or null for every category the indexer allows. */

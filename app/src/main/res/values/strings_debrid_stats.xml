@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_title">Debrid stats</string>
+    <string name="ds_row_hint">Plays, start times, speed, watch time and cache hits for each service</string>
+    <string name="ds_nothing_yet_hint">Shows up after you search or play debrid links</string>
+    <string name="ds_tile_plays">Plays</string>
+    <string name="ds_tile_start">Average start</string>
+    <string name="ds_tile_speed">Average speed</string>
+    <string name="ds_tile_hits">Cache hits</string>
+    <string name="ds_award_quickest">Quickest start</string>
+    <string name="ds_award_watched">Most watched</string>
+    <string name="ds_plays">%1$d plays</string>
+    <string name="ds_legend_not_cached">Not cached</string>
+    <string name="ds_legend_dead">Dead file</string>
+    <string name="ds_legend_error">Service error</string>
+    <string name="ds_legend_slow">Too slow</string>
+    <string name="ds_start_line">Start: %1$s average, %2$s fastest</string>
+    <string name="ds_speed_line">Speed: %1$s average, %2$s best</string>
+    <string name="ds_watch_line">Watched: %1$s</string>
+    <string name="ds_hits_line">Cached: %1$d of %2$d links checked (%3$d%%)</string>
+    <string name="ds_api_line">API: %1$d ms average, %2$d%% unanswered</string>
+    <string name="ds_compare_start">Start time</string>
+    <string name="ds_compare_hits">Cache hit rate</string>
+    <string name="ds_compare_watch">Watch time</string>
+    <string name="ds_compare_api">API response</string>
+    <string name="ds_reset_confirm">Clear all debrid stats on this device?</string>
+</resources>

@@ -13,7 +13,7 @@
     <string name="us_other_failed">%1$d non riproducibili</string>
     <string name="us_worked">%1$d%% funzionanti</string>
     <string name="us_pieces">%1$s parti</string>
-    <string name="us_best_speed">max %1$d Mbit/s</string>
+    <string name="us_best_speed">max %1$d Mbps</string>
     <string name="us_rescued">%1$d completate come backup</string>
     <string name="us_missing_share">mancano %1$s</string>
     <string name="us_reset">Azzera statistiche</string>

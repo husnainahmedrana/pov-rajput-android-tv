@@ -30,7 +30,7 @@ object BackupSnapshot {
     private val PLAYBACK_KEYS = setOf("recent", "hiddenContinue")
 
     /** Encrypted-store keys that are preferences rather than credentials. Anything not listed is treated as secret. */
-    private val SETTING_PREFIXES = listOf("settings.", "home.", "home_rows.", "sources.autoplay", "sources.hide_uncached", "sources.hide_unseekable",
+    private val SETTING_PREFIXES = listOf("settings.", "home.", "home_rows.", "sources.autoplay", "sources.hide_uncached", "sources.hide_unseekable", "sources.season_packs",
         "tmdb.region", "theme", "tracker.service", "tracking.", "updates.", "playback.priority", "playback.service",
         "easynews.connections", "easynews.server", "easynews.off", "easynews.nntp",
         // Which debrid services are on, and the Usenet choices that hold no login (the providers and indexers

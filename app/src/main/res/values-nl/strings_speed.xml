@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_speed_seconds_loaded">%1$d s geladen</string>
+    <string name="t_show_download_speed">Downloadsnelheid tonen</string>
+    <string name="t_show_download_speed_hint">Hoe snel de video binnenkomt (debrid, Usenet, add-ons), naast de bediening van de speler. P2P toont altijd zijn eigen snelheid.</string>
+    <string name="t_speed_filled_at">geladen met %1$s</string>
+</resources>

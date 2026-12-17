@@ -148,10 +148,12 @@ internal class ExternalSubtitles(
 
     private fun openSubtitlesDirect(api: OpenSubtitlesApi, session: OpenSubtitlesApi.Session?, identity: PlaybackIdentity, language: String,
                                     fileName: String, main: Boolean): List<ExternalSubtitle> {
+        // Today's downloads already used up: not even searched until they reset.
+        if (api.usedUp(session)) return emptyList()
         val best = api.search(identity, language, fileName, session).firstOrNull() ?: return emptyList()
         val link = api.download(best.fileId, session)
         if (!safeUrl(link)) return emptyList()
-        return listOf(ExternalSubtitle(link, language, label(language, "OpenSubtitles.com"), SUBRIP,
+        return listOf(ExternalSubtitle(link, language, label(language, OpenSubtitlesApi.SOURCE), SUBRIP,
             if (main) Int.MAX_VALUE - 1 else score(fileName, best.release + " " + best.fileName) + 1))
     }
 

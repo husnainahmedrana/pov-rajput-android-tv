@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="t_seek_previews_memory_note">Not recommended on this device: seek previews use extra memory, and Nabrio can close while playing.</string>
+</resources>

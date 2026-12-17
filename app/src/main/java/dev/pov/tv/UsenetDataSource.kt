@@ -120,7 +120,16 @@ internal object UsenetStartTimes {
 internal object UsenetSessions {
     /** [webFallback]: an Easynews link, which moves to the web servers when the news server keeps failing. */
     /** [finish]: run once when the stream closes (adds its figures to [dev.pov.tv.usenet.UsenetStats]). */
-    class Session(val key: String, val pool: java.io.Closeable, val source: ByteSource, val webFallback: Boolean = false, val finish: () -> Unit = {})
+    class Session(val key: String, val pool: java.io.Closeable, val source: ByteSource, val webFallback: Boolean = false, val finish: () -> Unit = {},
+                  /** The news providers' names, in the order of the chain's pools (for the player's speed split). */
+                  val names: List<String> = emptyList())
+
+    /** Each news provider of the open stream and the decoded bytes it has delivered so far, for the player's speed line. */
+    fun providerBytes(): List<Pair<String, Long>> {
+        val session = current ?: return emptyList()
+        val chain = session.pool as? dev.pov.tv.usenet.ProviderChain ?: return emptyList()
+        return chain.pools.mapIndexed { index, pool -> session.names.getOrElse(index) { "?" } to pool.bytes.get() }
+    }
 
     /** Whether the device has a working internet connection now; set once the app starts (true until then, and in tests). */
     @Volatile var online: () -> Boolean = { true }
@@ -223,6 +232,7 @@ internal object UsenetPlayback {
     fun invalidateHealth() = healthCache.clear()
 
     /** The stream for [address]: null when it isn't a Usenet link (or that way is off), an exception when it is one that can't play. */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     fun session(address: String, store: SecureStore, cache: java.io.File?, notify: (String) -> Unit): UsenetSessions.Session? {
         if (cache != null) UsenetLog.file = java.io.File(cache, "usenet-log.txt")
         dev.pov.tv.usenet.HoleFilling.enabled = store.get(dev.pov.tv.usenet.HoleFilling.SETTING) != "false"
@@ -258,7 +268,10 @@ internal object UsenetPlayback {
                     // when every connection is downloading from the first second (with 6, the rest signed in after
                     // playback had already caught up with the download and stalled at 0:03).
                     chain.prestart(providers[0].connections)
-                    PlaybackStatus.stage(L10n.tr(R.string.t_status_getting_nzb, "Getting the NZB from the indexer"))
+                    // The viewer's own name for the indexer the link came from, when it is one of theirs.
+                    PlaybackStatus.stage(linkIndexer?.name?.takeIf { it.isNotBlank() }
+                        ?.let { name -> L10n.tr(R.string.t_status_getting_nzb_from, "Getting the NZB from %1\$s", name) }
+                        ?: L10n.tr(R.string.t_status_getting_nzb, "Getting the NZB from the indexer"))
                     val text = try { nzbText(address, sha1(UsenetLinks.nzbKey(address)), store, cache) } catch (error: Exception) {
                         if (!dev.pov.tv.usenet.isCancellation(error)) outcome(dev.pov.tv.usenet.UsenetStats.Outcome.GRAB_FAILED)
                         throw error
@@ -284,7 +297,9 @@ internal object UsenetPlayback {
                             if (guard.attached) UsenetSessions.giveUp(key, error.message.orEmpty(), releaseFault = true)
                         }
                     }.also { Thread(it, "usenet-health").apply { isDaemon = true }.start() }
-                    PlaybackStatus.stage(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers.take(chain.mains).joinToString(" + ") { it.name }))
+                    PlaybackStatus.stage(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers.take(chain.mains).let { mains ->
+                        // One provider: its full name. Several: the speed line's short names ("NH + EW + FRU"), so the line fits.
+                        if (mains.size > 1) mains.joinToString(" + ") { PlaybackSpeed.shortName(it.name) } else mains.joinToString(" + ") { it.name } }))
                     dev.pov.tv.usenet.UsenetMedia.indexSaved = dev.pov.tv.usenet.IndexCache.saved(cache, key)
                     val opened = try { UsenetMedia.open(chain, nzb, cache, { UsenetLog.i(it) }, UsenetLinks.episode(address)) }
                         catch (error: Exception) {
@@ -309,7 +324,7 @@ internal object UsenetPlayback {
                         (if (chain.mains > 1) " · shared across ${chain.mains} main providers, ${chain.limitText()}" else "") +
                         if (providers.size > chain.mains) " · ${providers.size - chain.mains} backup" else "")
                     outcome(dev.pov.tv.usenet.UsenetStats.Outcome.PLAYED)
-                    UsenetSessions.Session(key, chain, guard, finish = { recordProviders(names, chain.pools) })
+                    UsenetSessions.Session(key, chain, guard, finish = { recordProviders(names, chain.pools) }, names = names)
                 } catch (error: Exception) {
                     chain.close(); recordProviders(names, chain.pools)
                     // The release's fault, not a passing one (network, cancelled, the provider's login): counted against its indexer.
@@ -504,9 +519,12 @@ internal object EasynewsNntp {
         return UsenetSessions.get(key) {
             var pool: NntpPool? = null
             try {
-                PlaybackStatus.stage(L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews"))
+                PlaybackStatus.stage(L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews NNTP"))
                 val nzb = EasynewsNzb.fetch(token, Easynews.auth(user, password))?.let(Nzb::parse)
-                if (nzb == null || nzb.files.isEmpty()) { UsenetLog.i("NNTP: Easynews has no article list for this link · using web"); null }
+                if (nzb == null || nzb.files.isEmpty()) {
+                    UsenetLog.i("NNTP: Easynews has no article list for this link · using web")
+                    PlaybackStatus.stage(L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews Web")); null
+                }
                 else {
                     val count = connections(store); val depth = pipeline(store)
                     val made = NntpPool(server(user, password), count, depth, log = { UsenetLog.i(it) })

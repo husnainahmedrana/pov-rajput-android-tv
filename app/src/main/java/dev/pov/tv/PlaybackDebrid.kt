@@ -110,6 +110,15 @@ internal object PlaybackDebrid {
     }
 
     /**
+     * [logos] with P2P's last when P2P is on ([p2pOn]) and the torrent would play over it: no debrid service has it
+     * cached and it isn't a direct link. The link list and the player's Streams panel both use this.
+     */
+    fun withP2p(source: SourceItem, logos: List<Int>, p2pOn: Boolean): List<Int> {
+        val atOnce = source.addonCached != false && (source.cached || source.cachedServices.isNotEmpty() || source.directUrl.isNotEmpty())
+        return if (p2pOn && !atOnce && dev.pov.tv.data.P2p.playable(source)) logos + R.drawable.pov_p2p_logo else logos
+    }
+
+    /**
      * A link row's logos: where it plays from (add-on, cache), then, faded, the check-on-play services that would try
      * it (Real-Debrid only for names its copyright filter takes), then MediaFlow when it will stream through the proxy.
      * Returns the logos and the ones drawn faded.
