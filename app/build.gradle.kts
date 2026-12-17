@@ -103,7 +103,12 @@ android {
     providers.gradleProperty("povBrand").orNull?.let { brand ->
         listOf("debug", "release").forEach { sourceSets.getByName(it).res.srcDir("brand/$brand/res") }
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // The real 7z test's LZMA2 encoder needs ~100 MB on top of everything else; Gradle's 512 MB test default ran
+        // out on GitHub's runner (0.4.40 main check).
+        unitTests.all { it.maxHeapSize = "2g" }
+    }
     // Translated text uses %1$s placeholders for every value, numbers included: Android formats them correctly,
     // and translators only ever see one kind of placeholder.
     lint { disable += "StringFormatMatches" }

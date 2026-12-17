@@ -90,12 +90,18 @@ class UsenetStreamTest {
                                 served.incrementAndGet(); servedKeys += key; line("222 0 <$key>")
                                 val body = encode(article)
                                 sendingHere.incrementAndGet()
+                                // Counted until just before the article's last byte: the client can't have the whole
+                                // article (and ask for the next) before this one stops counting. Counting until write()
+                                // returned overlapped the next article on slow machines (CI saw 4 with a limit of 3).
+                                var counted = true
                                 try {
                                     if (pauseMidArticleMs > 0) {
                                         out.write(body, 0, body.size / 2); out.flush(); Thread.sleep(pauseMidArticleMs)
-                                        out.write(body, body.size / 2, body.size - body.size / 2)
-                                    } else out.write(body)
-                                } finally { sendingHere.decrementAndGet() }
+                                        out.write(body, body.size / 2, body.size - body.size / 2 - 1)
+                                    } else out.write(body, 0, body.size - 1)
+                                    out.flush(); sendingHere.decrementAndGet(); counted = false
+                                    out.write(body, body.size - 1, 1)
+                                } finally { if (counted) sendingHere.decrementAndGet() }
                             }
                         }
                         else -> line("500 What?")
