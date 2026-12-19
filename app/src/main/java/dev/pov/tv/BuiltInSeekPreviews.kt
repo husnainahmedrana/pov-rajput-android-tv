@@ -210,10 +210,10 @@ internal object BuiltInSeekPreviews {
                 copyLimit.cancel(false)
                 val length = candidate?.durationMs
                 if (candidate != null && length != null && LightCopy.sameCut(duration, length)) {
-                    android.util.Log.i(TAG, "previews from a lighter copy: ${copy.name} ($length ms vs $duration ms)")
+                    dev.pov.tv.DiagLog.i(TAG, "previews from a lighter copy: ${copy.name} ($length ms vs $duration ms)")
                     opened.release(); video = candidate; readFrom = copy.url; readSources = copyFactory; break
                 }
-                android.util.Log.i(TAG, "lighter copy ${copy.name} not used (length $length ms vs $duration ms)")
+                dev.pov.tv.DiagLog.i(TAG, "lighter copy ${copy.name} not used (length $length ms vs $duration ms)")
                 candidate?.release()
             }
             reading = reads
@@ -237,7 +237,7 @@ internal object BuiltInSeekPreviews {
             val codec = grabber as? MediaCodecKeyframes
             if (codec != null && wanted > 0) {
                 made = prepareInParallel(codec, video, reads.linked(readSources), readFrom, wanted, myGeneration, ::limit) { done -> progress(done) }
-                android.util.Log.i(TAG, "$made previews in ${SystemClock.elapsedRealtime() - started} ms with ${grabber.name} and $READERS readers")
+                dev.pov.tv.DiagLog.i(TAG, "$made previews in ${SystemClock.elapsedRealtime() - started} ms with ${grabber.name} and $READERS readers")
                 return
             }
             while (made < wanted && !playEarly) {
@@ -255,7 +255,7 @@ internal object BuiltInSeekPreviews {
                 if (made == 4 && video.unseekable()) { android.util.Log.w(TAG, "this file can't be seeked by keyframe; no previews"); clear(); return }
                 progress(made * 100 / wanted.coerceAtLeast(1))
             }
-            android.util.Log.i(TAG, "$made previews in ${SystemClock.elapsedRealtime() - started} ms with ${grabber.name}")
+            dev.pov.tv.DiagLog.i(TAG, "$made previews in ${SystemClock.elapsedRealtime() - started} ms with ${grabber.name}")
         } catch (error: InterruptedException) {
             if (cancelled) { clear(); throw error }
             // Not Back: a time limit (or OK) cut a stuck read short, such as a news server that keeps stalling on a bad
@@ -293,7 +293,7 @@ internal object BuiltInSeekPreviews {
             } catch (error: Throwable) {
                 android.util.Log.w(TAG, "no CPU decoder for the rest of the previews: ${error.message}"); return@Thread
             }
-            android.util.Log.i(TAG, "making the rest of the previews while playing, with ${decoder.name}")
+            dev.pov.tv.DiagLog.i(TAG, "making the rest of the previews while playing, with ${decoder.name}")
             var made = 0; var failed = 0
             val started = SystemClock.elapsedRealtime()
             try {
@@ -303,12 +303,12 @@ internal object BuiltInSeekPreviews {
                         if (failed++ < 3) android.util.Log.w(TAG, "preview at $at ms failed: ${error.message}"); null
                     }
                     if (frame != null) { keep(at, frame, myGeneration); made++ }
-                    if ((made + failed) % 25 == 0) android.util.Log.i(TAG, "$made more previews ($failed failed) in ${SystemClock.elapsedRealtime() - started} ms")
+                    if ((made + failed) % 25 == 0) dev.pov.tv.DiagLog.i(TAG, "$made more previews ($failed failed) in ${SystemClock.elapsedRealtime() - started} ms")
                     // Scrubbing: no pause, the viewer is waiting for these. Otherwise playback keeps the network first.
                     if (SystemClock.elapsedRealtime() - focusAt > 5_000) Thread.sleep(600)
                 }
             } catch (_: InterruptedException) {
-            } finally { decoder.release(); android.util.Log.i(TAG, "stopped after $made more previews ($failed failed)") }
+            } finally { decoder.release(); dev.pov.tv.DiagLog.i(TAG, "stopped after $made more previews ($failed failed)") }
         }, "seek-previews").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }.start()
     }
 

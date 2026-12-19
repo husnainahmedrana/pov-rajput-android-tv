@@ -318,7 +318,9 @@ class Torznab(
          */
         @Volatile var alternativeTitles: ((String, String) -> List<String>)? = null
         private val otherNames = ConcurrentHashMap<String, List<String>>()
-        private val LATIN = Regex("""^[\p{IsLatin}0-9 .,:;'’&!?()-]+$""")
+        // Latin letters spelled out as ranges (basic, Latin-1, Extended A/B, Extended Additional): Android 9's regex
+        // engine rejects the Unicode script class, and this class loading crashed the app at start there.
+        private val LATIN = Regex("""^[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF0-9 .,:;'’&!?()-]+$""")
 
         /**
          * The title's original name, when it is another one in Latin letters (kept per title). Only that one: Prowlarr

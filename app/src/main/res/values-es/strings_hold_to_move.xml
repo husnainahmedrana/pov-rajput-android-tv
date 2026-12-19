@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="htm_moving">Moviendo. Arriba o abajo para mover, OK para soltar.</string>
+    <string name="htm_hint_tv">Mantén OK en una fila para moverla.</string>
+    <string name="htm_hint_phone">Mantén pulsada una fila y arrástrala.</string>
+    <string name="htm_move">Mover</string>
+</resources>

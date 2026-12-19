@@ -24,12 +24,12 @@ import java.io.IOException
 
 /**
  * Usenet lines for logcat, also kept in the app's cache (usenet-log.txt, about the last 1 MB) so a failure can still be
- * read after the TV's own short log has moved on. No logins or passwords are ever written here.
+ * read after the TV's own short log has moved on (preview builds only). No logins or passwords are ever written here.
  */
 internal object UsenetLog {
     @Volatile var file: java.io.File? = null
     private val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT)
-    fun i(text: String) { android.util.Log.i(UsenetPlayback.TAG, text); keep("I", text) }
+    fun i(text: String) { dev.pov.tv.DiagLog.i(UsenetPlayback.TAG, text); keep("I", text) }
     fun w(text: String, error: Throwable? = null) {
         android.util.Log.w(UsenetPlayback.TAG, text, error)
         keep("W", if (error == null) text else "$text: ${error.javaClass.simpleName}: ${error.message}" + (error.cause?.let { " (cause ${it.javaClass.simpleName}: ${it.message})" } ?: ""))
@@ -59,6 +59,8 @@ internal object UsenetLog {
         }, "usenet-log").apply { isDaemon = true; start() }
     }
     private fun keep(level: String, text: String) {
+        // Preview builds only: a release keeps no log file.
+        if (!BuildConfig.DIAG_LOGS) return
         if (file == null) return
         writer
         pending.offer("${synchronized(stamp) { stamp.format(java.util.Date()) }} $level $text\n")
@@ -483,7 +485,7 @@ internal object UsenetPlayback {
         return text
     }
 
-    private fun sha1(value: String) = java.security.MessageDigest.getInstance("SHA-1").digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    private fun sha1(value: String) = java.security.MessageDigest.getInstance("SHA-1").digest(value.toByteArray(Charsets.UTF_8)).toHex()
     private const val KEEP_MS = 14L * 24 * 60 * 60 * 1000
     private const val KEEP_FILES = 40
     private const val SAMPLE = 24
@@ -550,7 +552,7 @@ internal object EasynewsNntp {
      * involved. [report] gets one line per step; lines also go to logcat under [TAG].
      */
     fun speedTest(store: SecureStore, report: (String) -> Unit) {
-        fun say(line: String) { android.util.Log.i(TAG, "speedtest: $line"); report(line) }
+        fun say(line: String) { dev.pov.tv.DiagLog.i(TAG, "speedtest: $line"); report(line) }
         if (!testing.compareAndSet(false, true)) { report("A speed test is already running. Wait for it to finish."); return }
         try { runSpeedTest(store, ::say) } finally { testing.set(false) }
     }

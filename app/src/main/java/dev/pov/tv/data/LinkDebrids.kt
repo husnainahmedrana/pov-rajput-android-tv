@@ -185,7 +185,7 @@ class LinkDebrids internal constructor(
 
     /** One line per Real-Debrid try (no key): which torrent, and what Real-Debrid said. */
     private fun log(source: SourceItem, hash: String, outcome: String, torrent: String = "") {
-        runCatching { android.util.Log.i(LOG_TAG, "${hash.take(8)} ${outcome}: ${(torrent.ifBlank { source.torrentName.ifBlank { source.title } }).take(120)}") }
+        runCatching { dev.pov.tv.DiagLog.i(LOG_TAG, "${hash.take(8)} ${outcome}: ${(torrent.ifBlank { source.torrentName.ifBlank { source.title } }).take(120)}") }
     }
 
     private fun unrestrict(key: String, link: String): String = unrestricted(key, link).optString("download")

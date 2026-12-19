@@ -75,15 +75,39 @@ class EasynewsApi internal constructor(
 
     private fun query(text: String, username: String, password: String): List<SourceItem> = parse(queryJson(text, username, password, 1))
 
+    /**
+     * Searches with Easynews' 3.0 API (not limited to two searches at once per account, unlike 2.0, which other apps
+     * on the same account, such as AIOStreams, may also be using). An empty or unreadable answer is asked once more
+     * after half a second; if 3.0 still fails, the 2.0 search is used.
+     */
     private fun queryJson(text: String, username: String, password: String, page: Int): JSONObject {
-        val params = listOf("gps" to text.take(300), "pby" to "$PAGE", "pno" to "$page", "spamf" to "1", "u" to "1", "sb" to "1",
+        val auth = Easynews.auth(username, password)
+        val v3 = listOf("gps" to text.take(300), "pno" to "$page", "u" to "1", "safeO" to "1", "s1" to "relevance", "s1d" to "-", "fty[]" to "VIDEO")
+        val first = runCatching { attempt("3.0", "$BASE/3.0/api/search?" + encode(v3), auth) }
+        first.getOrNull()?.let { return it }
+        // Wrong login: the same on 2.0, so say so now.
+        (first.exceptionOrNull() as? ApiException)?.takeIf { it.code == 401 || it.code == 403 }?.let { throw it }
+        Newznab.log("Easynews: 3.0 search failed (${first.exceptionOrNull()?.message.orEmpty().take(120)}), using 2.0")
+        val v2 = listOf("gps" to text.take(300), "pby" to "$PAGE", "pno" to "$page", "spamf" to "1", "u" to "1", "sb" to "1",
             "gx" to "1", "st" to "adv", "sS" to "3", "s1" to "relevance", "s1d" to "-", "s2" to "dsize", "s2d" to "-",
             "fty[]" to "VIDEO", "safeO" to "1")
-        val url = "$BASE/2.0/search/solr-search/advanced?" + params.joinToString("&") { Net.encode(it.first) + "=" + Net.encode(it.second) }
-        val json = try { JSONObject(get(url, Easynews.auth(username, password))) }
-            catch (error: ApiException) { throw error }
-            catch (_: Exception) { throw ApiException(0, L10n.tr(R.string.t_easynews_returned_an_unreadable_search_response, "Easynews returned an unreadable search response.")) }
-        return json
+        return attempt("2.0", "$BASE/2.0/search/solr-search/advanced?" + encode(v2), auth)
+    }
+
+    private fun encode(params: List<Pair<String, String>>) = params.joinToString("&") { Net.encode(it.first) + "=" + Net.encode(it.second) }
+
+    /** One search, asked again once after 500 ms when the answer is empty or not JSON with a "data" list. */
+    private fun attempt(version: String, url: String, auth: Map<String, String>): JSONObject {
+        repeat(2) { round ->
+            val body = get(url, auth)
+            val json = runCatching { JSONObject(body) }.getOrNull()?.takeIf { it.has("data") }
+            if (json != null) return json
+            // Logcat (PovUsenetSearch): the start of what came back instead (tags stripped), to tell a block page from an outage.
+            Newznab.log("Easynews $version: unreadable answer (${body.length} chars)${if (round == 0) ", asking again" else ""}: " +
+                body.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(160))
+            if (round == 0) Thread.sleep(500)
+        }
+        throw ApiException(0, L10n.tr(R.string.t_easynews_returned_an_unreadable_search_response, "Easynews returned an unreadable search response."))
     }
 
     /**
@@ -121,13 +145,14 @@ class EasynewsApi internal constructor(
     internal fun parse(json: JSONObject): List<SourceItem> {
         val data = json.optJSONArray("data") ?: throw ApiException(0, L10n.tr(R.string.t_easynews_returned_an_unsupported_search_response, "Easynews returned an unsupported search response. Its website may have changed."))
         if (data.length() == 0) return emptyList()
-        val down = json.optString("downURL").trimEnd('/')
+        // 3.0 may leave out the download address and server: Easynews' defaults then (as AIOStreams does).
+        val down = json.optString("downURL").trimEnd('/').takeIf { it.isNotBlank() } ?: "$BASE/dl"
         // Easynews ignores the port in the address (every port redirects to HTTPS 443), but the farm picks the server.
-        val farm = server().takeIf { chosen -> chosen != Easynews.AUTO && Easynews.SERVERS.any { it.first == chosen } } ?: json.optString("dlFarm")
-        val port = json.optString("dlPort")
+        val farm = server().takeIf { chosen -> chosen != Easynews.AUTO && Easynews.SERVERS.any { it.first == chosen } } ?: json.optString("dlFarm").takeIf { it.isNotBlank() } ?: Easynews.AUTO
+        val port = json.optString("dlPort").takeIf { it.isNotBlank() } ?: Easynews.AUTO
         if (!Easynews.isHost(down) || '/' in farm || '/' in port) return emptyList()
         return (0 until minOf(data.length(), 100)).mapNotNull { index ->
-            val item = data.optJSONObject(index) ?: return@mapNotNull null
+            val item = data.optJSONObject(index) ?: data.optJSONArray(index)?.let(::fromArray) ?: return@mapNotNull null
             val virus = when (val value = item.opt("virus")) {
                 is Boolean -> value
                 is Number -> value.toInt() != 0
@@ -137,24 +162,48 @@ class EasynewsApi internal constructor(
             if (virus) return@mapNotNull null
             if (item.has("type") && item.optString("type").uppercase(Locale.ROOT) != "VIDEO") return@mapNotNull null
             // Skip samples and clips: anything under six minutes.
-            if (Regex("^\\d+s|^[0-5]m").containsMatchIn(item.optString("14"))) return@mapNotNull null
-            val hash = item.optString("0"); val name = item.optString("10"); val ext = item.optString("11")
+            val runtime = runtime(item)
+            if (Regex("^\\d+s|^[0-5]m").containsMatchIn(runtime)) return@mapNotNull null
+            // 2.0 numbers its fields; 3.0 may name them (hash, fn, extension, rawSize, runtime…).
+            val hash = text(item, "hash", "0"); val name = text(item, "fn", "10")
+            val ext = text(item, "extension", "ext", "11").let { if (it.isEmpty() || it.startsWith(".")) it else ".$it" }
+            // 3.0 may add a short id after the hash in the download address.
+            val id = item.optString("id").takeIf { it.isNotBlank() && it != "null" && it.length <= 8 && it.all(Char::isLetterOrDigit) }.orEmpty()
             if (hash.isBlank() || name.isBlank() || ext.isBlank()) return@mapNotNull null
             val file = name + ext
             EasynewsNzb.remember(hash, name, ext, item.optString("sig"))
-            val link = "$down/" + listOf(farm, port, hash + ext, file).joinToString("/") { Net.encode(it) }
+            val link = "$down/" + listOf(farm, port, hash + id + ext, file).joinToString("/") { Net.encode(it) }
             if (!Easynews.isHost(link)) return@mapNotNull null
             // Easynews reports each file's audio and subtitle languages; written as 🌐 / 💬 lines (as add-ons such as
             // Meteor do) they rank in the link list like any tagged link instead of falling behind as untagged.
-            val audio = languages(item.optJSONArray("alangs"))
-            val subtitles = languages(item.optJSONArray("slangs"))
+            val audio = languages(item.optJSONArray("alangs") ?: item.optJSONArray("audio_tracks"))
+            val subtitles = languages(item.optJSONArray("slangs") ?: item.optJSONArray("subtitle_tracks"))
             SourceItem(title = file.take(500), provider = "Easynews", directUrl = link,
-                sizeBytes = item.optLong("rawSize", 0).takeIf { it > 0 },
+                sizeBytes = item.optLong("rawSize", 0).takeIf { it > 0 } ?: (item.opt("size") as? Number)?.toLong()?.takeIf { it > 0 },
                 qualityHeight = SourceMetadata.qualityHeight(file) ?: videoHeight(item),
-                detail = listOf("Easynews", item.optString("14"), audio.takeIf { it.isNotEmpty() }?.let { "🌐 " + it.joinToString(", ") },
+                detail = listOf("Easynews", runtime, audio.takeIf { it.isNotEmpty() }?.let { "🌐 " + it.joinToString(", ") },
                     subtitles.takeIf { it.isNotEmpty() }?.let { "💬 " + it.joinToString(", ") })
                     .filterNot { it.isNullOrBlank() }.joinToString(" · ").take(400))
         }
+    }
+
+    /** The first of [keys] the item has as non-blank text. */
+    private fun text(item: JSONObject, vararg keys: String): String =
+        keys.firstNotNullOfOrNull { key -> item.optString(key).takeIf { it.isNotBlank() && it != "null" } }.orEmpty()
+
+    /** The run time as Easynews writes it ("1h:42m:10s"); 3.0 may give seconds instead. */
+    private fun runtime(item: JSONObject): String {
+        text(item, "14").takeIf { it.isNotEmpty() }?.let { return it }
+        val seconds = (item.opt("runtime") as? Number)?.toLong() ?: item.optString("runtime").toLongOrNull()
+            ?: return text(item, "runtime")
+        val h = seconds / 3600; val m = seconds % 3600 / 60; val sec = seconds % 60
+        return if (h > 0) "${h}h:${"%02d".format(m)}m:${"%02d".format(sec)}s" else if (m > 0) "${m}m:${"%02d".format(sec)}s" else "${sec}s"
+    }
+
+    /** A result given as a list (by position, as in 2.0's numbered fields): an object with those numbers as keys. */
+    private fun fromArray(values: org.json.JSONArray): JSONObject? {
+        if (values.length() < 12) return null
+        return JSONObject().apply { for (index in 0 until values.length()) put(index.toString(), values.opt(index)) }
     }
 
     /** "eng", "ita" (ISO 639-2) as English names, which the link-list language ranking recognises. */

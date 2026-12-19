@@ -107,6 +107,10 @@
     <string name="t_audio_language">Audiotaal</string>
     <string name="t_audio_subtitles">Audio en ondertitels</string>
     <string name="t_aurora">Aurora</string>
+    <string name="t_calm">Rustig</string>
+    <string name="t_streaming_in_x">Streamen in %1$s</string>
+    <string name="t_via_justwatch">via JustWatch</string>
+    <string name="t_bs_calm_desc">Alleen de kwaliteit heeft kleur (goud, wit, blauw, lavendel vanaf 4K); alle andere labels zijn grijs.</string>
     <string name="t_authorization">Autorisatie</string>
     <string name="t_auto_play">Automatisch afspelen</string>
     <string name="t_auto_play_limit">Limiet automatisch afspelen</string>
@@ -1528,7 +1532,8 @@
     <string name="t_tvdb_connected_show_pages_now_use">TVDB gekoppeld. Seriepagina\'s gebruiken nu TVDB-afleveringen.</string>
     <string name="t_typewriter_style_youtube_s_monospaced">Typemachinestijl (de monospace van YouTube)</string>
     <string name="t_unavailable">Niet beschikbaar</string>
-    <string name="t_unavailable_providers_x_other_providers_were">Niet beschikbare providers: %1$s. De andere zijn doorzocht.</string>
+    <string name="t_x_ok_to_show">%1$s · OK om te tonen</string>
+    <string name="t_unavailable_providers_x_other_providers_were">Niet beschikbare providers: %1$s</string>
     <string name="t_unexpected_release_asset_address">Onverwacht adres van het releasebestand.</string>
     <string name="t_unknown">Onbekend</string>
     <string name="t_unknown_debrid_service">Onbekende debriddienst.</string>
@@ -1905,6 +1910,7 @@
     <string name="t_connecting_to_your_news_provider">Verbinden met je nieuwsprovider…</string>
     <string name="t_opening_in_x">Openen in %1$s</string>
     <string name="t_subtitles_synced_automatically_x">Ondertiteling automatisch gesynchroniseerd (%1$s)</string>
+    <string name="t_subtitles_synced_to_speech_x">Ondertiteling gelijkgezet op spraak (%1$s)</string>
     <string name="t_to_resume_in_kodi_turn_on">Om in Kodi verder te gaan waar je was, zet in Kodi Instellingen → Diensten → Bediening → Bediening op afstand door toepassingen op dit systeem toestaan aan.</string>
     <string name="t_trakt">Trakt</string>
     <string name="t_wetrakr_trakt_or_simkl">WeTrakr, Trakt of Simkl: kijklijsten, Verder kijken, Hierna en voortgang synchroniseren.</string>

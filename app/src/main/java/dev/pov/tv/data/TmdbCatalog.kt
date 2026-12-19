@@ -130,7 +130,7 @@ class TmdbCatalog internal constructor(
                 val (title, overview) = runCatching { answer.get(10, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() ?: return@map item
                 translated++
                 item.copy(title = title.ifBlank { item.title }, description = overview.ifBlank { item.description })
-            }.also { runCatching { android.util.Log.i("PovMetadata", "$lang list: $translated of ${items.size} titles translated") } }
+            }.also { runCatching { dev.pov.tv.DiagLog.i("PovMetadata", "$lang list: $translated of ${items.size} titles translated") } }
         } finally { pool.shutdownNow() }
     }
 
@@ -142,7 +142,9 @@ class TmdbCatalog internal constructor(
     data class Topic(val id: Long, val name: String)
     data class DetailExtras(val keywords: List<Topic>, val similar: List<MediaItemData>,
                             val relatedTmdbId: Long = 0, val hasMoreRelated: Boolean = false,
-                            val facts: List<Pair<String, String>> = emptyList(), val crew: List<CastMember> = emptyList())
+                            val facts: List<Pair<String, String>> = emptyList(), val crew: List<CastMember> = emptyList(),
+                            /** Where it streams in the viewer's country (subscription or free; no rent or buy): name and logo. */
+                            val streaming: List<Pair<String, String>> = emptyList())
     data class RelatedPage(val items: List<MediaItemData>, val nextPage: Int?)
 
     /**
@@ -157,7 +159,7 @@ class TmdbCatalog internal constructor(
         val id = found?.optJSONObject(0)?.optLong("id", -1)?.takeIf { it > 0 }
             ?: return DetailExtras(emptyList(), emptyList())
         ids.put(mapOf("$kind:$id" to imdbId))
-        val data = json("/$kind/$id?append_to_response=" + (if (withSimilar) "keywords,recommendations,similar" else "keywords") +
+        val data = json("/$kind/$id?append_to_response=" + (if (withSimilar) "keywords,recommendations,similar" else "keywords,watch/providers") +
             if (type == "movie" && MetadataLanguage.isEnglish(language)) ",credits" else "")
         // Crew names in English: with another metadata language the movie's credits come in a request of their own.
         if (type == "movie" && !MetadataLanguage.isEnglish(language)) runCatching { json("/movie/$id/credits", english = true) }.getOrNull()?.let { data.put("credits", it) }
@@ -172,7 +174,7 @@ class TmdbCatalog internal constructor(
         }.distinctBy { it.id }.take(20)
         val facts = runCatching { DetailFacts.from(data, type) }.getOrDefault(emptyList())
         val crew = DetailCrew.from(data, type)
-        if (!withSimilar) return DetailExtras(topics, emptyList(), id, facts = facts, crew = crew)
+        if (!withSimilar) return DetailExtras(topics, emptyList(), id, facts = facts, crew = crew, streaming = streaming(data))
         val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
         val genres = data.optJSONArray("genres")?.let { list ->
             (0 until list.length()).mapNotNull { list.optJSONObject(it)?.optLong("id")?.takeIf { it > 0 } }.take(3)
@@ -418,6 +420,19 @@ class TmdbCatalog internal constructor(
         val url = "$BASE$path${separator}language=${languageOverride ?: if (english) "en-US" else language}" + if (bearer) "" else "&api_key=$key"
         val raw = get(url, if (bearer) mapOf("Authorization" to "Bearer $key") else emptyMap())
         return try { JSONObject(raw) } catch (_: Exception) { throw IllegalStateException(L10n.tr(R.string.t_tmdb_returned_an_unreadable_response, "TMDB returned an unreadable response.")) }
+    }
+
+    /** The services it streams on in [region] (TMDB's JustWatch data), by TMDB's own order; rent and buy are left out. */
+    private fun streaming(data: org.json.JSONObject): List<Pair<String, String>> {
+        val country = data.optJSONObject("watch/providers")?.optJSONObject("results")?.optJSONObject(region.uppercase()) ?: return emptyList()
+        return listOf("flatrate", "free", "ads").flatMap { kind ->
+            val list = country.optJSONArray(kind) ?: return@flatMap emptyList()
+            (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+        }.sortedBy { it.optInt("display_priority", 999) }.mapNotNull { entry ->
+            val name = entry.optString("provider_name").trim().takeIf { it.isNotBlank() && it != "null" } ?: return@mapNotNull null
+            val logo = image(entry.optString("logo_path"), "w92").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            name to logo
+        }.distinctBy { it.first }.take(8)
     }
 
     private fun image(path: String, size: String) = if (path.startsWith('/')) "https://image.tmdb.org/t/p/$size$path" else ""

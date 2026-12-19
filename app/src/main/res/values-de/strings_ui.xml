@@ -107,6 +107,10 @@
     <string name="t_audio_language">Audiosprache</string>
     <string name="t_audio_subtitles">Audio &amp; Untertitel</string>
     <string name="t_aurora">Aurora</string>
+    <string name="t_calm">Ruhig</string>
+    <string name="t_streaming_in_x">Streamen in: %1$s</string>
+    <string name="t_via_justwatch">über JustWatch</string>
+    <string name="t_bs_calm_desc">Nur die Qualität ist farbig (Gold, Weiß, Blau, Lavendel von 4K abwärts); alle anderen Tags sind schlicht grau.</string>
     <string name="t_authorization">Autorisierung</string>
     <string name="t_auto_play">Autoplay</string>
     <string name="t_auto_play_limit">Autoplay-Limit</string>
@@ -1528,7 +1532,8 @@
     <string name="t_tvdb_connected_show_pages_now_use">TVDB verbunden. Serienseiten nutzen jetzt TVDB-Folgen.</string>
     <string name="t_typewriter_style_youtube_s_monospaced">Schreibmaschinenstil (YouTubes Monospace)</string>
     <string name="t_unavailable">Nicht verfügbar</string>
-    <string name="t_unavailable_providers_x_other_providers_were">Nicht verfügbare Anbieter: %1$s. Die anderen wurden durchsucht.</string>
+    <string name="t_x_ok_to_show">%1$s · OK zum Anzeigen</string>
+    <string name="t_unavailable_providers_x_other_providers_were">Nicht verfügbare Anbieter: %1$s</string>
     <string name="t_unexpected_release_asset_address">Unerwartete Adresse der Release-Datei.</string>
     <string name="t_unknown">Unbekannt</string>
     <string name="t_unknown_debrid_service">Unbekannter Debrid-Dienst.</string>
@@ -1905,6 +1910,7 @@
     <string name="t_connecting_to_your_news_provider">Verbindung zu deinem Newsserver…</string>
     <string name="t_opening_in_x">Wird in %1$s geöffnet</string>
     <string name="t_subtitles_synced_automatically_x">Untertitel automatisch angepasst (%1$s)</string>
+    <string name="t_subtitles_synced_to_speech_x">Untertitel an Sprache angepasst (%1$s)</string>
     <string name="t_to_resume_in_kodi_turn_on">Damit Kodi dort weitermacht, wo du aufgehört hast, aktiviere in Kodi Einstellungen → Dienste → Steuerung → Fernsteuerung durch Anwendungen auf diesem System erlauben.</string>
     <string name="t_trakt">Trakt</string>
     <string name="t_wetrakr_trakt_or_simkl">WeTrakr, Trakt oder Simkl: Merklisten, Weiterschauen, Als Nächstes und Fortschritts-Sync.</string>

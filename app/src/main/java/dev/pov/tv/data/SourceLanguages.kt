@@ -152,7 +152,15 @@ object SourceLanguages {
 data class SourceLanguageOrder(val audio: String, val subtitle: String, val fallback: String = "", val second: String = "") {
     private val subtitleCode = subtitle.takeUnless { it == "off" }.orEmpty()
     val active: Boolean get() = audio.isNotEmpty() || subtitleCode.isNotEmpty()
-    private val cache = IdentityHashMap<SourceItem, SourceLanguages.Detected>()
+    /**
+     * What was read from each link, shared by every order with the same languages: a live search works out its order
+     * again at each update, and reading the languages of hundreds of names each time took seconds on a TV.
+     */
+    private val cache: HashMap<SourceItem, SourceLanguages.Detected> = synchronized(SHARED) {
+        val key = listOf(audio, subtitleCode, fallback, second)
+        // By value: each step of a search hands over new copies of the same links.
+        SHARED.getOrPut(key) { HashMap() }.also { if (it.size > SHARED_LIMIT) synchronized(it) { it.clear() } }
+    }
 
     fun detect(source: SourceItem): SourceLanguages.Detected = synchronized(cache) {
         cache.getOrPut(source) { SourceLanguages.detect("${source.title} · ${source.detail}", listOf(audio, subtitleCode, fallback, second)) }
@@ -205,5 +213,11 @@ data class SourceLanguageOrder(val audio: String, val subtitle: String, val fall
             audioGroup(found, original) * 3 + subtitles
         }
         return base.sorted(sources, ::rank)
+    }
+
+    private companion object {
+        val SHARED = HashMap<List<String>, HashMap<SourceItem, SourceLanguages.Detected>>()
+        /** Links kept per language choice (a few searches' worth); then it starts again. */
+        const val SHARED_LIMIT = 6000
     }
 }

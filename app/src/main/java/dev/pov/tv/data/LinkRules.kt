@@ -88,6 +88,7 @@ object LinkRules {
     private val tagAtEnd = Regex("-([A-Za-z0-9][A-Za-z0-9]{0,24})(?:\\s*[\\[(][^\\])]{1,30}[\\])])*\\s*$")
     private val bracketAtStart = Regex("^\\s*\\[([^\\]]{2,30})]")
     private val lastParenthesis = Regex("\\(([^()]*)\\)\\s*$")
+    private val SPACES = Regex("\\s+")
 
     /**
      * The release group of a link name, e.g. "Movie.2024.1080p.WEB-DL.H.264-FLUX.mkv" → FLUX, "[SubsPlease] Show - 01" →
@@ -99,7 +100,7 @@ object LinkRules {
         tagAtEnd.find(line)?.let { return it.groupValues[1] }
         // "… 1080p AMZN WEB-DL x265 - Papaya": the group after a spaced dash, once the name has named its quality.
         spacedTag.find(line)?.let { return it.groupValues[1] }
-        return lastParenthesis.find(line)?.groupValues?.get(1)?.trim()?.split(Regex("\\s+"))?.lastOrNull()?.takeIf { it.length in 2..24 && it.any(Char::isLetter) }
+        return lastParenthesis.find(line)?.groupValues?.get(1)?.trim()?.split(SPACES)?.lastOrNull()?.takeIf { it.length in 2..24 && it.any(Char::isLetter) }
     }
 
     private val yearToken = Regex("^(19|20)\\d{2}$")

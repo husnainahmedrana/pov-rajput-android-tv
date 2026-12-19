@@ -312,7 +312,7 @@ class Newznab(
         /** Links one indexer answer may give. */
         const val MAX_LINKS = 400
         /** Logcat (tag PovUsenetSearch): each query an indexer was asked (never the API key) and how many results came back. */
-        internal fun log(message: String) { runCatching { android.util.Log.i("PovUsenetSearch", message) } }
+        internal fun log(message: String) { runCatching { dev.pov.tv.DiagLog.i("PovUsenetSearch", message) } }
         /** An indexer's caches key on its connection, not its id alone: editing its address or key keeps the id. */
         internal fun connectionKey(indexer: NewznabIndexer) = "${indexer.id}|${indexer.url}|${indexer.apiKey}"
         private val capsCache = ConcurrentHashMap<String, Caps>()

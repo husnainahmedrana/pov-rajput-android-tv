@@ -86,6 +86,8 @@ class PlayerActivity : Activity() {
     private lateinit var pauseLogoArt: ImageView
     /** "S01E03 - Shakti" under the logo for an episode. */
     private lateinit var pauseEpisode: TextView
+    /** The title's name in the logo's place (and box) when it has no logo. */
+    private lateinit var pauseName: TextView
     private var splashPulse: ValueAnimator? = null
     private var everReady = false
     /** The current link hasn't shown its first picture yet: the loading bar and its text show only then. */
@@ -557,9 +559,17 @@ class PlayerActivity : Activity() {
             setShadowLayer(dp(6).toFloat(), 0f, dp(1).toFloat(), 0xCC000000.toInt())
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; maxWidth = dp(420); visibility = View.GONE
         }
+        // No logo: the name in the logo's box (190 × 70 dp), shrunk to fit, on up to two lines.
+        pauseName = TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt()); typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            setShadowLayer(dp(6).toFloat(), 0f, dp(1).toFloat(), 0xCC000000.toInt())
+            maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.START or Gravity.BOTTOM; visibility = View.GONE
+            setAutoSizeTextTypeUniformWithConfiguration(14, if (DeviceLayout.tv) 34 else 28, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
         pauseLogo = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; visibility = View.GONE; alpha = 0f; isFocusable = false
             addView(pauseLogoArt, LinearLayout.LayoutParams(-2, -2))
+            addView(pauseName, LinearLayout.LayoutParams(dp(190), dp(70)))
             addView(pauseEpisode, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
         }
         showEpisodeLine()
@@ -1012,7 +1022,11 @@ class PlayerActivity : Activity() {
     private fun updatePauseLogo() {
         if (!::pauseLogo.isInitialized) return
         val exo = player
-        val show = exo != null && pauseLogoArt.drawable != null && exo.playbackState == Player.STATE_READY &&
+        // The name stands in for a missing logo.
+        val nameOnly = pauseLogoArt.drawable == null && InAppPlaybackSession.title.isNotBlank()
+        pauseName.text = InAppPlaybackSession.title
+        pauseName.visibility = if (nameOnly) View.VISIBLE else View.GONE
+        val show = exo != null && (pauseLogoArt.drawable != null || nameOnly) && exo.playbackState == Player.STATE_READY &&
             // The title logo shows while paused, and also beside the controls while they are open.
             (!exo.playWhenReady || view.isControllerFullyVisible) &&
             !seekPreview.active && splash.visibility != View.VISIBLE && InAppPlaybackSession.error == null
@@ -1070,7 +1084,7 @@ class PlayerActivity : Activity() {
         if (player?.playbackState == Player.STATE_READY) cachedLinkAttempt = false
         // With the title logo (and the episode line) in the corner, the name above the seek bar is left out and the
         // media badges take its place; without a logo the name stays.
-        val logoShown = ::pauseLogoArt.isInitialized && pauseLogoArt.drawable != null
+        val logoShown = ::pauseLogoArt.isInitialized && (pauseLogoArt.drawable != null || InAppPlaybackSession.title.isNotBlank())
         view.findViewById<TextView>(R.id.pov_playback_title).apply {
             text = InAppPlaybackSession.title.ifBlank { getString(R.string.t_now_playing) }
             visibility = if (logoShown) View.GONE else View.VISIBLE
@@ -1123,6 +1137,27 @@ class PlayerActivity : Activity() {
             fileName = InAppPlaybackSession.mediaName, sizeBytes = InAppPlaybackSession.mediaSize, video = video, audio = audio,
             subtitle = subtitle, subtitleAdded = drawn != null || subtitle?.id.orEmpty().startsWith("pov-sub:") || subtitle?.id.orEmpty().contains(":pov-sub:"),
             durationMs = player?.duration ?: C.TIME_UNSET, videoDecoder = InAppPlaybackSession.videoDecoder, audioDecoder = InAppPlaybackSession.audioDecoder)
+    }
+
+    /**
+     * Sync to speech from the pinned button: the sheet closes and the video plays on while Nabrio listens. A bubble says
+     * it started; the session's own bubble gives the result, and one more says so when no clear match came.
+     */
+    private fun syncToSpeechInBackground() {
+        val app = applicationContext
+        fun bubble(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+        bubble(getString(R.string.ssync_speech_starting))
+        InAppPlaybackSession.syncToSpeech(object : InAppPlaybackSession.SpeechSyncListener {
+            override fun progress(heardSeconds: Int, paused: Boolean) {}
+            override fun done(result: dev.pov.tv.data.SpeechAligner.Result?) {
+                when {
+                    // Nothing when listening stopped because the player closed or another video started.
+                    result == null -> if (!isFinishing && !isDestroyed && InAppPlaybackSession.canSyncToSpeech()) bubble(app.getString(R.string.ssync_speech_failed))
+                    // Too small a change for the session's bubble: still say it is done.
+                    kotlin.math.abs(result.offsetMs) < 150 && result.factor == 1.0 -> bubble(app.getString(R.string.ssync_speech_done, SubtitleSync.label()))
+                }
+            }
+        })
     }
 
     private fun playingFormat(type: Int): androidx.media3.common.Format? {
@@ -1380,13 +1415,16 @@ class PlayerActivity : Activity() {
                         listOf(PlayerSheetChoice(getString(R.string.t_close)) {}))
                 }
             } }
-            val menuRows = if (trackType == C.TRACK_TYPE_TEXT) rows + PlayerSheetChoice(getString(R.string.t_subtitle_sync_x, SubtitleSync.label())) { showSubtitleSync() } +
-                PlayerSheetChoice(getString(R.string.t_subtitle_style)) { showSubtitleStyle() } else rows + PlayerSheetChoice(getString(R.string.t_volume_boost_x, boostLabel())) { showBoost() }
+            // The column's settings sit pinned above its list, so many tracks never push them out of reach.
+            val pinned = if (trackType == C.TRACK_TYPE_TEXT) listOfNotNull(PlayerSheetChoice(getString(R.string.t_subtitle_sync_x, SubtitleSync.label())) { showSubtitleSync() },
+                PlayerSheetChoice(getString(R.string.t_subtitle_style)) { showSubtitleStyle() },
+                // Only when the subtitle showing can be timed to the speech (an added one, not in mpv).
+                PlayerSheetChoice(getString(R.string.ssync_speech)) { syncToSpeechInBackground() }.takeIf { InAppPlaybackSession.canSyncToSpeech() }) else listOf(PlayerSheetChoice(getString(R.string.t_volume_boost_x, boostLabel())) { showBoost() })
             // A subtitle from OpenSubtitles.com's API in the list: their required credit under it (only then).
             val description = PlayerTrackOptions.description(choices, trackType, loading)
             val credit = trackType == C.TRACK_TYPE_TEXT && choices.any { it.label.contains(dev.pov.tv.data.OpenSubtitlesApi.SOURCE) }
             PlayerSheetColumn(if (trackType == C.TRACK_TYPE_AUDIO) getString(R.string.t_audio) else getString(R.string.t_subtitles),
-                if (credit) listOf(description, getString(R.string.opensubtitles_credit)).filter { it.isNotBlank() }.joinToString("\n") else description, menuRows)
+                if (credit) listOf(description, getString(R.string.opensubtitles_credit)).filter { it.isNotBlank() }.joinToString("\n") else description, rows, pinned)
         }
         showSheet(title, "", columns, 0)
         activeTrackType = type
@@ -1840,12 +1878,12 @@ class PlayerActivity : Activity() {
             val started = android.os.SystemClock.elapsedRealtime()
             val track = runCatching { tv.seekr.previews.android.Seekr.create(key).loadTrack(content, durationMs) }
                 .onFailure { android.util.Log.w(SeekrPreferences.TAG, getString(R.string.t_seekr_lookup_failed), it) }.getOrNull()?.takeIf { !it.isEmpty }
-            android.util.Log.i(SeekrPreferences.TAG, getString(R.string.t_seekr_x_previews_for_x_x, if (track != null) "has" else "has no", id, android.os.SystemClock.elapsedRealtime() - started))
+            dev.pov.tv.DiagLog.i(SeekrPreferences.TAG, getString(R.string.t_seekr_x_previews_for_x_x, if (track != null) "has" else "has no", id, android.os.SystemClock.elapsedRealtime() - started))
             if (track == null) return@launch
             seekrTrack = track
             val sheets = android.os.SystemClock.elapsedRealtime()
             runCatching { track.prefetchSheets() }
-            android.util.Log.i(SeekrPreferences.TAG, getString(R.string.t_seekr_sprite_sheets_ready_in_x, android.os.SystemClock.elapsedRealtime() - sheets))
+            dev.pov.tv.DiagLog.i(SeekrPreferences.TAG, getString(R.string.t_seekr_sprite_sheets_ready_in_x, android.os.SystemClock.elapsedRealtime() - sheets))
         }
     }
 
@@ -2249,7 +2287,7 @@ class PlayerActivity : Activity() {
         val display = (if (android.os.Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
         fun mode(m: android.view.Display.Mode) = FrameRateMatch.Mode(m.modeId, m.physicalWidth, m.physicalHeight, m.refreshRate)
         val best = FrameRateMatch.best(display.supportedModes.map(::mode), mode(display.mode), fps) ?: return
-        android.util.Log.i("PovFrameRate", "video ${"%.3f".format(fps)} fps: display ${display.mode.refreshRate} Hz -> ${best.refresh} Hz")
+        dev.pov.tv.DiagLog.i("PovFrameRate", "video ${"%.3f".format(fps)} fps: display ${display.mode.refreshRate} Hz -> ${best.refresh} Hz")
         window.attributes = window.attributes.apply { preferredDisplayModeId = best.id }
     }
 

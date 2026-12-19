@@ -56,7 +56,7 @@ class CrewMetadataTest {
         val details = api.detailExtras("tt0000001", "movie", withSimilar = false)
         assertEquals("Director", details.crew.single().name)
         assertEquals(2, requests.size)
-        assertTrue(requests.last().contains("append_to_response=keywords,credits"))
+        assertTrue(requests.last().contains("append_to_response=keywords,watch/providers,credits"))
     }
     @Test fun `crew filmography reads crew credits while actor pages still read cast credits`() {
         val api = TmdbCatalog("test", "US", Ids()) { url, _ ->

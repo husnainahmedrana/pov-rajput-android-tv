@@ -3,4 +3,10 @@
     <string name="ssync_reading">Reading the subtitle…</string>
     <string name="ssync_pick_hint">Heard a line? Down, pick it, OK as it is spoken</string>
     <string name="ssync_lined_up">Lined up · %1$s</string>
+    <string name="ssync_speech">Sync to speech</string>
+    <string name="ssync_speech_starting">Listening for speech…</string>
+    <string name="ssync_speech_listening">Listening for speech… %1$s heard</string>
+    <string name="ssync_speech_paused">Play the video so Nabrio can hear the speech</string>
+    <string name="ssync_speech_done">Synced to speech · %1$s</string>
+    <string name="ssync_speech_failed">No clear match. Try again during a scene with talking, or pick a heard line.</string>
 </resources>

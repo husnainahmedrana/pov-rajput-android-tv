@@ -50,6 +50,8 @@ internal object SubtitleSync {
     }
     /** Where a subtitle line timed at [lineStartMs] shows in the video with the current correction. */
     fun shownAtMs(lineStartMs: Long): Long = (lineStartMs * factor).toLong() + offsetMs
+    /** The viewer asked to line the subtitle up with the speech heard: its answer counts as their own setting. */
+    fun applyHeard(offsetMs: Long, factor: Double) { manual = true; applyAuto(offsetMs, factor) }
     /** Auto sync's answer: a subtitle line timed at t shows at t × [factor] + [offsetMs]. */
     fun applyAuto(offsetMs: Long, factor: Double) {
         this.offsetMs = offsetMs.coerceIn(-LIMIT_MS, LIMIT_MS); this.factor = factor.takeIf { it in 0.9..1.1 } ?: 1.0

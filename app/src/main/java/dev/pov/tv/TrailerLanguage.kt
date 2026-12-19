@@ -71,7 +71,7 @@ internal object TrailerLanguage {
             .filter { fits(it.name, choice) } else emptyList()
         val official = fromTmdb.filter { it.official }.map { it.key }
         val uploads = fromTmdb.filterNot { it.official }.map { it.key }
-        if (fromTmdb.isNotEmpty()) android.util.Log.i("TrailerLanguage", "TMDB $code ${item.imdbId}: official $official, uploads $uploads")
+        if (fromTmdb.isNotEmpty()) dev.pov.tv.DiagLog.i("TrailerLanguage", "TMDB $code ${item.imdbId}: official $official, uploads $uploads")
         val ids = if (official.isNotEmpty()) {
             if (searchedAt(cacheKey) == null) BACKGROUND.execute { search(cacheKey, item, choice) }
             official + uploads
@@ -104,7 +104,7 @@ internal object TrailerLanguage {
         val html = Net.raw(address, headers = headers)
         // Now and then YouTube answers with a page that holds no result list: ask once more.
         val found = results(html).ifEmpty { results(Net.raw(address, headers = headers)) }
-        return pick(found, choice, item.title).also { android.util.Log.i("TrailerLanguage", "\"$query\": ${found.size} results, picked $it") }
+        return pick(found, choice, item.title).also { dev.pov.tv.DiagLog.i("TrailerLanguage", "\"$query\": ${found.size} results, picked $it") }
     }
 
     private const val BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

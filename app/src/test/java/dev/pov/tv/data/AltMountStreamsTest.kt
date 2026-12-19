@@ -48,4 +48,27 @@ class AltMountStreamsTest {
         assertEquals("Crawler", link.indexer)
         assertEquals(listOf("streamnzb", "easynews", "usenetcrawler"), dev.pov.tv.SourceBadges.cachedOn(link))
     }
+
+    @Test fun `Plunder links show its logo then the scraper's, with seeders, by their play address`() {
+        // The shapes of real Plunder 0.3.15 streams: each keeps its scraper's name, and the add-on may be named anything.
+        val torrentio = JSONObject().put("name", "Torrentio\n4k HDR")
+            .put("title", "Inception 2010 PROPER Bluray 2160p AV1 HDR10 OPUS 5.1-UH\n👤 312 💾 8.91 GB ⚙️ 1337x")
+            .put("url", "https://box.example/b359b81aab2c3bb44f1e1c354820b457/play/2849211f150e966ef7924f43aec22727a644e10d/0/Inception.2010.mkv?up=1")
+            .put("behaviorHints", JSONObject().put("filename", "Inception.2010.PROPER.Bluray.2160p.AV1.HDR10.OPUS.5.1-UH.mkv").put("notWebReady", true))
+        val meteor = JSONObject().put("name", "[P2P] Meteor\n2160p")
+            .put("description", "📄 Inception.2010.2160p.UHD.BluRay.REMUX.HEVC.HDR.DTS-HDMA5.1-DreamHD.mkv\n💾 67.76 GiB   👥 4 seeders")
+            .put("url", "https://box.example/b359b81aab2c3bb44f1e1c354820b457/play/ed98ba1960e72ddfd650d4b53ee86fb9378a7f4d/0/Inception.mkv?up=2")
+            .put("behaviorHints", JSONObject().put("filename", "Inception.2010.2160p.UHD.BluRay.REMUX.HEVC.HDR.DTS-HDMA5.1-DreamHD.mkv").put("seeders", 4))
+        val resolver = SourceResolver({ "" }, torbox, publicJson = { JSONObject().put("streams", JSONArray().put(torrentio).put(meteor)) },
+            configuredProviders = { listOf(SourceProvider("p", "My streams", "https://box.example/b359b81aab2c3bb44f1e1c354820b457")) })
+        val links = resolver.sources(PlaybackIdentity("tt1375666", "movie", "Inception"))
+        val fromTorrentio = links.single { it.title.contains("AV1") }
+        val fromMeteor = links.single { it.title.contains("REMUX") }
+        assertEquals(AddonBadges.PLUNDER, fromTorrentio.addon)
+        assertEquals(listOf("plunder", "torrentio"), dev.pov.tv.SourceBadges.cachedOn(fromTorrentio))
+        assertEquals(listOf("plunder", "meteor"), dev.pov.tv.SourceBadges.cachedOn(fromMeteor))
+        assertEquals("plunder|torrentio", dev.pov.tv.PlaybackDebrid.tag(fromTorrentio))
+        assertEquals(312, fromTorrentio.seeders)
+        assertEquals(4, fromMeteor.seeders)
+    }
 }

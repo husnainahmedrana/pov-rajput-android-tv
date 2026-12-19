@@ -333,6 +333,12 @@ object InAppPlaybackSession {
         debridService = PlaybackDebrid.normalize(saved?.getString("debrid_service") ?: intent.getStringExtra("debrid_service"))
         // Debrid stats: timed from when play was pressed (the app's link list or the Streams panel), else from now.
         if (saved == null) dev.pov.tv.data.DebridStats.beginPlay(debridService, intent.getLongExtra("pressed_at", 0L))
+        // Preview builds: Play to first picture, by where the video comes from (PovPerf).
+        if (saved == null) PerfLog.playStarted(intent.getLongExtra("pressed_at", 0L), when {
+            dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl) -> "Usenet"
+            dev.pov.tv.data.P2pEngine.ADDRESS.matches(sourceUrl) -> "P2P"
+            else -> debridService?.let(dev.pov.tv.data.DebridServices::name) ?: intent.getStringExtra("source_provider")?.takeIf { it.isNotBlank() }?.take(30) ?: "direct link"
+        })
         // The loading card's first line: Usenet links report their own steps; the rest name where the video comes from.
         if (saved == null) { if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) UsenetStartTimes.begin() else UsenetStartTimes.cancel() }
         PlaybackStatus.reset(if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) null
@@ -350,7 +356,7 @@ object InAppPlaybackSession {
         streamSubtitles = dev.pov.tv.data.StreamSubtitle.fromJson(intent.getStringExtra("stream_subtitles"))
         title = intent.getStringExtra("title").orEmpty()
         liveStream = intent.getBooleanExtra("live", false); liveRetries = 0
-        if (saved == null) SubtitleSync.reset()
+        if (saved == null) { SubtitleSync.reset(); speech.timeline.reset(); speechJob = null; speechWaiters.clear() }
         subtitlesChecked = saved != null
         latinAudioChecked = saved != null
         externalSubtitlesChecked = false
@@ -372,7 +378,7 @@ object InAppPlaybackSession {
         val parameters = try { saved?.getBundle("tracks")?.let(TrackSelectionParameters::fromBundle) } catch (_: RuntimeException) { null }
         releasing = false
         error = null
-        decodeForSpeed = false; encodedOutput = false; passthroughParked = false
+        decodeForSpeed = false; encodedOutput = false; passthroughParked = false; decodeForSync = false; passthroughParkedForSync = false
         lastSyncAction = ""
         lastSyncAt = 0L
         // Creating the processor and applying the default boost change the boost state, but this start replaces the
@@ -425,7 +431,7 @@ object InAppPlaybackSession {
                     // but then refused to open, or for a format the viewer chose to decode in Settings, refuse
                     // passthrough so the renderer decodes to PCM.
                     private fun decode(format: Format) = format.sampleMimeType != MimeTypes.AUDIO_RAW &&
-                        (decodeForSpeed || format.sampleMimeType in refusedPassthrough ||
+                        (decodeForSpeed || decodeForSync || format.sampleMimeType in refusedPassthrough ||
                             AudioPassthrough.decodes(passthroughMode, format.sampleMimeType))
                     override fun supportsFormat(format: Format) = !decode(format) && super.supportsFormat(format)
                     override fun getFormatSupport(format: Format) =
@@ -436,8 +442,15 @@ object InAppPlaybackSession {
                         encodedRoute = audioSinkConfig.format.sampleMimeType != MimeTypes.AUDIO_RAW
                         encodedOutput = encodedRoute
                         if (encodedRoute) gainProcessor.onEncodedPassthrough()
+                        // Speech sync hears decoded sound only (passthrough goes out still encoded).
+                        audioSinkConfig.format.let { speech.configure(if (encodedRoute) 0 else it.pcmEncoding, it.channelCount, it.sampleRate) }
                     }
+                    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+                        speech.setOutputStreamOffsetUs(outputStreamOffsetUs); super.setOutputStreamOffsetUs(outputStreamOffsetUs)
+                    }
+                    override fun flush() { speech.flush(); super.flush() }
                     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+                        if (!encodedRoute) speech.feed(buffer, presentationTimeUs)
                         val handled = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
                         // A pending format switch may drain old PCM during this call. The selected
                         // encoded route still must finish with an honest bypass status.
@@ -496,7 +509,7 @@ object InAppPlaybackSession {
         mpvServer?.close(); mpvServer = null
         if (usingMpv) {
             val name = mediaName.substringBefore(" · ").lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { title }
-            mpvServer = try { LocalStreamServer(PlaybackSpeed.counting(playerSources), Uri.parse(routed.url), name) { android.util.Log.i("PovMpv", it) } }
+            mpvServer = try { LocalStreamServer(PlaybackSpeed.counting(playerSources), Uri.parse(routed.url), name) { dev.pov.tv.DiagLog.i("PovMpv", it) } }
                 catch (failure: Exception) { android.util.Log.w("PovMpv", "local server failed", failure); usingMpv = false; null }
         }
         // Eligible before the build (back buffer is fixed at construction): TV, positively http/https, not live,
@@ -600,7 +613,7 @@ object InAppPlaybackSession {
             override fun onPlaybackStateChanged(state: Int) {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
-                if (state == Player.STATE_READY) dev.pov.tv.data.DebridStats.picture()
+                if (state == Player.STATE_READY) { dev.pov.tv.data.DebridStats.picture(); PerfLog.firstPicture() }
                 if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
                 // seeks between builds and apps. A seek inside what is already buffered never leaves READY: not logged.
@@ -991,6 +1004,33 @@ object InAppPlaybackSession {
     @Volatile private var encodedOutput = false
     /** Passthrough was given up for a speed change and comes back at 1x. */
     private var passthroughParked = false
+    /** Read on the playback thread by the audio sink: while a speech sync listens, audio decodes to PCM so it can be heard. */
+    @Volatile private var decodeForSync = false
+    /** Passthrough was given up while speech sync listened and comes back when it is done. */
+    private var passthroughParkedForSync = false
+
+    /**
+     * The audio renderer picks its route again (passthrough or decoded) by being turned off for a moment, as a speed
+     * change does.
+     */
+    private fun rerouteAudio(exo: Player) {
+        val parameters = exo.trackSelectionParameters
+        exo.trackSelectionParameters = parameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        handler.post { if (isCurrent(exo)) exo.trackSelectionParameters = parameters }
+    }
+
+    /** Speech sync listening: decode in the app while true; passthrough returns (unless a speed still needs PCM) after. */
+    private fun setDecodeForSync(decode: Boolean) {
+        val exo = player ?: return
+        if (decodeForSync == decode) return
+        decodeForSync = decode
+        if (decode) { if (encodedOutput) { passthroughParkedForSync = true; rerouteAudio(exo) } }
+        else if (passthroughParkedForSync) {
+            passthroughParkedForSync = false
+            // A speed other than 1x still needs PCM: the speed change brings passthrough back at 1x.
+            if (decodeForSpeed) passthroughParked = true else rerouteAudio(exo)
+        }
+    }
 
     /**
      * Encoded passthrough (Dolby/DTS to the TV's decoder or a receiver) cannot be time-stretched, so any speed
@@ -1030,7 +1070,7 @@ object InAppPlaybackSession {
         val anime = dev.pov.tv.data.AnimeEpisodeRefs.find(app, media)
         Thread {
             val found = runCatching { dev.pov.tv.data.SkipSegmentsApi().segments(media, duration, anime) }.getOrDefault(emptyList())
-            android.util.Log.i("PovSkip", "${found.size} skip segments (${if (anime != null) "anime" else "show/movie"}): " +
+            dev.pov.tv.DiagLog.i("PovSkip", "${found.size} skip segments (${if (anime != null) "anime" else "show/movie"}): " +
                 found.joinToString { "${it.kind} ${it.startMs / 1000}-${it.endMs?.div(1000) ?: "end"}s" })
             handler.post { if (sourceUrl == lookup && isCurrent(exo)) { skipSegments = found; notifyChanged() } }
         }.apply { isDaemon = true }.start()
@@ -1114,7 +1154,7 @@ object InAppPlaybackSession {
                 val add = add@{
                     if (!isCurrent(exo) || sourceUrl != playing) return@add
                     val item = exo.currentMediaItem ?: return@add
-                    android.util.Log.i("PovSubtitles", "added ${found.size} online subtitles (${found.first().label})")
+                    dev.pov.tv.DiagLog.i("PovSubtitles", "added ${found.size} online subtitles (${found.first().label})")
                     val configs = found.mapIndexed { index, subtitle ->
                         MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url)).setMimeType(subtitle.mime).setId("pov-sub:$index")
                             .setLanguage(subtitle.language).setLabel(if (found.size > 1) "${subtitle.label} ${index + 1}" else subtitle.label)
@@ -1125,7 +1165,7 @@ object InAppPlaybackSession {
                     exo.prepare()
                 }
                 // Needed (no subtitle in the viewer's language): now. Only extra choices: when the subtitle menu opens.
-                if (extrasOnly) { pendingSubtitles = add; android.util.Log.i("PovSubtitles", "${found.size} extra online subtitles kept for the subtitle menu") }
+                if (extrasOnly) { pendingSubtitles = add; dev.pov.tv.DiagLog.i("PovSubtitles", "${found.size} extra online subtitles kept for the subtitle menu") }
                 else add()
             }
         }.apply { isDaemon = true; name = "pov-subtitles" }.start()
@@ -1139,7 +1179,7 @@ object InAppPlaybackSession {
         val wasShowing = overlay.active?.subtitle?.url
         addedSubtitles = found
         overlay.set(items)
-        android.util.Log.i("PovSubtitles", "added ${found.size} online subtitles (${found.first().label}), drawn over the video")
+        dev.pov.tv.DiagLog.i("PovSubtitles", "added ${found.size} online subtitles (${found.first().label}), drawn over the video")
         Thread {
             items.forEachIndexed { index, item ->
                 item.lines = runCatching { OverlaySubtitles.parse(readSubtitle(app, item.subtitle.url), item.subtitle.mime) }
@@ -1225,22 +1265,129 @@ object InAppPlaybackSession {
         val subtitle = chosenAdded(tracks)
         // The correction belongs to the one added subtitle it was worked out for: an embedded track (or none)
         // clears it, and coming back to that subtitle applies its stored answer again (see SubtitleSync).
+        // Speech is heard only while an added subtitle (one Nabrio can read whole) is shown, or a sync listens.
+        speech.enabled = subtitle != null || speechJob != null
         if (!SubtitleSync.autoTrackChanged(subtitle?.url)) return
         val added = subtitle ?: return
         val app = application ?: return
         val attached = streamSubtitles.map { AutoSubtitleSync.Subtitle(it.url, it.language, true) }
         AutoSubtitleSync.run(app, AutoSubtitleSync.Subtitle(added.url, added.language, added.score == Int.MAX_VALUE), attached,
-            identity, sourceUrl, sourceHeaders, mediaSize) { result ->
+            identity, sourceUrl, sourceHeaders, mediaSize) { result, trySpeech ->
             handler.post {
                 if (!isCurrent(exo)) return@post
                 val applied = SubtitleSync.autoResult(added.url, result?.offsetMs ?: 0L, result?.factor ?: 1.0)
                 if (result != null && applied) {
-                    android.util.Log.i("PovSubtitles", "auto sync: ${result.offsetMs} ms × ${result.factor} (${if (result.byWords) "words" else "timing"})")
-                    if (kotlin.math.abs(result.offsetMs) >= 150 || result.factor != 1.0) android.widget.Toast.makeText(app,
-                        app.getString(R.string.t_subtitles_synced_automatically_x, SubtitleSync.label()), android.widget.Toast.LENGTH_SHORT).show()
+                    dev.pov.tv.DiagLog.i("PovSubtitles", "auto sync: ${result.offsetMs} ms × ${result.factor} (${if (result.byWords) "words" else "timing"})")
+                    syncedBubble(app, R.string.t_subtitles_synced_automatically_x, result.offsetMs, result.factor)
                 }
+                // No subtitle made for this file to compare with: the speech in the video decides, once enough is heard.
+                // Only from sound the app already decodes: passthrough to a receiver is never switched off for this.
+                else if (trySpeech && !SubtitleSync.manual && !usingMpv) startSpeechSync(exo, added.url, manual = false, listener = null)
             }
         }
+    }
+
+    /** The short note shown when subtitles were moved automatically (not for a change too small to notice). */
+    private fun syncedBubble(app: Application, message: Int, offsetMs: Long, factor: Double) {
+        if (kotlin.math.abs(offsetMs) < 150 && factor == 1.0) return
+        android.widget.Toast.makeText(app, app.getString(message, SubtitleSync.label()), android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** Speech heard in the playing video (see [dev.pov.tv.data.SpeechListener]), fed by the audio sink. */
+    internal val speech = dev.pov.tv.data.SpeechListener()
+
+    /** What the sync panel shows while speech sync listens. */
+    interface SpeechSyncListener {
+        fun progress(heardSeconds: Int, paused: Boolean)
+        /** The timing applied, or null when no clear answer came (or listening stopped). */
+        fun done(result: dev.pov.tv.data.SpeechAligner.Result?)
+    }
+
+    /** One subtitle being lined up with speech. [manual]: the viewer asked (sound decoded in the app while it listens). */
+    private class SpeechJob(val url: String) {
+        var manual = false
+        var lines: List<dev.pov.tv.data.SubtitleAligner.Line>? = null
+        var listenedMs = 0L
+        var triedAtHeardMs = -1L
+        var busy = false
+    }
+    private var speechJob: SpeechJob? = null
+    private val speechWaiters = ArrayList<SpeechSyncListener>()
+
+    /** The sync panel's Sync to speech: possible for a subtitle Nabrio added, in the built-in player. */
+    fun canSyncToSpeech(): Boolean = !usingMpv && player != null && chosenAddedSubtitleUrl() != null
+
+    fun syncToSpeech(listener: SpeechSyncListener) {
+        val exo = player; val url = chosenAddedSubtitleUrl()
+        if (exo == null || url == null || usingMpv) { listener.done(null); return }
+        startSpeechSync(exo, url, manual = true, listener = listener)
+    }
+
+    /** The sync panel closed: listening goes on, and its answer still arrives as a short note. */
+    fun stopWatchingSpeechSync(listener: SpeechSyncListener) { speechWaiters.remove(listener) }
+
+    private fun startSpeechSync(exo: Player, url: String, manual: Boolean, listener: SpeechSyncListener?) {
+        val job = speechJob?.takeIf { it.url == url } ?: SpeechJob(url).also { fresh ->
+            endSpeechSync(null)
+            speechJob = fresh
+            handler.post { speechTick(exo, fresh) }
+            Thread({
+                val lines = runCatching { dev.pov.tv.data.SubtitleAligner.parse(AutoSubtitleSync.text(url)) }.getOrDefault(emptyList())
+                handler.post { if (speechJob === fresh) fresh.lines = lines }
+            }, "pov-speech-lines").apply { isDaemon = true }.start()
+        }
+        if (manual) {
+            // A fresh request listens for up to 4 minutes from now, and tries again at once with what was heard.
+            job.manual = true; job.listenedMs = 0L; job.triedAtHeardMs = -1L
+            setDecodeForSync(true)
+        }
+        listener?.let { if (it !in speechWaiters) speechWaiters += it }
+        speech.enabled = true
+    }
+
+    /** Every second (asked) or ten (automatic) while [job] listens; a replaced job's checks just stop. */
+    private fun speechTick(exo: Player, job: SpeechJob) {
+        if (speechJob !== job) return
+        // A new video, another subtitle, or the viewer moved the timing by hand (unless they asked for this): stop.
+        if (!isCurrent(exo) || chosenAddedSubtitleUrl() != job.url || SubtitleSync.manual && !job.manual) { endSpeechSync(null); return }
+        val step = if (job.manual) 1_000L else 10_000L
+        if (exo.isPlaying) job.listenedMs += step
+        val heardMs = speech.timeline.heardSeconds() * 1000L
+        speechWaiters.toList().forEach { it.progress((heardMs / 1000).toInt(), !exo.isPlaying) }
+        val lines = job.lines
+        // Tried first once 90 s are heard, then again every 15 s (asked) or 30 s (automatic) more.
+        val again = if (job.triedAtHeardMs < 0) true else heardMs - job.triedAtHeardMs >= if (job.manual) 15_000L else 30_000L
+        if (lines != null && !job.busy && heardMs >= dev.pov.tv.data.SpeechAligner.MIN_HEARD_MS && again) {
+            job.busy = true; job.triedAtHeardMs = heardMs
+            Thread({
+                val result = runCatching { dev.pov.tv.data.SpeechAligner.align(lines, speech.timeline.snapshot()) }.getOrNull()
+                dev.pov.tv.DiagLog.i("PovSubtitles", "speech sync after ${heardMs / 1000} s heard: ${result ?: "no clear answer yet"}")
+                handler.post {
+                    job.busy = false
+                    if (result != null && speechJob === job && isCurrent(exo)) {
+                        val app = application
+                        val applied = if (job.manual) { SubtitleSync.applyHeard(result.offsetMs, result.factor); true }
+                            else SubtitleSync.autoResult(job.url, result.offsetMs, result.factor)
+                        if (applied && app != null) syncedBubble(app, R.string.t_subtitles_synced_to_speech_x, result.offsetMs, result.factor)
+                        endSpeechSync(result.takeIf { applied })
+                    }
+                }
+            }, "pov-speech-sync").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+        }
+        // Asked: 4 minutes of playing. Automatic: until 10 minutes of the video were heard without a clear answer, or
+        // 30 minutes played without enough heard (sound passed through to a receiver is never heard).
+        val giveUp = if (job.manual) job.listenedMs >= 240_000L else heardMs >= 600_000L || job.listenedMs >= 1_800_000L
+        if (giveUp && !job.busy) { endSpeechSync(null); return }
+        handler.postDelayed({ speechTick(exo, job) }, step)
+    }
+
+    private fun endSpeechSync(result: dev.pov.tv.data.SpeechAligner.Result?) {
+        if (speechJob == null) return
+        speechJob = null
+        setDecodeForSync(false)
+        speech.enabled = chosenAddedSubtitleUrl() != null
+        val waiting = speechWaiters.toList(); speechWaiters.clear()
+        waiting.forEach { it.done(result) }
     }
 
     private var latinAudioChecked = false
@@ -1264,7 +1411,7 @@ object InAppPlaybackSession {
         val pick = SubtitleChoice.spanishVariant(all.map { (group, index) -> group.getTrackFormat(index) },
             latinAmerica = wanted == dev.pov.tv.data.SourceLanguages.LATIN_SPANISH)?.let(all::get) ?: return false
         if (pick.first.isTrackSelected(pick.second)) return false
-        android.util.Log.i("PovAudio", "Spanish (${if (wanted == "es") "Spain" else "Latin America"}): choosing the ${pick.first.getTrackFormat(pick.second).label} track")
+        dev.pov.tv.DiagLog.i("PovAudio", "Spanish (${if (wanted == "es") "Spain" else "Latin America"}): choosing the ${pick.first.getTrackFormat(pick.second).label} track")
         exo.trackSelectionParameters = parameters.buildUpon()
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
         return true
@@ -1284,12 +1431,12 @@ object InAppPlaybackSession {
         val pick = SubtitleChoice.forcedFor(text.map { (group, index) -> group.getTrackFormat(index) }, audio, playing)?.let(text::get)
         val parameters = exo.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
         if (pick == null) {
-            android.util.Log.i("PovSubtitles", "forced only: no forced track for audio ${audio ?: "?"}; subtitles stay off")
+            dev.pov.tv.DiagLog.i("PovSubtitles", "forced only: no forced track for audio ${audio ?: "?"}; subtitles stay off")
             if (C.TRACK_TYPE_TEXT !in exo.trackSelectionParameters.disabledTrackTypes)
                 exo.trackSelectionParameters = parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
             return
         }
-        android.util.Log.i("PovSubtitles", "forced only: ${pick.first.getTrackFormat(pick.second).label ?: pick.first.getTrackFormat(pick.second).language} for audio ${audio ?: "?"}")
+        dev.pov.tv.DiagLog.i("PovSubtitles", "forced only: ${pick.first.getTrackFormat(pick.second).label ?: pick.first.getTrackFormat(pick.second).language} for audio ${audio ?: "?"}")
         exo.trackSelectionParameters = parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
     }
@@ -1306,7 +1453,7 @@ object InAppPlaybackSession {
         val full = text.flatMap { group -> (0 until group.length).filter { group.isTrackSupported(it) && !SubtitleChoice.forced(group.getTrackFormat(it)) }.map { group to it } }
         val pick = SubtitleChoice.spanishVariant(full.map { (group, index) -> group.getTrackFormat(index) }, latinAmerica)?.let(full::get) ?: return
         if (pick.first.isTrackSelected(pick.second)) return
-        android.util.Log.i("PovSubtitles", "Spanish (${if (latinAmerica) "Latin America" else "Spain"}) subtitles: ${pick.first.getTrackFormat(pick.second).label}")
+        dev.pov.tv.DiagLog.i("PovSubtitles", "Spanish (${if (latinAmerica) "Latin America" else "Spain"}) subtitles: ${pick.first.getTrackFormat(pick.second).label}")
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
     }
@@ -1317,7 +1464,7 @@ object InAppPlaybackSession {
         if (text.isEmpty()) return
         subtitlesChecked = true
         text.forEach { group -> (0 until group.length).forEach { index -> val format = group.getTrackFormat(index)
-            android.util.Log.i("PovSubtitles", "track lang=${format.language} label=${format.label} flags=${format.selectionFlags} " +
+            dev.pov.tv.DiagLog.i("PovSubtitles", "track lang=${format.language} label=${format.label} flags=${format.selectionFlags} " +
                 "mime=${format.sampleMimeType ?: format.codecs} supported=${group.isTrackSupported(index)} selected=${group.isTrackSelected(index)}") } }
         val parameters = exo.trackSelectionParameters
         if (parameters.overrides.keys.any { it.type == C.TRACK_TYPE_TEXT }) return
@@ -1334,7 +1481,7 @@ object InAppPlaybackSession {
             val format = group.getTrackFormat(index)
             group.isTrackSupported(index) && !forced(format) && (chosen.language == null || format.language == chosen.language)
         } ?: return
-        android.util.Log.i("PovSubtitles", "forced track was chosen; using the full ${chosen.language} track instead")
+        dev.pov.tv.DiagLog.i("PovSubtitles", "forced track was chosen; using the full ${chosen.language} track instead")
         exo.trackSelectionParameters = parameters.buildUpon()
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(full.first.mediaTrackGroup, full.second)).build()
     }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sort_page_intro">Les liens sont triés par ces règles, la première en haut.</string>
+    <string name="sort_rules">Règles de tri</string>
+    <string name="sort_reset_hint">Bibliothèque, langue, puis qualité (la plus haute d’abord), puis taille (la plus grande d’abord).</string>
+    <string name="sort_seeders_language">P2P et Plunder : votre langue d’abord (5+ seeders), puis le plus de seeders.</string>
+    <string name="sort_seeders_only">Les liens P2P et Plunder sont triés par nombre de seeders.</string>
+</resources>

@@ -250,7 +250,7 @@ internal object ExternalPlayer {
         val source = sources(app, store, headers)
         synchronized(this) {
             server?.close()
-            val made = LocalStreamServer(source, Uri.parse(url), name, lanHost) { android.util.Log.i("PovExternal", it) }
+            val made = LocalStreamServer(source, Uri.parse(url), name, lanHost) { dev.pov.tv.DiagLog.i("PovExternal", it) }
             server = made
             runCatching { androidx.core.content.ContextCompat.startForegroundService(app,
                 Intent(app, ExternalStreamService::class.java).putExtra(ExternalStreamService.EXTRA_CAST, lanHost != null)) }

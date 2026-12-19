@@ -3,4 +3,10 @@
     <string name="ssync_reading">A ler a legenda…</string>
     <string name="ssync_pick_hint">Ouviu uma fala? Baixo, escolha-a, OK quando for dita</string>
     <string name="ssync_lined_up">Alinhado · %1$s</string>
+    <string name="ssync_speech">Sincronizar com a fala</string>
+    <string name="ssync_speech_starting">A ouvir a fala…</string>
+    <string name="ssync_speech_listening">A ouvir a fala… %1$s ouvidos</string>
+    <string name="ssync_speech_paused">Reproduza o vídeo para que o Nabrio possa ouvir a fala</string>
+    <string name="ssync_speech_done">Sincronizado com a fala · %1$s</string>
+    <string name="ssync_speech_failed">Sem correspondência clara. Tente de novo numa cena com diálogo ou escolha uma linha ouvida.</string>
 </resources>

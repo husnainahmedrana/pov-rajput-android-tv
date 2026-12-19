@@ -85,7 +85,7 @@ internal class EasynewsParallelDataSource(
             pool!!.execute { fill(piece, first) }
             schedule()
             // Positions and sizes only: never the address (it carries a download token) or the login.
-            android.util.Log.i(TAG, "open at $position of $total (${end - position} bytes) over $connections connections")
+            dev.pov.tv.DiagLog.i(TAG, "open at $position of $total (${end - position} bytes) over $connections connections")
             opened = true
             transferStarted(dataSpec)
             return end - position
@@ -112,7 +112,7 @@ internal class EasynewsParallelDataSource(
                 val current = connection ?: request(target, piece.start + piece.filled, piece.start + piece.size - 1).let { (opened, finalUrl) ->
                     if (opened.responseCode in setOf(401, 403, 404, 410)) {
                         // The download server's link expired: ask Easynews for a fresh one.
-                        android.util.Log.i(TAG, "download link refused (HTTP ${opened.responseCode}); asking Easynews for a fresh one")
+                        dev.pov.tv.DiagLog.i(TAG, "download link refused (HTTP ${opened.responseCode}); asking Easynews for a fresh one")
                         disconnect(opened)
                         request(origin, piece.start + piece.filled, piece.start + piece.size - 1).also { target = it.second }.first
                     } else { if (finalUrl != target) target = finalUrl; opened }

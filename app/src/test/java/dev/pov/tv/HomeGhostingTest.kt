@@ -301,15 +301,18 @@ class HomeGhostingTest {
         assertSame(card, get("homeTrailerFocus"))
     }
 
-    @Test fun cachedBackdropAppearsAtFullOpacity() {
+    @Test fun cachedBackdropCrossFadesFromTheLastTitleAtFullOpacity() {
         val selected = item("cached")
         call("showFeature", item("old"))
-        art.setImageBitmap(bitmap())
+        val old = bitmap()
+        art.setImageBitmap(old)
         val cached = bitmap()
         cache().put(key(selected), cached)
 
         call("showFeature", selected)
-        assertSame(cached, (art.drawable as BitmapDrawable).bitmap)
+        val fade = art.drawable as android.graphics.drawable.TransitionDrawable
+        assertSame(old, (fade.getDrawable(0) as BitmapDrawable).bitmap)
+        assertSame(cached, (fade.getDrawable(1) as BitmapDrawable).bitmap)
         assertEquals(1f, art.alpha, 0f)
         assertEquals(1, featureJobs.jobs.size)
     }

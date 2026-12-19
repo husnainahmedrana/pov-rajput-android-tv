@@ -19,6 +19,9 @@ import kotlin.math.roundToLong
  * P2P streaming (preview): torrents play straight from other peers through the app's own engine, with no debrid
  * service. Off by default; turning it on takes a warning and a typed phrase (peers see the device's IP address).
  */
+/** A torrent info hash, lower case. */
+private val HASH = Regex("[a-f0-9]{40}")
+
 object P2p {
     /** The "service" id P2P plays under (hold-OK menu, player badge, logo). */
     const val ID = "p2p"
@@ -43,16 +46,47 @@ object P2p {
     fun seeders(source: SourceItem): Int? = LiveSeeders.count(source.infoHash) ?: source.seeders
 
     /** A torrent link P2P can play: a public torrent (private trackers need their .torrent and passkey). */
-    fun playable(source: SourceItem) = source.directUrl.isEmpty() && Regex("[a-f0-9]{40}").matches(source.infoHash.lowercase(Locale.ROOT)) &&
+    fun playable(source: SourceItem) = source.directUrl.isEmpty() && HASH.matches(source.infoHash.lowercase(Locale.ROOT)) &&
         !TorrentFiles.isPrivate(source.infoHash)
 
     /**
      * P2P order for the link list: links that play at once (cached, direct) keep their order and come first; then the
      * torrents that would stream over P2P, most seeders first (unknown counts last). Used only while P2P is on.
      */
-    fun bySeeders(items: List<SourceItem>, playsAtOnce: (SourceItem) -> Boolean): List<SourceItem> {
+    fun bySeeders(items: List<SourceItem>, playsAtOnce: (SourceItem) -> Boolean, inLanguage: ((SourceItem) -> Boolean)? = null): List<SourceItem> {
         val (ready, torrents) = items.partition { playsAtOnce(it) || !playable(it) }
-        return ready + torrents.sortedByDescending { seeders(it) ?: -1 }
+        return ready + seederOrder(torrents, ::seeders, inLanguage)
+    }
+
+    /** Enough seeders for a torrent to start streaming in seconds rather than minutes. */
+    const val ENOUGH_SEEDERS = 5
+
+    /**
+     * Most seeders first. With language sorting on ([inLanguage] given): links in the viewer's audio language with
+     * [ENOUGH_SEEDERS] or more lead, then other languages with enough, then those with too few or an unknown count
+     * (the viewer's language first) — a link in the right language that would barely start never tops a healthy one.
+     */
+    internal fun seederOrder(items: List<SourceItem>, seedersOf: (SourceItem) -> Int?, inLanguage: ((SourceItem) -> Boolean)?): List<SourceItem> {
+        // Each link's count and language looked up once, not at every comparison of the sort.
+        val counts = items.map { seedersOf(it) ?: -1 }
+        if (inLanguage == null) return items.indices.sortedByDescending { counts[it] }.map(items::get)
+        val groups = items.mapIndexed { index, source ->
+            val enough = counts[index] >= ENOUGH_SEEDERS
+            val own = inLanguage(source)
+            when { enough && own -> 0; enough -> 1; own -> 2; else -> 3 }
+        }
+        return items.indices.sortedWith(compareBy<Int> { groups[it] }.thenByDescending { counts[it] }).map(items::get)
+    }
+
+    /**
+     * Plunder's links (torrents its server streams from the swarm) go by seeders, most first (unknown counts last),
+     * within the places they already hold: the viewer's other links stay where their sorting put them.
+     */
+    fun plunderBySeeders(items: List<SourceItem>, inLanguage: ((SourceItem) -> Boolean)? = null): List<SourceItem> {
+        val plunder = items.filter { it.addon == AddonBadges.PLUNDER }
+        if (plunder.size < 2) return items
+        val bySeeders = seederOrder(plunder, { it.seeders }, inLanguage).iterator()
+        return items.map { if (it.addon == AddonBadges.PLUNDER) bySeeders.next() else it }
     }
 }
 
@@ -84,7 +118,7 @@ object LiveSeeders {
      */
     fun lookUp(sources: List<SourceItem>, cacheMb: Int, done: (Boolean) -> Unit) {
         val wanted = sources.map { it.infoHash.lowercase(Locale.ROOT) }.distinct()
-            .filter { Regex("[a-f0-9]{40}").matches(it) && !fresh(it) && asking.add(it) }
+            .filter { HASH.matches(it) && !fresh(it) && asking.add(it) }
         if (wanted.isEmpty()) return
         val trackers = sources.flatMap { it.trackers }.distinct().take(30)
         Thread({
@@ -169,7 +203,7 @@ object P2pEngine {
         val writer = started.outputStream.bufferedWriter()
         writer.write(token + "\n" + vpn + "\n"); writer.flush()
         // Its log goes to logcat; an undrained pipe would stall it.
-        Thread({ runCatching { started.errorStream.bufferedReader().forEachLine { Log.d(TAG, it) } } }, "p2p-log").apply { isDaemon = true }.start()
+        Thread({ runCatching { started.errorStream.bufferedReader().forEachLine { dev.pov.tv.DiagLog.d(TAG, it) } } }, "p2p-log").apply { isDaemon = true }.start()
         val first = java.util.concurrent.FutureTask { started.inputStream.bufferedReader().readLine() }
         Thread(first, "p2p-start").apply { isDaemon = true }.start()
         // A WireGuard config whose server name must be looked up first can take a few seconds more.
@@ -181,7 +215,7 @@ object P2pEngine {
         if (address == null) { started.destroy(); throw IllegalStateException("The P2P engine didn't start: ${line.orEmpty().take(120)}") }
         process = started; stdin = writer; base = "http://$address"; runningCacheMb = cacheMb; runningVpn = vpn
         throughVpn = !vpn.startsWith("vpn none")
-        Log.i(TAG, "engine started on $address, cache $cacheMb MB${if (throughVpn) ", through the VPN" else ""}")
+        dev.pov.tv.DiagLog.i(TAG, "engine started on $address, cache $cacheMb MB${if (throughVpn) ", through the VPN" else ""}")
         return base!!
     }
 

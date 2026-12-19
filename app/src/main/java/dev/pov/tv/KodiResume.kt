@@ -31,7 +31,7 @@ internal object KodiResume {
             while (SystemClock.elapsedRealtime() < deadline) {
                 val result = runCatching { seek(resumeMs) }
                 when {
-                    result.getOrNull() == true -> { android.util.Log.i("PovExternal", "Kodi resumed at $resumeMs ms"); return@Thread }
+                    result.getOrNull() == true -> { dev.pov.tv.DiagLog.i("PovExternal", "Kodi resumed at $resumeMs ms"); return@Thread }
                     result.exceptionOrNull() is java.net.ConnectException -> { tellOnce(app); return@Thread }
                 }
                 Thread.sleep(1_000)                                    // Kodi's player isn't active yet: ask again
@@ -75,7 +75,7 @@ internal object KodiResume {
                                 val message = runCatching { JSONObject(current.toString()) }.getOrNull()
                                 current.setLength(0)
                                 if (message?.optString("method") == "Player.OnStop") {
-                                    android.util.Log.i("PovExternal", "Kodi stopped the video")
+                                    dev.pov.tv.DiagLog.i("PovExternal", "Kodi stopped the video")
                                     if (ExternalPlayer.canReturn(app)) onStop()
                                     else runCatching { call(JSONObject().put("jsonrpc", "2.0").put("id", 9).put("method", "Application.Quit")) }
                                     return@Thread

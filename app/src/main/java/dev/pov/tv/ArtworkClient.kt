@@ -50,7 +50,7 @@ internal object ArtworkClient {
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException(L10n.tr(R.string.t_artwork_request_failed_x, "Artwork request failed (%1\$s).", response.code))
             val bytes = response.body?.bytes() ?: throw IOException(L10n.tr(R.string.t_artwork_response_was_empty, "Artwork response was empty."))
-            if (logTimings) Log.d("PovArtwork", "${(System.nanoTime() - started) / 1_000_000}ms " +
+            if (logTimings) dev.pov.tv.DiagLog.d("PovArtwork", "${(System.nanoTime() - started) / 1_000_000}ms " +
                 "${response.protocol} ${if (response.cacheResponse != null && response.networkResponse == null) "disk" else "net"} ${bytes.size / 1024}KB " +
                 "${response.request.url.host} ${response.request.url.pathSegments.take(3).joinToString("/")}")
             return bytes

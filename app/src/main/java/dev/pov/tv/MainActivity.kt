@@ -135,6 +135,8 @@ class MainActivity : Activity() {
     private val artworkTrimmer by lazy { ArtworkTrimmer(window.decorView) }
     private val heroArtShown = LruCache<String, Boolean>(24)
     private val heroArtKept = LruCache<String, Bitmap>(HERO_ART_KEPT)
+    /** Picture addresses that answered "not found" (HTTP 404) this session: not asked again. */
+    private val missingArt: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val bitmapCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt().coerceIn(18 * 1024 * 1024, 64 * 1024 * 1024)) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
         override fun create(key: String): Bitmap? = heroArtKept.remove(key)
@@ -372,8 +374,14 @@ class MainActivity : Activity() {
         // Debrid API calls of the services ticked under MediaFlow Proxy go through the viewer's server.
         MediaFlowProxy.install(store)
         // Saved accounts the device can no longer decrypt (its Keystore key was lost) would crash every read below.
-        val lostAccounts = runCatching { store.recoverUnreadable() }.getOrDefault(0)
+        // One value is tried here; only when it fails is every value checked before going on. Otherwise every value is
+        // checked (and its decrypt cached for the screens) in the background, as each costs ~20 ms on TV hardware.
+        val checkStarted = android.os.SystemClock.elapsedRealtime()
+        val readable = runCatching { store.looksReadable() }.getOrDefault(false)
+        val lostAccounts = if (readable) 0 else runCatching { store.recoverUnreadable() }.getOrDefault(0)
+        startLog("account check ${if (readable) "quick" else "full"}: ${runCatching { store.size() }.getOrDefault(-1)} values, ${android.os.SystemClock.elapsedRealtime() - checkStarted} ms")
         if (lostAccounts > 0) window.decorView.post { toast(getString(R.string.t_saved_accounts_unreadable, lostAccounts)) }
+        if (readable) window.decorView.postDelayed({ checkAccountsInBackground() }, ACCOUNT_SCAN_DELAY_MS)
         metadataSource = MetadataSource.fromJson(store.get(MetadataSource.KEY))?.takeIf { store.get(METADATA_ON) != "false" }; torbox = TorBoxApi(store)
         trackerChoice = Trackers.selected(store)
         resolver = SourceResolver(store, torbox); history = PlaybackStore(this)
@@ -420,6 +428,7 @@ class MainActivity : Activity() {
         shell(); if (sourcePreview) sourceChoiceAudit() else if (StartupRestore.destinationToRestore(savedInstanceState?.getString(StartupRestore.KEY_DESTINATION)) == "settings") settings() else home(); body.post { openLauncherResume(intent); openAddonLink(intent) }; if (!publicPreview) { retrySync(); remindRelink(); checkStartupUpdate() }
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener(contentFocusChanged)
         if (!publicPreview) watchSettings(true)
+        startLog("onCreate done, ${android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()} ms after the process started")
         // A restore reopens the app; say what happened once it is back.
         store.get(ACCOUNT_NOTICE).takeIf { it.isNotBlank() }?.let { notice -> store.remove(ACCOUNT_NOTICE); body.postDelayed({ toast(notice) }, 1_800) }
     }
@@ -449,6 +458,8 @@ class MainActivity : Activity() {
     private var backupAskedFor = 0L
     /** When a key or tap last came: Home isn't redrawn under the viewer's hands for synced settings. */
     private var lastInputAt = 0L
+    /** A held D-pad's last move is not drawn yet (see dispatchKeyEvent). */
+    private var moveFramePending = false
 
     /**
      * Same account on several devices: when another one saved newer settings, offer to load them here. Checked on
@@ -507,7 +518,7 @@ class MainActivity : Activity() {
         resolver = SourceResolver(store, torbox)
         runCatching { iptv.refreshHosts() }
         applyMetadataLanguage()
-        android.util.Log.i("PovSync", "loaded newer settings in place")
+        dev.pov.tv.DiagLog.i("PovSync", "loaded newer settings in place")
         toast(getString(R.string.bk_synced))
         val quiet = android.os.SystemClock.elapsedRealtime() - lastInputAt > RELOAD_QUIET_MS
         when {
@@ -521,6 +532,21 @@ class MainActivity : Activity() {
     private val backupRunner = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val backupSoon = Runnable { backupInBackground() }
+    /** The newer-settings check of a cold start waits until Home is up and loading ([LAUNCH_SYNC_CHECK_MS]). */
+    private var launchSyncCheckPending = true
+
+    /** Every saved value decrypted once, off the UI thread and at low priority, after Home is on screen. */
+    private fun checkAccountsInBackground() {
+        if (isDestroyed) return
+        Thread({
+            val started = android.os.SystemClock.elapsedRealtime()
+            val lost = runCatching { store.recoverUnreadable() }.getOrDefault(0)
+            startLog("account scan in background: ${runCatching { store.size() }.getOrDefault(-1)} values, ${android.os.SystemClock.elapsedRealtime() - started} ms, $lost removed")
+            if (lost > 0) runOnUiThread { if (!isDestroyed) toast(getString(R.string.t_saved_accounts_unreadable, lost)) }
+        }, "nabrio-account-scan").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }.start()
+    }
+
+    private fun startLog(message: String) { runCatching { dev.pov.tv.DiagLog.i("NabrioStart", message) } }
 
     /**
      * A setting changed (in any screen): it is backed up a few seconds later, while the app is still open, so the
@@ -591,7 +617,9 @@ class MainActivity : Activity() {
         if (!publicPreview) { TvContinueWatching.schedule(this); TvContinueWatching.request(this) }
         // Back from approving a sign-in code in the browser: check for it straight away.
         authorization?.takeIf { it.isShowing }?.pollNow()
-        checkNewerBackup()
+        // At a cold start, the server check waits a few seconds so Home's rows load first (it uses the same threads).
+        if (launchSyncCheckPending) { launchSyncCheckPending = false; mainHandler.postDelayed({ if (!isDestroyed) checkNewerBackup() }, LAUNCH_SYNC_CHECK_MS) }
+        else checkNewerBackup()
         if (playerShown) { playerShown = false; continueStale = true; playerClosedAt = android.os.SystemClock.elapsedRealtime(); scheduleContinueRefresh() }
         if (!publicPreview && ::store.isInitialized && android.os.SystemClock.elapsedRealtime() - watchedCheckedAt > 10 * 60_000) refreshWatched()
         if (::shellRoot.isInitialized) { updateMiniPlayer(); refreshHeroTrailer() }
@@ -647,7 +675,11 @@ class MainActivity : Activity() {
     }
     override fun onStop() {
         miniPlayer?.let(InAppPlaybackSession::detachPlayerView)
-        backupInBackground()
+        // Into the player: the backup (a server check and an upload) waits until the video has started, so it never
+        // competes with the stream's start on slow boxes. Leaving the app backs up at once as before.
+        if (launchingPlayer || InAppPlaybackSession.hasActive() || ExternalPlayer.handedOver) {
+            if (!publicPreview && ::store.isInitialized) { mainHandler.removeCallbacks(backupSoon); mainHandler.postDelayed(backupSoon, PLAYER_BACKUP_DELAY_MS) }
+        } else backupInBackground()
         // The player (or another app) is in front: keep only the pictures on screen, so playback has the memory.
         artworkTrimmer.stopped = true
         bitmapCache.evictAll()
@@ -693,6 +725,8 @@ class MainActivity : Activity() {
         guideBack?.let { back -> back(); return }
         // Live TV cards: Back from far down the grid first returns to its top, instead of a long scroll back up.
         if (liveCardsBack?.invoke() == true) return
+        // Links: Back from far down the list first returns to the top link.
+        if (onLinksPage && linksBack?.invoke() == true) return
         stopGuidePreview()
         if (DeviceLayout.phone && backStack.isEmpty() && destination != "home") { openDestination(destinations().first { it.key == "home" }); return }
         // Flix: content → menu → exit; other top-level pages (Settings, Movies…) return to Home's content, so the
@@ -838,6 +872,8 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         lastInputAt = android.os.SystemClock.elapsedRealtime()
+        // A lifted row (hold to move) takes Up, Down, OK and Back until it is put down.
+        if (HoldToMove.handle(event)) return true
         // The next press can still reach this window while the filter dialog takes focus.
         if (catalogFilters.key(event)) return true
         // TV-008: a directional press is the intent that freezes the rotating billboard on its actions.
@@ -869,6 +905,14 @@ class MainActivity : Activity() {
                 target.requestFocus(); return true
             }
         }
+        // A held D-pad moves once per drawn frame: repeats that arrive before the last move is on screen are dropped, so
+        // focus never queues up behind a slow frame (long link lists) and stops where the key is let go.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && ::body.isInitialized && body.hasFocus() && event.keyCode in setOf(
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (moveFramePending) return true
+            moveFramePending = true
+            android.view.Choreographer.getInstance().postFrameCallback { moveFramePending = false }
+        }
         // Holding the D-pad on Home moves at a readable pace instead of racing ahead of the scroll.
         if (flix && isHome && event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && ::body.isInitialized && body.hasFocus() && event.keyCode in setOf(
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
@@ -887,6 +931,7 @@ class MainActivity : Activity() {
         }
         // The TV Guide moves between its top buttons and its grid itself: the page-wide Up/Down below would take those keys.
         if (event.action == KeyEvent.ACTION_DOWN && guideKeys?.invoke(event) == true) return true
+        if (event.action == KeyEvent.ACTION_DOWN && linkKeys?.invoke(event) == true) return true
         if (event.action == KeyEvent.ACTION_DOWN && ::focusController.isInitialized) {
             val direction = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
@@ -1048,6 +1093,7 @@ class MainActivity : Activity() {
             miniFrame?.takeIf { it.isShown && it.getGlobalVisibleRect(rect) }?.let { rect }
         }
         scroller.setOnScrollChangeListener { _, _, y, _, _ ->
+            linkScroll?.invoke(y)
             // The feature copy stays pinned while rows slide beneath it.
             statusScrim?.alpha = (y / dp(40).toFloat()).coerceIn(0f, 1f)
             // On the phone the banner and its copy scroll away with the page.
@@ -1148,6 +1194,7 @@ class MainActivity : Activity() {
         } else null
         updateCastBar()
         setContentView(shellRoot)
+        if (PerfLog.on) watchFrames()
         refreshNavigation()
         if (resumed) updateMiniPlayer()
     }
@@ -1373,7 +1420,9 @@ class MainActivity : Activity() {
         (0 until body.childCount).map(body::getChildAt), intArrayOf(body.paddingLeft, body.paddingTop, body.paddingRight, body.paddingBottom),
         isHome, generation, heroBackdrop.visibility, heroBackdrop.layoutParams.height, currentBackdrop(), backdropArt.tag as? String,
         pageRevision(), sourcesPage, featurePage, backdropArt.getTag(R.id.pov_backdrop_key) as? String,
-        if (DeviceLayout.tv && !isHome && destination in BROWSE_KEYS && backStack.isEmpty()) artworkTrimmer.captureVisible(body)
+        // The posters on screen stay with the page (Home included), so coming back shows them at once instead of loading
+        // them all again.
+        if (DeviceLayout.tv && (isHome || destination in BROWSE_KEYS) && backStack.isEmpty()) artworkTrimmer.captureVisible(body)
         else emptyMap(), episodeTarget, focusedEpisode, episodeActions, episodeDownTarget, episodeTabs, detailsPlayButton)
     private fun restorePage(cached: RetainedPage) {
         stopGuidePreview()
@@ -1384,6 +1433,8 @@ class MainActivity : Activity() {
         backdropDestination = destination
         statusBubble?.end()
         generation = cached.generation; resolvingGeneration = null; isHome = cached.home; featurePage = cached.feature; flixScrollTarget = -1
+        // Frames are counted under the page shown: the retained one's name again (it was "links" after a links page).
+        PerfLog.page = perfLabels[cached.generation] ?: if (cached.home) "home" else "other"
         // The retained page's own focused episode again: a page visited in between overwrote these shared fields.
         episodeTarget = cached.episodeTarget; focusedEpisode = cached.focusedEpisode; episodeActions = cached.episodeActions
         episodeDownTarget = cached.episodeDownTarget; episodeTabs = cached.episodeTabs; detailsPlayButton = cached.detailsPlayButton
@@ -1406,6 +1457,16 @@ class MainActivity : Activity() {
             cached.heroAddress?.let { image(backdropArt, it) }
         }
         artworkTrimmer.restoreVisible(cached.visibleArtwork)
+        // Preview timing: back on a kept page, how long until its first frame and the next one are drawn.
+        if (PerfLog.on) {
+            val began = android.os.SystemClock.elapsedRealtime(); val kept = cached.visibleArtwork.size
+            android.view.Choreographer.getInstance().postFrameCallback {
+                val first = android.os.SystemClock.elapsedRealtime() - began
+                android.view.Choreographer.getInstance().postFrameCallback {
+                    PerfLog.i { "back to ${PerfLog.page}: first frame $first ms, second ${android.os.SystemClock.elapsedRealtime() - began} ms · $kept posters kept" }
+                }
+            }
+        }
         heroBackdrop.requestLayout()
         featureShown = featureHero()?.getTag(R.id.pov_feature_item) as? MediaItemData
         body.post { refreshHeroTrailer() }
@@ -1456,7 +1517,75 @@ class MainActivity : Activity() {
             }
         }
     }
+    /** Preview builds: every frame's timing goes to PerfLog, which reports per page every ~10 s. */
+    private fun watchFrames() {
+        val thread = android.os.HandlerThread("pov-frames").apply { start() }
+        var first = true
+        window.addOnFrameMetricsAvailableListener({ _, metrics, _ ->
+            if (first) { first = false; PerfLog.firstFrame() }
+            fun at(id: Int) = metrics.getMetric(id).coerceAtLeast(0)
+            val ui = at(android.view.FrameMetrics.INPUT_HANDLING_DURATION) + at(android.view.FrameMetrics.ANIMATION_DURATION) +
+                at(android.view.FrameMetrics.LAYOUT_MEASURE_DURATION) + at(android.view.FrameMetrics.DRAW_DURATION) + at(android.view.FrameMetrics.UNKNOWN_DELAY_DURATION)
+            val sync = at(android.view.FrameMetrics.SYNC_DURATION)
+            val gpu = sync + at(android.view.FrameMetrics.COMMAND_ISSUE_DURATION) + at(android.view.FrameMetrics.SWAP_BUFFERS_DURATION)
+            PerfLog.frame(at(android.view.FrameMetrics.TOTAL_DURATION), ui, gpu, sync,
+                at(android.view.FrameMetrics.LAYOUT_MEASURE_DURATION), at(android.view.FrameMetrics.DRAW_DURATION), at(android.view.FrameMetrics.ANIMATION_DURATION))
+        }, android.os.Handler(thread.looper))
+        // Redraws with nobody touching the remote for 3 s: the views that asked for them, at most every 2 s.
+        var idleLogged = 0L
+        // Poster shifts: a row (or the page) that moves with no key pressed in the last 0.7 s, by how much.
+        val rowAt = java.util.WeakHashMap<View, Int>()
+        window.decorView.viewTreeObserver.addOnPreDrawListener {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val quiet = now - lastInputAt > 700
+            val moved = ArrayList<String>()
+            fun track(view: View, depth: Int) {
+                if (view.visibility != View.VISIBLE || depth > 14) return
+                val position = when {
+                    view is android.widget.HorizontalScrollView -> view.scrollX
+                    view is CullingLinearLayout && view.orientation == LinearLayout.HORIZONTAL -> view.getChildAt(0)?.let { it.left + it.translationX.toInt() }
+                    view === scroller -> scroller.scrollY
+                    else -> null
+                }
+                if (position != null) {
+                    val before = rowAt.put(view, position)
+                    if (quiet && before != null && before != position && moved.size < 4) {
+                        val name = (view.parent as? ViewGroup)?.let { parent ->
+                            (0 until parent.childCount).map(parent::getChildAt).filterIsInstance<TextView>().firstOrNull()?.text?.toString()
+                        } ?: (generateSequence(view.parent as? View) { it.parent as? View }.take(4).flatMap { p -> (p as? ViewGroup)?.let { g -> (0 until g.childCount).map(g::getChildAt).filterIsInstance<TextView>() }.orEmpty() }
+                            .firstOrNull()?.text?.toString())
+                        moved += "${if (view === scroller) "page" else "row \"${name.orEmpty().take(24)}\""} ${if (view === scroller) "y" else "x"} $before → $position"
+                    }
+                }
+                if (view is ViewGroup) for (index in 0 until view.childCount) track(view.getChildAt(index), depth + 1)
+            }
+            if (PerfLog.page == "home" || PerfLog.page == "title") track(window.decorView, 0)
+            if (moved.isNotEmpty()) PerfLog.i { "shift [${PerfLog.page}] with no key pressed: ${moved.joinToString(" · ")}" }
+            if (now - lastInputAt > 3_000 && now - idleLogged > 2_000) {
+                idleLogged = now
+                val dirty = ArrayList<String>()
+                fun walk(view: View) {
+                    if (view.visibility != View.VISIBLE || dirty.size >= 6) return
+                    val group = view as? ViewGroup
+                    val before = dirty.size
+                    if (group != null) for (index in 0 until group.childCount) walk(group.getChildAt(index))
+                    // The deepest views that changed (a parent is dirty when a child is), or one running an animation.
+                    if (dirty.size == before && (view.isDirty || view.animation != null)) {
+                        val name = runCatching { if (view.id != View.NO_ID) resources.getResourceEntryName(view.id) else null }.getOrNull()
+                        dirty += "${view.javaClass.simpleName}${name?.let { "#$it" } ?: ""}${(view.tag as? String)?.let { "[${it.take(24)}]" } ?: ""}" +
+                            (if (view.animation != null) " (animation)" else "") + ((view as? android.widget.TextView)?.text?.let { " \"${it.toString().take(24)}\"" } ?: "")
+                    }
+                }
+                walk(window.decorView)
+                PerfLog.i { "idle redraw [${PerfLog.page}]: ${dirty.ifEmpty { listOf("no view changed (window or RenderThread animation)") }.joinToString(" · ")}" }
+            }
+            true
+        }
+    }
+
     private fun page(title: String, subtitle: String = ""): Int {
+        // Frames are counted per page (PerfLog): Home, the link list and title pages name themselves after this.
+        PerfLog.page = title.ifBlank { "other" }.take(30)
         clearPickedTile(); exitTrailerFullscreen(); showTrailerFullscreenButton(false)
         stopGuidePreview(); liveListing = { emptyList() }; zapOpen = null
         body.post { updateBrowseSwitch() }
@@ -1491,7 +1620,7 @@ class MainActivity : Activity() {
         val kept = retainedHome; retainedHome = null
         if (kept != null && kept.revision == pageRevision() && android.os.SystemClock.elapsedRealtime() - retainedHomeAt < HOME_KEEP_MS) {
             // Coming back through the menu shows the same Home at once, from the top.
-            restorePage(kept); homeRevision = kept.revision
+            restorePage(kept); homeRevision = kept.revision; PerfLog.page = "home"
             scroller.scrollTo(0, 0)
             if (flix) {
                 featureHero()?.let { hero -> hero.translationY = 0f; hero.findViewWithTag<View>("feature-actions")?.alpha = 1f }
@@ -1502,19 +1631,23 @@ class MainActivity : Activity() {
             return
         }
         val id = page(""); isHome = true; featurePage = true; body.setPadding(0, 0, 0, contentBottomPadding())
+        PerfLog.page = "home"; perfLabels[generation] = "home"; PerfLog.homeOpened()
         localContinueRow = null; homeRevision = pageRevision()
         val remoteHome = !publicPreview && wetrakr.connected()
         val recent = if (publicPreview || remoteHome) emptyList() else history.continueWatching()
         // Something in progress: the feature trims so the first screen ends on a complete row.
         val compact = flix && if (remoteHome) !cachedContinueWatching().isNullOrEmpty() else recent.isNotEmpty()
         fun render(shelves: List<CatalogApi.HomeShelf>) {
+            val drawStart = android.os.SystemClock.elapsedRealtime()
             // Shelves saved before the Top 10 lineup still name their charts "Popular …".
             val movies = (shelves.firstOrNull { it.title == TOP10_MOVIES } ?: shelves.firstOrNull { it.title == "Popular Movies" })?.items.orEmpty()
             val series = (shelves.firstOrNull { it.title == TOP10_SHOWS } ?: shelves.firstOrNull { it.title == "Popular Shows" })?.items.orEmpty()
             val rotation = if (flix) (0 until 10).flatMap { listOfNotNull(movies.getOrNull(it), series.getOrNull(it)) } else emptyList()
             (movies.firstOrNull() ?: shelves.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull())?.let { if (flix) streamingHero(it, true, rotation, compact) else hero(it) }
+            val heroDone = android.os.SystemClock.elapsedRealtime()
+            body.post { PerfLog.i { "home: drawn in ${heroDone - drawStart} ms banner + ${android.os.SystemClock.elapsedRealtime() - heroDone} ms rows (${shelves.size} rows, ${shelves.sumOf { it.items.size }} titles)" } }
             if (remoteHome) { homeContinueWatching(id); homeUpNext(id) } else {
-                runCatching { android.util.Log.i("PovUpNext", "no tracker connected: no Up Next row") }
+                runCatching { dev.pov.tv.DiagLog.i("PovUpNext", "no tracker connected: no Up Next row") }
                 if (recent.isNotEmpty()) resumeRow(recent)
             }
             // Top 10 rows move and switch off in Settings → Home rows like the others.
@@ -1538,17 +1671,41 @@ class MainActivity : Activity() {
             }
             if (topFirst && !compact) topOrder.forEach(::topTen)
             var topTenPending = topFirst && compact
+            // Each row is a step. A TV takes ~100 ms a row, so all 17 at once froze Home (and the remote) for ~1.7 s before
+            // the first poster could load: the rows on screen are drawn now, the rest one per frame after.
+            val steps = mutableListOf<() -> Unit>()
             others.forEach { shelf ->
-                topBefore.remove(shelf.id)?.forEach(::topTen)
-                if (shelf.id.startsWith(LIKED_ROW)) { likedShelf(id, shelf.id); return@forEach }
-                if (shelf.items.isNotEmpty()) {
-                    mediaRow(shelfTitle(shelf.title), shelf.items, seeAll = if (rowPageable(shelf.id)) ({ navigate { rowGrid(shelf) } }) else null)
-                    if (topTenPending) { topTenPending = false; topOrder.forEach(::topTen) }
-                } else unavailableShelf(id, shelf)
+                steps += step@{
+                    topBefore.remove(shelf.id)?.forEach(::topTen)
+                    if (shelf.id.startsWith(LIKED_ROW)) { likedShelf(id, shelf.id); return@step }
+                    if (shelf.items.isNotEmpty()) {
+                        mediaRow(shelfTitle(shelf.title), shelf.items, seeAll = if (rowPageable(shelf.id)) ({ navigate { rowGrid(shelf) } }) else null)
+                        if (topTenPending) { topTenPending = false; topOrder.forEach(::topTen) }
+                    } else unavailableShelf(id, shelf)
+                }
             }
-            if (topTenPending) topOrder.forEach(::topTen)
-            (topBefore.values.flatten() + waiting).forEach(::topTen)
-            if (!publicPreview && wetrakr.connected() && store.get("wetrakr.home_liked_opt_in") == "true") homeLikedLists(id)
+            steps += {
+                if (topTenPending) topOrder.forEach(::topTen)
+                (topBefore.values.flatten() + waiting).forEach(::topTen)
+                if (!publicPreview && wetrakr.connected() && store.get("wetrakr.home_liked_opt_in") == "true") homeLikedLists(id)
+            }
+            steps.take(HOME_ROWS_AT_ONCE).forEach { it() }
+            val later = steps.drop(HOME_ROWS_AT_ONCE)
+            if (later.isNotEmpty()) {
+                // Counted as a load still running, so a Home left half-drawn is never kept and shown again.
+                pendingLoads[id] = pendingLoads[id].orZero() + 1
+                var next = 0
+                fun drawNext() {
+                    if (id != generation || isFinishing || isDestroyed) { pendingLoads[id] = (pendingLoads[id].orZero() - 1).coerceAtLeast(0); return }
+                    later[next++]()
+                    if (next < later.size) android.view.Choreographer.getInstance().postFrameCallback { drawNext() }
+                    else {
+                        pendingLoads[id] = (pendingLoads[id].orZero() - 1).coerceAtLeast(0)
+                        PerfLog.i { "home: all ${steps.size} row steps drawn ${android.os.SystemClock.elapsedRealtime() - drawStart} ms after the first" }
+                    }
+                }
+                android.view.Choreographer.getInstance().postFrameCallback { drawNext() }
+            }
             // Credits live in Settings → About; Home ends at its last shelf. The feature's Play starts focused.
             body.post { dismissSplash() }
             if (flix) warmUpHome((movies.take(3) + series.take(3) + shelves.filter { it.title != TOP10_MOVIES && it.title != TOP10_SHOWS }
@@ -1561,6 +1718,7 @@ class MainActivity : Activity() {
         val revision = shelfRevision()
         val saved = if (publicPreview || skipHomeRefresh) null else shelfCache.load(revision)
         val refreshed = skipHomeRefresh; skipHomeRefresh = false
+        PerfLog.i { if (saved != null) "home: saved rows (${saved.size})" else "home: no saved rows, waiting for the catalogs" }
         if (saved != null) {
             render(saved); focusAfterRender(id)
             worker.execute {
@@ -1576,7 +1734,7 @@ class MainActivity : Activity() {
         } else {
             val ready = pendingShelves.takeIf { refreshed }; pendingShelves = null
             if (ready != null) { render(ready); focusAfterRender(id) }
-            else read(id, { homeShelves().also { if (!publicPreview) shelfCache.save(revision, it) } }) { shelves -> render(shelves) }
+            else read(id, { homeShelves().also { if (!publicPreview) shelfCache.save(revision, it) } }) { shelves -> PerfLog.since("home")?.let { ms -> PerfLog.i { "home: catalogs arrived $ms ms after Home opened" } }; render(shelves) }
         }
     }
 
@@ -1833,7 +1991,9 @@ class MainActivity : Activity() {
         val ids = rows.map { it.id }
         val hidden = homeRows.hidden
         val list = settingsGroup(getString(R.string.t_rows_after_top_10), "home")
-        rows.forEachIndexed { index, row ->
+        val rowLines = ArrayList<View>()
+        if (rows.size > 1) moveHint(list)
+        rows.forEach { row ->
             settingsDivider(list)
             val on = row.id !in hidden
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)) }
@@ -1845,11 +2005,11 @@ class MainActivity : Activity() {
                     alpha = if (enabled) 1f else 0.3f; isFocusable = enabled
                 }, margin(if (label.length > 2) 64 else 46, 38).apply { leftMargin = dp(6) })
             }
-            control("▲", "row-up", getString(R.string.t_move_x_up, shelfTitle(row.title)), index > 0) { homeRows.move(ids, row.id, true); homeRowsPage("row-up:${row.id}") }
-            control("▼", "row-down", getString(R.string.t_move_x_down, shelfTitle(row.title)), index < rows.lastIndex) { homeRows.move(ids, row.id, false); homeRowsPage("row-down:${row.id}") }
             control(if (on) getString(R.string.t_on) else getString(R.string.t_off), "row-on", "${shelfTitle(row.title)} · ${if (on) getString(R.string.t_on) else getString(R.string.t_off)}", true) { homeRows.setVisible(row.id, !on); homeRowsPage("row-on:${row.id}") }
-            list.addView(line, margin(-1, -2))
+            list.addView(line, margin(-1, -2)); rowLines += line
         }
+        // Hold a row (OK on TV, a long press on the phone) and move it; saved when it is put down.
+        HoldToMove.attach(rowLines, ids, { order, moved -> homeRows.setOrder(order); homeRowsPage("row-on:$moved") })
         settingsRow(list, getString(R.string.t_reset_to_default_order), "", getString(R.string.t_default_order_every_row_on)) {
             confirm(getString(R.string.t_reset_home_rows_to_the_default)) { homeRows.reset(); homeRowsPage() }
         }
@@ -3028,6 +3188,12 @@ class MainActivity : Activity() {
 
     /** Set while the TV Guide is open: Up from its top row to its buttons, Down from the buttons back to the grid. */
     private var guideKeys: ((KeyEvent) -> Boolean)? = null
+    /** Set while a TV links page is shown: Up from the top link to the total, Up again to the first logo, and back down. */
+    private var linkKeys: ((KeyEvent) -> Boolean)? = null
+    /** Preview timing: each page's name by its generation, so a page restored from memory is counted under its own name. */
+    private val perfLabels = HashMap<Int, String>()
+    /** Set while a TV links page is shown: keeps the list drawing only the rows near the screen as it scrolls. */
+    private var linkScroll: ((Int) -> Unit)? = null
     private fun stopGuidePreview() {
         guidePreview?.stop(); guidePreview = null; guideResume = null; guideBack = null; guideHold = null; guideKeys = null
         guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
@@ -3536,6 +3702,7 @@ class MainActivity : Activity() {
     private var liveListing: () -> List<Pair<CatalogAddon, LiveChannel>> = { emptyList() }
     /** Set by the Live TV cards page: Back returns to the grid's top first (false when already there or elsewhere). */
     private var liveCardsBack: (() -> Boolean)? = null
+    private var linksBack: (() -> Boolean)? = null
     private var zapChannels: List<Pair<CatalogAddon, LiveChannel>> = emptyList()
     private var zapIndex = 0
     /** Set by the TV Guide: opens a channel its own way (reusing the picture's link, following it with focus). */
@@ -4031,12 +4198,12 @@ class MainActivity : Activity() {
      * WeTrakr or Simkl). Shown only when there is something; Settings → Home can turn it off.
      */
     private fun homeUpNext(id: Int) {
-        if (!upNextOnHome()) { runCatching { android.util.Log.i("PovUpNext", "Up Next on Home is off") }; return }
+        if (!upNextOnHome()) { runCatching { dev.pov.tv.DiagLog.i("PovUpNext", "Up Next on Home is off") }; return }
         val host = column().apply { tag = "wetrakr-home-up-next" }
         body.addView(host, margin(-1, -2, top = 10))
         read(id, { try { wetrakr.nextEpisodes() } catch (error: Exception) {
             runCatching { android.util.Log.w("PovUpNext", "${wetrakr.name}: ${error.message}", error) }; throw error } }) { next ->
-            runCatching { android.util.Log.i("PovUpNext", "${wetrakr.name}: ${next.size} next episodes for Home") }
+            runCatching { dev.pov.tv.DiagLog.i("PovUpNext", "${wetrakr.name}: ${next.size} next episodes for Home") }
             if (next.isEmpty()) return@read
             host.addView(text(getString(R.string.t_up_next_x, wetrakr.name), if (flix) theme.layout.sectionTitleSizeSp else 20, ink, true),
                 margin(-1, -2, bottom = if (flix) 6 else 8))
@@ -4306,7 +4473,11 @@ class MainActivity : Activity() {
         val frame = (if (showAction && DeviceLayout.tv) LayoutBoundaryFrame(this) else if (showAction && DeviceLayout.phone) HeroSwipeFrame(this) else FrameLayout(this)).apply { clipChildren = false; tag = "featured-hero"; setTag(R.id.pov_feature_item, item) }
         placeBackdrop(home = showAction)
         heroBackdrop.visibility = View.VISIBLE
-        image(backdropArt, backdropFor(item), feature = true)
+        val backdropAsked = android.os.SystemClock.elapsedRealtime()
+        image(backdropArt, backdropFor(item), feature = true) { loaded ->
+            if (PerfLog.on) PerfLog.i { "backdrop [${PerfLog.page}]: ${if (loaded) "on screen" else "failed"} ${android.os.SystemClock.elapsedRealtime() - backdropAsked} ms after " +
+                "${item.title.take(30)} was chosen · ${runCatching { java.net.URI(backdropFor(item)).host }.getOrNull()}" }
+        }
         // Shadowed display text is rasterized into one layer, redrawn only when the feature changes.
         val copy = column().apply { tag = "feature-copy"; setLayerType(View.LAYER_TYPE_HARDWARE, null) }
         // The phone sizes the logo to its own shape, so a wide logo leaves no empty band beneath it.
@@ -4572,14 +4743,22 @@ class MainActivity : Activity() {
                 heroBackdrop.pivotX = if (home) width.toFloat() else screen; heroBackdrop.pivotY = 0f
                 val from = if (home) 1f / HOME_BACKDROP_SCALE else HOME_BACKDROP_SCALE
                 heroBackdrop.scaleX = from; heroBackdrop.scaleY = from
-                heroBackdrop.animate().scaleX(1f).scaleY(1f).setDuration(380).setInterpolator(EASE_OUT).start()
+                // On a hardware layer the picture and its shading are drawn once and only scaled each frame. Back on
+                // Home the shrink waits one frame, so it doesn't start inside Home's heavy first redraw and jump.
+                val shrink = Runnable {
+                    if (heroBackdrop.scaleX == from) heroBackdrop.animate().scaleX(1f).scaleY(1f).setDuration(380).setInterpolator(EASE_OUT).withLayer().start()
+                }
+                if (home) heroBackdrop.postOnAnimation(shrink) else shrink.run()
             }
         }
     }
 
     private fun featureHero(): FrameLayout? = if (featurePage) body.findViewWithTag("featured-hero") else null
     // TMDB backdrops use the 780 px file the cards already load, so opening a title reuses the card's image.
-    private fun backdropFor(item: MediaItemData) = item.background.replace("/t/p/w1280/", "/t/p/w780/").ifBlank {
+    // TMDB backdrops at 780 px: the full-size ones (w1280, original: 1–3 MB) took ~200 ms to decode on a TV for no visible gain
+    // behind the shade. Add-ons often hand over "original".
+    private val TMDB_BIG_BACKDROP = Regex("""/t/p/(w1280|original)/""")
+    private fun backdropFor(item: MediaItemData) = item.background.replace(TMDB_BIG_BACKDROP, "/t/p/w780/").ifBlank {
         if (item.imdbId.matches(Regex("tt\\d+"))) "https://images.metahub.space/background/medium/${item.imdbId}/img" else item.poster
     }
     private fun logoFor(item: MediaItemData) =
@@ -4651,7 +4830,9 @@ class MainActivity : Activity() {
         cachedDetails(item)?.let { return it }
         val key = detailsKey(item)
         if (!detailsInFlight.add(key)) {
-            repeat(80) { Thread.sleep(50); cachedDetails(item)?.let { return it }; if (key !in detailsInFlight) return cachedDetails(item) }
+            // Closing the app stops this pool (shutdownNow interrupts it): the wait ends quietly instead of crashing the app.
+            try { repeat(80) { Thread.sleep(50); cachedDetails(item)?.let { return it }; if (key !in detailsInFlight) return cachedDetails(item) } }
+            catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             return null
         }
         return try { runCatching { fetchDetails(item) }.getOrNull() } finally { detailsInFlight.remove(key) }
@@ -5301,6 +5482,10 @@ class MainActivity : Activity() {
         // The logos it played with (an add-on's, or Usenet's provider and indexer) come back with it.
         playingAddon = link.addon.ifBlank { null }
         playingOrigin = link.origin
+        // The loading card names the add-on the link came from ("Connecting to Torrentio"), as when it is picked from the list.
+        playingProvider = MediaFlowProxy.Origin.decode(link.origin).provider.takeIf { it.isNotBlank() }?.let { id ->
+            runCatching { SourceProviders(store).load() }.getOrDefault(emptyList()).firstOrNull { it.id == id }?.name
+        }.orEmpty()
         // A P2P link's address lasted only while the engine ran: the engine opens the same torrent and file again.
         if (dev.pov.tv.data.P2pEngine.ADDRESS.matches(link.url)) {
             if (!dev.pov.tv.data.P2p.enabled(store) || !dev.pov.tv.data.P2pEngine.available()) { cachedPlayback = null; navigate { showSources(identity) }; return }
@@ -6499,7 +6684,7 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val RENDER_GAP_MS = 250L; const val RENDER_INPUT_GAP_MS = 700L; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 220; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val RENDER_GAP_MS = 250L; const val ROWS_AHEAD = 20; const val MIN_ROWS = 14; const val ROW_BUDGET_MS = 6L; const val ROWS_PLANNED = 40; const val ROWS_PER_LOGO = 24; const val SWITCH_BUDGET_MS = 12L; const val FOLLOW_TOP_QUIET_MS = 1_500L; const val LOGO_KEY_MS = 600L; const val HOME_ROWS_AT_ONCE = 3; const val INSTANT_LINKS = "instant"; const val KIND_DEBRID = "kind:debrid"; const val KIND_DIRECT = "kind:direct"; const val KIND_USENET = "kind:usenet"; const val KIND_P2P = "kind:p2p"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -6531,6 +6716,12 @@ class MainActivity : Activity() {
         /** Newer settings found this soon after coming back (and before a key press) load at once. */
         /** A changed setting is backed up this long after the last change (changes in a row go together). */
         const val LIVE_BACKUP_MS = 3_000L
+        /** Backup put off while a video starts. */
+        const val PLAYER_BACKUP_DELAY_MS = 60_000L
+        /** The first newer-settings check after a cold start. */
+        const val LAUNCH_SYNC_CHECK_MS = 5_000L
+        /** The background check of every saved value, after Home is on screen. */
+        const val ACCOUNT_SCAN_DELAY_MS = 2_000L
         /** Coming back to the app checks the account for newer settings at most this often. */
         const val RELOAD_QUIET_MS = 8_000L
         const val RESUME_CHECK_MS = 30_000L
@@ -6727,7 +6918,10 @@ class MainActivity : Activity() {
         // A title only its add-on knows opens the add-on's own page (its details, episodes and links).
         if (AddonContent.isItem(item.imdbId)) { if (!openIptvTitle(item)) addonTitlePage(item); return }
         current = { detailsFor(item, episode) }
+        PerfLog.mark("title"); PerfLog.mark("title-art")
         fun render(id: Int, result: MediaItemData) {
+            PerfLog.page = "title"; perfLabels[generation] = "title"
+            PerfLog.since("title")?.let { ms -> PerfLog.clear("title"); PerfLog.i { "title: details on screen $ms ms after open (${result.title.take(40)})" } }
             body.removeAllViews()
             val synopsisLines = if (flix && result.type == "series") 3 else 0
             hero(result, false, synopsisLines)
@@ -6790,7 +6984,7 @@ class MainActivity : Activity() {
         val key = store.get(TMDB_KEY)
         if (publicPreview || key.isBlank() || dev.pov.tv.data.MetadataLanguage.isEnglish(TmdbCatalog.language)) return result
         val found = runCatching { TmdbCatalog(this, key, tmdbRegion()).localized(result.imdbId, result.type) }
-        android.util.Log.i("PovMetadata", "${TmdbCatalog.language} ${result.imdbId}: " + found.fold(
+        dev.pov.tv.DiagLog.i("PovMetadata", "${TmdbCatalog.language} ${result.imdbId}: " + found.fold(
             { if (it == null) "no translation" else "translated (title ${it.first.isNotBlank()}, overview ${it.second.isNotBlank()})" },
             { "failed: ${it.javaClass.simpleName}: ${it.message?.take(120)}" }))
         if (found.getOrNull()?.second?.isNotBlank() == true) translatedTitles += result.imdbId
@@ -7249,6 +7443,20 @@ class MainActivity : Activity() {
                 loadWhenNear(row, loads)
             }
             if (extra.facts.isNotEmpty()) aboutSection(topics, extra.facts)
+            // Where it streams in the viewer's country: the services' own logos (loaded from TMDB), stream only.
+            if (extra.streaming.isNotEmpty()) {
+                topics.addView(text(getString(R.string.t_streaming_in_x, countryName(tmdbRegion())), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 18, bottom = 8))
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; tag = "details-streaming" }
+                extra.streaming.forEach { (name, logo) ->
+                    row.addView(FixedSizeImageView(this).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP; contentDescription = name
+                        background = rounded(panel, 10); outlineProvider = android.view.ViewOutlineProvider.BACKGROUND; clipToOutline = true
+                        image(this, logo)
+                    }, margin(if (DeviceLayout.phone) 40 else 48, if (DeviceLayout.phone) 40 else 48, right = 10))
+                }
+                topics.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; addView(row) }, margin(-1, -2))
+                topics.addView(text(getString(R.string.t_via_justwatch), 11, muted), margin(-1, -2, top = 6))
+            }
         }
         if (key.isBlank() || !item.imdbId.matches(Regex("tt\\d{5,12}"))) return {}
         var started = false
@@ -8148,6 +8356,13 @@ class MainActivity : Activity() {
 
     /** A link search, in progress or done: the link list re-renders from it as add-ons answer. */
     private class LinkSearch(val identity: PlaybackIdentity, var generation: Int) {
+        /** The list on screen for this search: live updates change it in place. */
+        var page: LinkPage? = null
+        /** A new order is being worked out on [linkPlanWorker]; [replan] asks for another when it is done. */
+        var planning = false; var replan = false
+        /** Rows already worked out for this search's links (used on the worker only). */
+        val rowCache = HashMap<SourceItem, LinkRowData>()
+        val memo = LinkMemo()
         var items: List<SourceItem> = emptyList(); var unavailable: List<String> = emptyList(); var late: List<String> = emptyList(); var stoppedEarly = false
         var answered = 0; var total = 0; var waiting: List<String> = emptyList(); var finished = false
         var autoplay = SourceSearchPreferences.OFF; var countdownSeconds = SourceSearchPreferences.COUNTDOWN_SECONDS
@@ -8207,11 +8422,10 @@ class MainActivity : Activity() {
         if (generation != search.generation || search.renderQueued || search.finished) return
         // Behind the player the list is not redrawn: that work would take the TV's processor from the video.
         if (!resumed) { search.needsRender = true; return }
-        // New links show within RENDER_GAP_MS; while the viewer is moving through the list (a key in the last
-        // RENDER_INPUT_GAP_MS) the redraw waits a little longer, so rows don't shift under the remote.
+        // New links show within RENDER_GAP_MS, also while the viewer scrolls: an update works out the order on a worker
+        // and changes only the rows that changed (LinkPage.fill), so it doesn't take the remote's time.
         val now = android.os.SystemClock.elapsedRealtime()
-        val gap = if (now - lastInputAt < RENDER_INPUT_GAP_MS) RENDER_INPUT_GAP_MS else RENDER_GAP_MS
-        val wait = (gap - (now - search.lastRender)).coerceAtLeast(0)
+        val wait = (RENDER_GAP_MS - (now - search.lastRender)).coerceAtLeast(0)
         search.renderQueued = true
         countdownHandler.postDelayed({
             search.renderQueued = false
@@ -8220,21 +8434,91 @@ class MainActivity : Activity() {
     }
 
     private fun renderSearch(search: LinkSearch) {
+        val renderStarted = android.os.SystemClock.elapsedRealtime()
+        try { renderSearchNow(search) } finally {
+            DiagLog.i("PovListRender") { "${android.os.SystemClock.elapsedRealtime() - renderStarted} ms · ${search.items.size} links" }
+        }
+    }
+
+    private fun renderSearchNow(search: LinkSearch, plan: LinkPlan? = null) {
+        val planned = plan != null
         // A link picked from this list is being prepared while the search goes on: redrawing would open a new page and
         // drop that play. The list waits, and catches up when the player closes or the link fails (catchUpSearch).
         if (generation == search.generation && (resolvingGeneration == generation || launchingPlayer)) { search.needsRender = true; return }
+        // The list is up and shows the same kind of list: only its links changed, so it is updated in place. The new
+        // order is worked out on a worker; the main thread (and the remote) only gets the rows that changed.
+        val shownPage = search.page
+        if (!planned && search.rendered && shownPage != null && shownPage.current() && generation == search.generation && shownPage.mode == linkPageMode(search)) {
+            search.lastRender = android.os.SystemClock.elapsedRealtime()
+            if (search.planning) { search.replan = true; return }
+            search.planning = true
+            val items = search.items; val settled = search.finished
+            val showRefused = search.showRefused; val showHidden = search.showHidden; val showAll = search.showAll
+            val minutes = AutoplayLimit.runtimeMinutes(cachedDetails(MediaItemData(search.identity.imdbId, search.identity.type, search.identity.title))?.runtime)
+            val look = linkRowLook()
+            val rowsWanted = shownPage.builtRows + ROWS_AHEAD
+            linkPlanWorker.execute {
+                val began = android.os.SystemClock.elapsedRealtime()
+                val plan = runCatching { linkPlan(search.identity, items, settled, showRefused, showHidden, showAll, false, minutes, look, search.rowCache, search.memo, rowsWanted) }
+                    .onFailure { android.util.Log.w("PovListRender", "link order failed", it) }.getOrNull()
+                val planned = android.os.SystemClock.elapsedRealtime() - began
+                runOnUiThread {
+                    search.planning = false
+                    if (plan != null && !isDestroyed && search.page === shownPage && shownPage.current()) {
+                        val drawn = android.os.SystemClock.elapsedRealtime()
+                        val before = shownPage.createdRows
+                        shownPage.fill(plan, first = false)
+                        val made = shownPage.createdRows - before
+                        search.hadLinks = search.items.isNotEmpty()
+                        DiagLog.i("PovListRender") { "update: order $planned ms (worker) · main ${android.os.SystemClock.elapsedRealtime() - drawn} ms ($made rows built) · ${items.size} links" }
+                    }
+                    if (search.replan) { search.replan = false; if (!isDestroyed && generation == search.generation) renderSearch(search) }
+                }
+            }
+            return
+        }
+        // A new list (More links, a changed sort or filter) while one is on screen: its order is worked out on the
+        // worker (it took the main thread ~8 ms a row, seconds for a long list: Android closed the app), then drawn
+        // whole. The list on screen stays until then.
+        if (search.rendered && generation == search.generation && !planned) {
+            if (search.planning) { search.replan = true; return }
+            search.planning = true
+            val items = search.items; val settled = search.finished
+            val showRefused = search.showRefused; val showHidden = search.showHidden; val showAll = search.showAll
+            val minutes = AutoplayLimit.runtimeMinutes(cachedDetails(MediaItemData(search.identity.imdbId, search.identity.type, search.identity.title))?.runtime)
+            val look = linkRowLook(); val shownGeneration = generation
+            val rowsWanted = maxOf(ROWS_PLANNED, (search.page?.builtRows ?: 0) + ROWS_AHEAD)
+            linkPlanWorker.execute {
+                val plan = runCatching { linkPlan(search.identity, items, settled, showRefused, showHidden, showAll, false, minutes, look, search.rowCache, search.memo, rowsWanted) }
+                    .onFailure { android.util.Log.w("PovListRender", "link order failed", it) }.getOrNull()
+                runOnUiThread {
+                    search.planning = false
+                    if (isDestroyed || generation != shownGeneration) return@runOnUiThread
+                    if (search.replan) { search.replan = false; renderSearch(search); return@runOnUiThread }
+                    if (plan != null && search.items === items && search.finished == settled) renderSearchNow(search, plan) else renderSearch(search)
+                }
+            }
+            return
+        }
         // Until links were on screen there is nothing worth keeping focus on: the first links get it.
         val captured = if (search.rendered && search.hadLinks && generation == search.generation) focusController.capture() else null
         // Still on the top link (the viewer hasn't moved): focus follows the top spot, so a better link that arrives gets it.
         val keep = captured?.takeUnless { it.key != null && it.key == search.topKey }
         if (keep?.key != null && DeviceLayout.tv && pendingFocus == null) pendingFocus = keep
         renderingSearch = true
-        try { sourceResults(search.identity, search.items, search.unavailable, animate = !search.rendered, search = search) }
+        try { sourceResults(search.identity, search.items, search.unavailable, animate = !search.rendered, search = search, planned = plan) }
         finally { renderingSearch = false }
         search.rendered = true; search.generation = generation; search.lastRender = android.os.SystemClock.elapsedRealtime()
         search.hadLinks = search.items.isNotEmpty()
         // Touch screens keep their scroll place instead of a focused row.
         if (keep != null && (keep.key == null || !DeviceLayout.tv)) body.post { if (generation == search.generation) scroller.scrollTo(0, keep.scrollY) }
+    }
+
+    /** [view]'s top inside [body] (the scrolled page). */
+    private fun offsetInBody(view: View): Int {
+        var y = 0; var current: View? = view
+        while (current != null && current !== body) { y += current.top; current = current.parent as? View }
+        return y
     }
 
     // Names what is being waited for from the start (indexers too), not only from the first answer.
@@ -8261,7 +8545,10 @@ class MainActivity : Activity() {
     private fun overAutoplayLimit(identity: PlaybackIdentity): ((SourceItem) -> Boolean)? {
         if (store.get(AUTOPLAY_LIMIT_ON) != "true") return null
         if (SourceSearchPreferences(this).mode(store.get(AUTOPLAY_FIRST) == "true") == SourceSearchPreferences.OFF) return null
-        return { source -> !withinAutoplayLimit(source, identity) }
+        // The limit and runtime read once, not for every link (hundreds per list, each update).
+        val minutes = AutoplayLimit.runtimeMinutes(cachedDetails(MediaItemData(identity.imdbId, identity.type, identity.title))?.runtime)
+        val maxMbps = autoplayMaxMbps(); val maxBytes = autoplayLimitGb(episode = identity.type == "series") * 1_000_000_000L
+        return { source -> AutoplayLimit.tooBig(source.sizeBytes, minutes, maxMbps, maxBytes) }
     }
 
     /**
@@ -8458,18 +8745,108 @@ class MainActivity : Activity() {
     private fun sourceRevision() = listOf(store.get(SourceProviders.KEY), store.get("sources.endpoint"), DebridServices.connected(store).joinToString(","),
         Easynews.active(store).toString(), Easynews.server(store)).joinToString("\u0000")
 
-    private fun sourceResults(identity: PlaybackIdentity, sources: List<SourceItem>, unavailable: List<String>, animate: Boolean = false, search: LinkSearch? = null,
-                              /** Views a caller adds under the title (the Usenet name search's categories). */ extraTop: (() -> Unit)? = null,
-                              /** How to show this page again, when it isn't a title's link search. */ reopen: (() -> Unit)? = null,
-                              /** Every link, not the best few per quality (pages with no More links button of their own). */ allLinks: Boolean = false,
-                              /** Views a caller adds under the list (the Usenet name search's More results). */ extraBottom: (() -> Unit)? = null) {
-        val providerRevision = sourceRevision()
-        current = reopen ?: {
-            if (providerRevision != sourceRevision()) showSources(identity)
-            else if (search != null) renderSearch(search)
-            else sourceResults(identity, sources, unavailable)
+    /** One link row as the list shows it, worked out with the rest of a [LinkPlan]. */
+    private data class LinkRowData(
+        val source: SourceItem, val key: String, val name: String, val origin: String, val note: String,
+        val badges: List<SourceBadge>, val logos: List<Int>, val faded: Set<Int>, val signature: Int,
+        val overLimit: Boolean, val tooTall: Boolean,
+        /** What the row was worked out with besides its link (languages, runtime, seeders…): reused while it is the same. */
+        val context: Int,
+        /** TV: the link card's columns (clean name, languages, size, where it plays); null keeps the plain row. */
+        val card: LinkCard? = null,
+        /** The service keys behind [LinkCard.services], so a header logo can keep only its own. */
+        val serviceKeys: List<String> = emptyList(),
+    )
+
+    /**
+     * The rows of a link list, worked out when first asked for ([prepare] does the first ones ahead, on the worker).
+     * [where] gives the rows of the links a header logo keeps, sharing what was already worked out.
+     */
+    private class LinkRows private constructor(private val sources: List<SourceItem>, private val keys: List<String>,
+                                               private val compute: (SourceItem) -> LinkRowData, private val made: Array<LinkRowData?>, private val index: IntArray?) {
+        constructor(sources: List<SourceItem>, keys: List<String>, compute: (SourceItem) -> LinkRowData) :
+            this(sources, keys, compute, arrayOfNulls(sources.size), null)
+        val size: Int get() = index?.size ?: sources.size
+        private fun at(position: Int) = index?.get(position) ?: position
+        fun source(position: Int) = sources[at(position)]
+        fun key(position: Int) = keys[at(position)]
+        operator fun get(position: Int): LinkRowData { val at = at(position); return made[at] ?: compute(sources[at]).also { made[at] = it } }
+        /** The row when already worked out, else null (the main thread never works rows out: see [LinkPage.fillRows]). */
+        fun peek(position: Int): LinkRowData? = made[at(position)]
+        fun ready(count: Int) = (0 until minOf(count, size)).all { made[at(it)] != null }
+        fun indexOfKey(key: String): Int { for (position in 0 until size) if (key(position) == key) return position; return -1 }
+        fun prepare(count: Int) { for (position in 0 until minOf(count, size)) get(position) }
+        fun where(keep: (SourceItem) -> Boolean): LinkRows =
+            LinkRows(sources, keys, compute, made, (0 until size).map(::at).filter { keep(sources[it]) }.toIntArray())
+        fun anyIn(set: Set<SourceItem>) = (0 until size).any { source(it) in set }
+        /** The same rows in the order [order] puts their links in (rows already worked out are kept). */
+        fun reordered(order: (List<SourceItem>) -> List<SourceItem>): LinkRows {
+            val positions = (0 until size).map(::at)
+            val byLink = java.util.IdentityHashMap<SourceItem, Int>().apply { positions.forEach { put(sources[it], it) } }
+            return LinkRows(sources, keys, compute, made, order(positions.map(sources::get)).map { byLink.getValue(it) }.toIntArray())
         }
-        val settled = search == null || search.finished
+    }
+
+    /** A service or add-on logo in the header, with its count; [filters] when landing on it filters the list. */
+    private class LinkChip(val key: String, val value: String, val description: String, val filters: Boolean)
+
+    /**
+     * Everything the link list shows for the links found so far. A live search works it out on a worker
+     * ([linkPlanWorker]): filtering, reading languages and sorting hundreds of links took the main thread from the
+     * remote at every update, so scrolling hitched while links were arriving.
+     */
+    private class LinkPlan(
+        val settled: Boolean, val noSources: Boolean, val directOnly: Boolean, val connected: List<String>, val checkOnPlay: List<String>,
+        val hideUncached: Boolean, val refused: Int, val ruleHidden: Int, val playableEmpty: Boolean, val lowOnly: Boolean,
+        val rows: LinkRows, val ordered: List<SourceItem>, val fullOrder: List<SourceItem>, val moreLinks: Int,
+        val lastMatch: SourceItem?, val chips: List<LinkChip>, val tryChips: Set<String>, val minutes: Int?,
+        val bestPerQuality: Int, val liveSeederLinks: List<SourceItem>,
+        /** Links (of the whole order) this device likely can't play, by identity. */
+        val tooTall: Set<SourceItem>,
+        /** What auto-play may pick, and what check-on-play may try, best first. */
+        val good: List<SourceItem>, val tryOnPlay: List<SourceItem>,
+    )
+
+    /** Works out link plans for live searches, one at a time and off the main thread. */
+    private val linkPlanWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        // Below the screen's own threads: ordering hundreds of links must not take the CPU from drawing the list.
+        Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); task.run() }, "pov-link-plan").apply { isDaemon = true }
+    }
+
+    /**
+     * What each link's checks gave (hidden by a filter, refused, too tall, its Preferred rank…), kept for one search
+     * while the settings they read stay the same: each update then only checks the links that are new.
+     */
+    private class LinkMemo {
+        private var settings: Int? = null
+        // By value, not by object: each step of a search hands over new copies of the same links.
+        private val values = HashMap<String, HashMap<SourceItem, Any?>>()
+        @Synchronized fun reset(key: Int) { if (key != settings) { settings = key; values.clear() } }
+        @Suppress("UNCHECKED_CAST")
+        @Synchronized fun <T> of(name: String, source: SourceItem, compute: () -> T): T {
+            val map = values.getOrPut(name) { HashMap() }
+            if (map.containsKey(source)) return map[source] as T
+            return compute().also { map[source] = it }
+        }
+    }
+
+    /** What a row's look depends on beyond its link (theme, card style, list density); read on the main thread. */
+    private fun linkRowLook(): Int = listOf(flix, theme.palette.hashCode(), LinkListPreferences.compact(this)).hashCode()
+
+    /**
+     * The link list for [sources]: filtered, sorted and each row's text, badges and logos read. Uses no views, so a
+     * live search runs it on [linkPlanWorker]; [minutes] (the runtime) and [look] are read on the main thread.
+     */
+    private fun linkPlan(identity: PlaybackIdentity, sources: List<SourceItem>, settled: Boolean, showRefused: Boolean, showHidden: Boolean,
+                         showAll: Boolean, allLinks: Boolean, minutes: Int?, look: Int,
+                         /** Rows worked out by the last update of the same search, by link: unchanged links aren't read again. */
+                         rowCache: HashMap<SourceItem, LinkRowData>? = null, memo: LinkMemo? = null,
+                         /** How many rows the list on screen has built: those are worked out now, the rest when needed. */
+                         rowsWanted: Int = Int.MAX_VALUE): LinkPlan {
+        val began = android.os.SystemClock.elapsedRealtime(); var mark = began
+        val stages = StringBuilder()
+        fun stage(name: String) { val now = android.os.SystemClock.elapsedRealtime(); stages.append(" $name ${now - mark}"); mark = now }
+        fun <T> remember(name: String, source: SourceItem, compute: () -> T): T = if (memo != null) memo.of(name, source, compute) else compute()
         val connected = DebridServices.connected(store)
         val directOnly = connected.isEmpty() && !dev.pov.tv.data.P2p.enabled(store)
         val checkOnPlay = connected.filter { it in LinkDebrids.CHECK_ON_PLAY }
@@ -8477,193 +8854,134 @@ class MainActivity : Activity() {
         val hideUncached = store.get(HIDE_UNCACHED) == "true" && checkOnPlay.isEmpty()
         // Cam, telesync and other theatre copies are left out unless the viewer turned that off.
         val hideLow = LowQualityReleases.hidden(store)
-        val filtered = (if (directOnly) sources.filter { it.directUrl.isNotEmpty() } else sources)
-            .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
-            .let { all -> if (hideUnseekable()) all.filterNot(::cantSeek) else all }
-            .let { all -> if (hideLow) all.filterNot(LowQualityReleases::matches) else all }
-            // Season packs switched off: add-on pack links go too (indexers already leave them out).
-            .let { all -> if (dev.pov.tv.data.SeasonPacks.enabled()) all else all.filterNot { it.seasonPack || SourceBadges.isTorrentPack(it) } }
         // Link filters (Settings → Playback → Links & sorting); the list can show what they hid.
-        val rules = SourceSortPreferences(this).rules
+        val sorting = SourceSortPreferences(this)
+        val rules = sorting.rules
         val ruleCaps = DeviceVideoSupport.caps()
         val ruleYear = movieYear(identity)
+        val baseOrder = sorting.order
+        memo?.reset(listOf(rules.toJson(), connected, ruleCaps, identity, ruleYear, baseOrder.priority, sorting.preferredFirst, sorting.sourceFirst,
+            sorting.sourceOrder, sorting.wordsBeatCached).hashCode())
+        fun cantSeekOnce(source: SourceItem) = remember("seek", source) { cantSeek(source) }
+        fun lowQuality(source: SourceItem) = remember("low", source) { LowQualityReleases.matches(source) }
+        val filtered = (if (directOnly) sources.filter { it.directUrl.isNotEmpty() } else sources)
+            .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
+            .let { all -> if (hideUnseekable()) all.filterNot(::cantSeekOnce) else all }
+            .let { all -> if (hideLow) all.filterNot(::lowQuality) else all }
+            // Season packs switched off: add-on pack links go too (indexers already leave them out).
+            .let { all -> if (dev.pov.tv.data.SeasonPacks.enabled()) all else all.filterNot { it.seasonPack || remember("pack", it) { SourceBadges.isTorrentPack(it) } } }
         // Names Real-Debrid's copyright filter refuses, when only Real-Debrid could play them: hidden, and counted for the button below.
-        val refused = filtered.size - RealDebridFilter.visible(filtered, connected).size
-        val allowed = if (search?.showRefused == true) filtered else RealDebridFilter.visible(filtered, connected)
-        val ruleHidden = allowed.count { hiddenByRules(it, rules, ruleCaps, identity, ruleYear) }
-        val playable = if (search?.showHidden == true) allowed else allowed.filterNot { hiddenByRules(it, rules, ruleCaps, identity, ruleYear) }
-        val lowOnly = hideLow && playable.isEmpty() && sources.any(LowQualityReleases::matches)
-        val suffix = if (identity.type == "series") "  ·  S${identity.season} E${identity.episode}" else ""
-        val artShown = flix && heroBackdrop.visibility == View.VISIBLE
-        val id = page("")
-        // The title, with the link counts in the top-right corner: each service's logo and its cached links, then the total.
-        val counts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        header.addView(text(identity.title + suffix, if (DeviceLayout.phone) 24 else 29, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val countedServices = connected.size + (if (Easynews.active(store)) 1 else 0)
-        // A phone has room for two logos beside the title; more go on their own line, still on the right.
-        val ownLine = DeviceLayout.phone && countedServices > 2
-        if (!ownLine) header.addView(counts, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
-        body.addView(header, margin(-1, -2, bottom = 5))
-        if (ownLine) body.addView(counts, margin(-1, -2, bottom = 6))
-        // Compact list: the service logos up top already say where links are cached, so the priority line goes.
-        val compactList = LinkListPreferences.compact(this)
-        if (extraTop != null) extraTop()
-        else if (directOnly || !compactList) body.addView(text(if (directOnly) getString(R.string.t_direct_links_only_torrent_sources_need)
-            else getString(R.string.t_cached_source_priority_x, connected.joinToString(" → ") { DebridServices.name(it) }), 12, muted), margin(-1, -2, bottom = 18))
-        else body.addView(View(this), margin(-1, 6))
-        sourcesBackdrop(identity, keep = artShown)
-        val sorting = SourceSortPreferences(this)
-        val sortButton: View = button(getString(R.string.t_sort_x, sorting.label)) {
-            SourceSortPreferences.show(this, { if (search != null) renderSearch(search) else sourceResults(identity, sources, unavailable) }) {
-                navigate { playbackPage("preferred") }
-            }
-        }
-        // The list opens on its first link, not on Sort above it.
-        sortButton.tag = "${TvFocusController.SKIP_FIRST}:sort"
-        body.addView(sortButton, margin(-1, if (compactList) 36 else 42, bottom = if (compactList) 6 else 8))
-        if (unavailable.isNotEmpty()) body.addView(text(getString(R.string.t_unavailable_providers_x_other_providers_were, unavailable.joinToString(", ")), 14, muted), margin(-1, -2, bottom = 8))
-        if (search != null && !search.finished) body.addView(text(searchLine(search), 13, 0xFF46D369.toInt(), true), margin(-1, -2, bottom = 8))
-        // Stop early is the viewer's choice, so it gets one short line; only a real time-out names the slow add-ons.
-        if (search != null && search.stoppedEarly && search.bestFull) body.addView(text(getString(R.string.t_stopped_best_per_quality_found) +
-            getString(R.string.t_x_x_not_waited_for, search.late.size, if (search.late.size == 1) "add-on" else "add-ons"), 13, muted), margin(-1, -2, bottom = 8))
-        else if (search != null && search.stoppedEarly) body.addView(text(getString(R.string.t_stopped_x_good_links_found, SourceSearchPreferences(this).goodLinksNeeded) +
-            getString(R.string.t_x_x_not_waited_for, search.late.size, if (search.late.size == 1) "add-on" else "add-ons"), 13, muted), margin(-1, -2, bottom = 8))
-        else if (search != null && search.late.isNotEmpty()) body.addView(text(getString(R.string.t_no_answer_in_time_x, search.late.joinToString(", ")) +
-            getString(R.string.t_give_them_longer_in_settings_playback), 13, muted), margin(-1, -2, bottom = 8))
-        if (search != null) {
-            val banner = text("", 14, ink, true).apply { visibility = View.GONE; background = rounded(withAlpha(accent, 60), 8); setPadding(dp(12), dp(8), dp(12), dp(8)) }
-            body.addView(banner, margin(-1, -2, bottom = 8)); search.banner = banner
-        }
-        if (!settled) { if (sources.isEmpty()) body.addView(text(getString(R.string.t_waiting_for_the_first_add_on), 15, muted)) }
-        else if (sources.isEmpty()) body.addView(text(getString(R.string.t_no_sources_were_returned_try_again), 15, muted))
-        else if (lowOnly) {
-            body.addView(text(getString(R.string.t_only_cam_or_other_low_quality), 15, muted))
-        } else if (playable.isEmpty() && refused > 0 && search?.showRefused != true) {
-            body.addView(text(getString(R.string.t_rd_refuses_all_x, refused), 15, muted))
-        } else if (playable.isEmpty() && hideUncached) {
-            body.addView(text(getString(R.string.t_only_uncached_links_were_found_turn), 15, muted))
-        } else if (playable.isEmpty()) {
-            body.addView(text(getString(R.string.t_only_torrent_sources_were_found_connect), 15, muted))
-            body.addView(button(getString(R.string.t_connect_a_debrid_service_in_settings)) { navigate { debridServicesPage() } }, margin(-1, 44, top = 8))
-        }
-        val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
-        // The title's runtime (from details already loaded) turns each file size into an estimated bitrate.
-        val minutes = AutoplayLimit.runtimeMinutes(cachedDetails(MediaItemData(identity.imdbId, identity.type, identity.title))?.runtime)
+        fun refusedHere(source: SourceItem) = remember("refused", source) { RealDebridFilter.hides(source, connected) }
+        val visible = filtered.filterNot(::refusedHere)
+        val refused = filtered.size - visible.size
+        val allowed = if (showRefused) filtered else visible
+        fun ruleHides(source: SourceItem) = remember("rules", source) { hiddenByRules(source, rules, ruleCaps, identity, ruleYear) }
+        val ruleHidden = allowed.count(::ruleHides)
+        val playable = if (showHidden) allowed else allowed.filterNot(::ruleHides)
+        val lowOnly = hideLow && playable.isEmpty() && sources.any(::lowQuality)
+        stage("filters")
         // Links this device likely can't decode (too tall for its decoder, Dolby Vision without DV support, 4K 10-bit
         // on a chip without hardware Main 10, a codec it lacks) go last, are marked, and are never auto-played.
-        val fit = DeviceVideoSupport.caps()
-        val problems = HashMap<SourceItem, String?>()
-        fun problem(source: SourceItem) = problems.getOrPut(source) { DeviceVideoSupport.problem(source, fit) }
+        val fit = ruleCaps
+        fun problem(source: SourceItem) = remember("problem", source) { DeviceVideoSupport.problem(source, fit) }
         fun tooTall(source: SourceItem) = problem(source) != null
         val languages = sorting.languages
+        // The Preferred and Source ranks of each link, read once per search.
+        val order = baseOrder.copy(preferredRank = baseOrder.preferredRank?.let { rank -> { source: SourceItem -> remember("preferred", source) { rank(source) } } },
+            sourceRank = baseOrder.sourceRank?.let { rank -> { source: SourceItem -> remember("source", source) { rank(source) } } })
+        val keys = java.util.IdentityHashMap<SourceItem, String>()
+        fun keyOf(source: SourceItem) = keys.getOrPut(source) { remember("key", source) { TvChoiceKeys.source(source) } }
         // Auto-play on with a limit: links over it go below the ones it may play, under their own heading.
         val overLimit = overAutoplayLimit(identity)
-        val sortedOrder = playable.distinctBy(TvChoiceKeys::source).let { unique -> languages?.sorted(unique, sorting.order) ?: sorting.order.sorted(unique) }.let(::cachedFirst)
+        val p2pOn = dev.pov.tv.data.P2p.enabled(store)
+        val sortedOrder = playable.distinctBy(::keyOf).let { unique -> languages?.sorted(unique, order) ?: order.sorted(unique) }.also { stage("sort") }.let(::cachedFirst)
+            .let { all -> dev.pov.tv.data.P2p.plunderBySeeders(all, languages?.let { order -> order::audioMatch }) }
             .let { all -> overLimit?.let { over -> all.filterNot(over) + all.filter(over) } ?: all }
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
             // P2P on: torrents that would stream from peers go by seeders, most first (links that play at once stay first).
-            .let { all -> if (dev.pov.tv.data.P2p.enabled(store)) dev.pov.tv.data.P2p.bySeeders(all, ::playsAtOnce) else all }
-        // P2P with live counts: trackers are asked in the background; the list redraws with their numbers (never waits).
-        if (dev.pov.tv.data.P2p.enabled(store) && dev.pov.tv.data.P2p.liveSeeders(store)) {
-            dev.pov.tv.data.LiveSeeders.lookUp(sortedOrder.filter { !playsAtOnce(it) && dev.pov.tv.data.P2p.playable(it) },
-                dev.pov.tv.data.P2p.cacheMb(store)) { changed ->
-                if (changed && search != null) runOnUiThread {
-                    if (generation == search.generation && search.rendered) { if (resumed) renderSearch(search) else search.needsRender = true }
-                }
-            }
-        }
+            .let { all -> if (p2pOn) dev.pov.tv.data.P2p.bySeeders(all, ::playsAtOnce, languages?.let { order -> order::audioMatch }) else all }
+        stage("seeders")
         // Logcat (PovSourceOrder): the first links and the languages read from each, and any link in the audio language
         // that went down because this device can't play it or it is over the auto-play limit.
-        languages?.let { order -> runCatching {
+        if (settled) languages?.let { order -> runCatching {
             sortedOrder.take(15).forEachIndexed { index, source -> val found = order.detect(source)
-                android.util.Log.i("PovSourceOrder", "${index + 1}. ${source.title.take(70)} · audio ${found.audio} subs ${found.subtitles}" +
+                dev.pov.tv.DiagLog.i("PovSourceOrder", "${index + 1}. ${source.title.take(70)} · audio ${found.audio} subs ${found.subtitles}" +
                     (problem(source)?.let { " · moved down: $it" } ?: "")) }
             val down = sortedOrder.filter { order.audioMatch(it) && (tooTall(it) || overLimit?.invoke(it) == true) }
-            if (down.isNotEmpty()) android.util.Log.i("PovSourceOrder", "${down.size} links in the audio language moved down: " +
+            if (down.isNotEmpty()) dev.pov.tv.DiagLog.i("PovSourceOrder", "${down.size} links in the audio language moved down: " +
                 down.take(5).joinToString(" | ") { "${it.title.take(50)} (${problem(it) ?: "over the auto-play limit"})" })
         } }
         // The link last played (or, on a show's next episode, the same release) goes first with its badge.
         val lastMatch = lastPick(identity)?.let { pick ->
-            dev.pov.tv.data.LastPick.find(pick, identity.season, identity.episode, identity.type == "series", sortedOrder.filterNot(::tooTall)) { lastPickLink(it) }
+            dev.pov.tv.data.LastPick.find(pick, identity.season, identity.episode, identity.type == "series", sortedOrder.filterNot(::tooTall)) { remember("pick", it) { lastPickLink(it) } }
         }
-        search?.remembered = lastMatch?.first
+        stage("last")
         val fullOrder = lastMatch?.let { (link, _) -> listOf(link) + sortedOrder.filter { it !== link } } ?: sortedOrder
         // Best per quality: the first few of each quality in this order; More links shows the rest.
-        val ordered = if (allLinks || search?.showAll == true) fullOrder else SourceSortPreferences.bestPerQuality(fullOrder, sorting.bestPerQuality)
+        val ordered = (if (allLinks || showAll) fullOrder else SourceSortPreferences.bestPerQuality(fullOrder, sorting.bestPerQuality))
             .let { kept -> lastMatch?.first?.takeIf { it !in kept }?.let { listOf(it) + kept } ?: kept }
-        val moreLinks = fullOrder.size - ordered.size
-        search?.topKey = ordered.firstOrNull()?.let(TvChoiceKeys::source)
-        // The player's Streams panel offers the same links in the same order.
-        StreamChoices.publish(identity, ordered)
-        // The top link only, when it is a Usenet link: its NZB downloads now (Settings → Usenet → Prefetch the top link's NZB).
-        ordered.firstOrNull()?.directUrl?.takeIf { it.isNotBlank() }?.let { top -> UsenetPlayback.prefetchNzb(top, store, cacheDir) }
-        // The logos and counts filter the list: landing on one (TV) or tapping it (phone) shows only that source's links;
-        // Down goes into them, and Back or the total shows every link again.
-        val rowSources = HashMap<View, SourceItem>()
-        val chips = mutableListOf<View>()
-        val chipKeys = HashMap<View, String?>()
+        // Each row's text, badges and logos, and what they add up to: unchanged rows are kept as they are on screen.
         val proxySettings = MediaFlowProxy(store).load().takeIf { it.ready }
-        val logoCache = HashMap<SourceItem, Pair<List<Int>, Set<Int>>>()
-        val p2pRows = dev.pov.tv.data.P2p.enabled(store)
-        fun rowLogos(source: SourceItem) = logoCache.getOrPut(source) {
-            PlaybackDebrid.rowLogos(source, checkOnPlay, proxySettings).let { (logos, faded) ->
-                PlaybackDebrid.withP2p(source, logos, p2pRows) to faded
+        val lastPlayed = getString(R.string.t_last_played_badge)
+        // Link cards with columns (languages, the add-ons that found it, where it plays): off, the rows stay as released
+        // (badges with flags on top, the name under them, the logos in a line on the right). Kept to try again later.
+        val cards = false
+        val rowContext = listOf(languages, minutes, checkOnPlay, p2pOn, proxySettings, look, lastPlayed, store.get(AUTOPLAY_LIMIT_ON),
+            autoplayMaxMbps(), autoplayLimitGb(identity.type == "series")).hashCode()
+        // Timing (logcat PovListRender): how many link cards were worked out, and how long that took.
+        val cardCount = java.util.concurrent.atomic.AtomicInteger(); val cardNanos = java.util.concurrent.atomic.AtomicLong()
+        fun rowOf(source: SourceItem): LinkRowData {
+            val isLast = source === lastMatch?.first
+            val seeders = if (p2pOn || source.addon == AddonBadges.PLUNDER) dev.pov.tv.data.P2p.seeders(source) else null
+            val context = (rowContext * 31 + isLast.hashCode()) * 31 + (seeders ?: -1)
+            // The same link (a new copy of it): its row as worked out before, holding this copy.
+            synchronized(rowCache ?: this) { rowCache?.get(source) }?.takeIf { it.context == context }?.let { return if (it.source === source) it else it.copy(source = source) }
+            val key = keyOf(source)
+            val name = SourceBadges.name(source); val origin = SourceBadges.origin(source); val note = problem(source).orEmpty()
+            val badges = SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true).let { badges ->
+                // Plunder streams torrents from the swarm: its links show their seeders as P2P's do.
+                if (p2pOn && !playsAtOnce(source) && dev.pov.tv.data.P2p.playable(source) || source.addon == AddonBadges.PLUNDER)
+                    dev.pov.tv.data.P2p.seeders(source)?.let { badges + SourceBadge("👤 $it", SourceBadgeTone.SEEDERS) } ?: badges else badges
+            }.let { badges -> if (source !== lastMatch?.first) badges else listOf(SourceBadge(lastPlayed, SourceBadgeTone.LAST)) + badges }
+            val (logos, faded) = PlaybackDebrid.rowLogos(source, checkOnPlay, proxySettings).let { (logos, faded) -> PlaybackDebrid.withP2p(source, logos, p2pOn) to faded }
+            // TV: the link card's columns. The badges lose what the columns show (size, audio languages, the source).
+            if (cards) {
+                val cardStart = System.nanoTime()
+                val (keys, fadedKeys) = PlaybackDebrid.rowLogoKeys(source, checkOnPlay, proxySettings)
+                    .let { (keys, faded) -> (if (p2pOn && PlaybackDebrid.overP2p(source)) keys + PlaybackDebrid.P2P else keys) to faded }
+                val services = keys.filter { PlaybackDebrid.isService(it, source) }.ifEmpty { keys.take(1) }
+                val addons = keys.filterNot { it in services }
+                val sizeBadge = badges.firstOrNull { it.tone == SourceBadgeTone.SIZE && it.parts.firstOrNull()?.endsWith("B") == true }
+                // The audio languages ("🇬🇧 ENG", "HIN", "+2"); "ENG SUBS" and "MULTI AUDIO" stay badges.
+                val spoken = badges.filter { it.tone == SourceBadgeTone.LANGUAGE && !it.label.endsWith(" SUBS") && it.label.length <= 12 && it.label.split(' ').size <= 2 &&
+                    it.label.substringAfterLast(' ').let { code -> code.startsWith("+") || code.length in 2..4 && code.all(Char::isUpperCase) } }
+                // The badges as released (size · bitrate included); the audio languages move to their column and
+                // Last played goes after the name.
+                val last = badges.firstOrNull { it.tone == SourceBadgeTone.LAST }
+                val cardBadges = badges.filterNot { it in spoken || it === last }
+                val card = LinkCard(playsAtOnce(source), name, "",
+                    spoken.map { if (' ' in it.label) it.label.substringBefore(' ') to it.label.substringAfter(' ') else "" to it.label },
+                    sizeBadge?.parts?.firstOrNull().orEmpty(), sizeBadge?.parts?.drop(1)?.joinToString(" · ")?.takeIf { it.isNotBlank() }
+                        // No runtime saved for the title: a typical length (2 h for a film, 45 min an episode), still "≈".
+                        ?: AutoplayLimit.mbps(source.sizeBytes, if (identity.type == "series") 45 else 120)?.let { "≈${Math.round(it)} Mbps" }.orEmpty(),
+                    services.map(PlaybackDebrid::icon), fadedKeys.filter { it in services }.map(PlaybackDebrid::icon).toSet(), addons.map(PlaybackDebrid::logo), last)
+                val signature = listOf(card, cardBadges.joinToString("|") { "${it.label}/${it.tone}" }, note, look).hashCode()
+                cardCount.incrementAndGet(); cardNanos.addAndGet(System.nanoTime() - cardStart)
+                return LinkRowData(source, key, name, origin, note, cardBadges, logos, faded, signature, overLimit?.invoke(source) == true, tooTall(source), context,
+                    card, services).also { row -> rowCache?.let { cache -> synchronized(cache) { cache[source] = row } } }
             }
+            val signature = listOf(name, origin, note, badges.joinToString("|") { "${it.label}/${it.tone}" }, logos.joinToString(","),
+                faded.sorted().joinToString(","), look).hashCode()
+            return LinkRowData(source, key, name, origin, note, badges, logos, faded, signature, overLimit?.invoke(source) == true, tooTall(source), context)
+                .also { row -> rowCache?.let { cache -> synchronized(cache) { cache[source] = row } } }
         }
-        // Check-on-play services shown as "~N": their chip lists the torrents they would try.
-        val tryChips = mutableSetOf<String>()
-        fun wouldTry(source: SourceItem, service: String) = source.directUrl.isEmpty() && source.infoHash.isNotBlank() && service !in source.cachedServices &&
-            !(service == RealDebridFilter.SERVICE && RealDebridFilter.refused(source))
-        fun matchesSource(source: SourceItem, key: String?): Boolean = key == null || when (key) {
-            PlaybackDebrid.EASYNEWS -> Easynews.isHost(source.directUrl)
-            in DebridServices.IDS -> key in source.cachedServices || source.servedBy == key && source.directUrl.isNotEmpty() ||
-                key in tryChips && wouldTry(source, key)
-            else -> PlaybackDebrid.addon(source) == key
-        }
-        val total = text("", 14, muted, true)
-        fun paintChips() = chips.forEach { chip ->
-            val chosen = chipKeys[chip] == search?.sourceFilter
-            chip.background = if (chip.isFocused) rounded(Color.WHITE, CHIP_RADIUS) else if (chosen && search?.sourceFilter != null) rounded(withAlpha(Color.WHITE, 46), CHIP_RADIUS) else null
-            (chip as? LinearLayout)?.let { (0 until it.childCount).map(it::getChildAt).filterIsInstance<TextView>().forEach { label -> label.setTextColor(if (chip.isFocused) Color.BLACK else ink) } }
-        }
-        fun applySourceFilter(key: String?) {
-            search?.sourceFilter = key
-            var shown = 0
-            for (index in 0 until choices.childCount) {
-                val row = choices.getChildAt(index); val source = rowSources[row] ?: continue
-                val visible = matchesSource(source, key); row.visibility = if (visible) View.VISIBLE else View.GONE; if (visible) shown++
-            }
-            val all = ordered.size
-            total.text = if (key == null) "$all ${if (all == 1) "link" else "links"}" else getString(R.string.t_x_of_x_links, ordered.count { matchesSource(it, key) }, all)
-            paintChips()
-        }
-        fun chip(key: String?, description: String, filters: Boolean): LinearLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4))
-            contentDescription = description
-            if (search != null && filters) {
-                tag = "${TvFocusController.SKIP_SOURCE}${key ?: "all"}"; isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
-                chips += this; chipKeys[this] = key
-                setOnFocusChangeListener { _, focused -> if (focused && DeviceLayout.tv) applySourceFilter(key) else paintChips() }
-                setOnClickListener { if (!DeviceLayout.tv) applySourceFilter(if (key != null && search.sourceFilter == key) null else key) }
-                setOnKeyListener { _, keyCode, event ->
-                    if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                        (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.visibility == View.VISIBLE }?.requestFocus(); true
-                    } else false
-                }
-            }
-        }
-        fun count(service: String, value: String, description: String) {
-            val filters = value != "?" && value != "0" && value != "~0"
-            val holder = chip(service, description, filters)
-            holder.addView(ImageView(this).apply {
-                setImageResource(PlaybackDebrid.logo(service)); adjustViewBounds = true; maxWidth = dp(72)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(20)))
-            holder.addView(text(value, 16, ink, true), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
-            counts.addView(holder, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
-        }
+        // Only the rows near the top are worked out here (a screen and a margin, or as far as the list was built):
+        // the list shows ~30 of hundreds of links, and the rest are worked out when the viewer moves down to them.
+        val rows = LinkRows(ordered, ordered.map(::keyOf), ::rowOf).also { it.prepare(minOf(ordered.size, maxOf(ROWS_PLANNED, rowsWanted))) }
+        stage("rows")
+        // The logos and counts in the header. Check-on-play services shown as "~N" list the torrents they would try.
+        val chips = mutableListOf<LinkChip>(); val tryChips = mutableSetOf<String>()
+        fun count(service: String, value: String, description: String) = chips.add(LinkChip(service, value, description, value != "?" && value != "0" && value != "~0"))
         // Ready-made links from add-ons that hold the viewer's debrid key ("[TB+] Torrentio") count under that service too,
         // also when the service isn't connected in POV itself.
         fun viaAddon(source: SourceItem, service: String) = source.directUrl.isNotEmpty() && source.servedBy == service && source.addonCached != false
@@ -8678,7 +8996,8 @@ class MainActivity : Activity() {
             if (service in checkOnPlay && fromAddons == 0) {
                 // How many torrents it would try (Real-Debrid leaves out names its copyright filter refuses); "~" because
                 // whether they are cached is only known when one is played.
-                if (torrents) ordered.count { wouldTry(it, service) }.let { tries ->
+                // None it would try (~0): no logo.
+                if (torrents) ordered.count { wouldTry(it, service) }.takeIf { it > 0 }?.let { tries ->
                     tryChips += service
                     count(service, "~$tries", getString(R.string.t_x_links_x_can_try, tries, name))
                 }
@@ -8686,99 +9005,803 @@ class MainActivity : Activity() {
             else ordered.count { service in it.cachedServices || viaAddon(it, service) }.takeIf { it > 0 }?.let { count(service, "$it", getString(R.string.t_x_links_cached_on_x, it, name)) }
         }
         if (Easynews.active(store)) ordered.count { Easynews.isHost(it.directUrl) }.let { count(PlaybackDebrid.EASYNEWS, "$it", getString(R.string.t_x_easynews_links, it)) }
+        // TV: how many play at once (cached, Usenet, direct), beside the total; choosing it shows only those.
+        if (DeviceLayout.tv) ordered.count(::playsAtOnce).takeIf { it > 0 }?.let { chips.add(0, LinkChip(INSTANT_LINKS, "$it instant", "$it links play at once", true)) }
+        // TV: the kinds of link beside the title (Debrid, Direct, Usenet), each a filter like the logos.
+        if (DeviceLayout.tv) {
+            val kindCounts = ordered.groupingBy(::linkKind).eachCount()
+            listOf(KIND_DEBRID to "Debrid", KIND_DIRECT to "Direct", KIND_USENET to "Usenet").mapNotNull { (key, name) ->
+                kindCounts[key]?.takeIf { it > 0 }?.let { LinkChip(key, "$it", "$it $name links", true) }
+            }.forEachIndexed { index, chip -> chips.add(index + 1, chip) }
+        }
+        // P2P: every torrent that can stream from peers, also ones cached on a debrid (the viewer may want P2P for it).
+        if (p2pOn) ordered.count(dev.pov.tv.data.P2p::playable).takeIf { it > 0 }?.let {
+            count(PlaybackDebrid.P2P, "$it", "$it P2P links")
+            // TV: P2P also beside the title with the other kinds (the same filter as its logo).
+            if (DeviceLayout.tv) chips.add(chips.indexOfLast { chip -> chip.key.startsWith("kind:") } + 1, LinkChip(KIND_P2P, "$it", "$it P2P links", true))
+        }
         // Add-ons with their own logo show their count when they returned links (scrapers' logos stay on their links only).
-        listOf(PlaybackDebrid.AIOSTREAMS to "AIOStreams", PlaybackDebrid.PENGUPLAY to getString(R.string.t_penguplay), PlaybackDebrid.CNCVERSE to "CNCVerse", AddonBadges.IPTV to "IPTV", PlaybackDebrid.PLAVIO to getString(R.string.t_plaviohd), AddonBadges.ALTMOUNT to getString(R.string.t_altmount), AddonBadges.STREAMNZB to getString(R.string.t_streamnzb)).forEach { (addon, name) ->
-            ordered.count { PlaybackDebrid.addon(it) == addon }
-                .takeIf { it > 0 }?.let { count(addon, "$it", "$it $name links") }
+        // Each link's add-on is looked up once (the lookup matches its name), not once per logo.
+        val addonCounts = ordered.groupingBy(PlaybackDebrid::addon).eachCount()
+        listOf(PlaybackDebrid.AIOSTREAMS to "AIOStreams", PlaybackDebrid.PENGUPLAY to getString(R.string.t_penguplay), PlaybackDebrid.CNCVERSE to "CNCVerse", AddonBadges.IPTV to "IPTV", PlaybackDebrid.PLAVIO to getString(R.string.t_plaviohd), AddonBadges.ALTMOUNT to getString(R.string.t_altmount), AddonBadges.STREAMNZB to getString(R.string.t_streamnzb), AddonBadges.PLUNDER to "Plunder").forEach { (addon, name) ->
+            (addonCounts[addon] ?: 0).takeIf { it > 0 }?.let { count(addon, "$it", "$it $name links") }
         }
-        val totalChip = chip(null, getString(R.string.t_all_links), filters = chips.isNotEmpty())
-        totalChip.addView(total)
-        applySourceFilter(search?.sourceFilter)
-        counts.addView(totalChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) })
-        // Up from Sort reaches the logos, on the one that is filtering.
-        sortButton.setOnKeyListener { _, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP && chips.isNotEmpty()) {
-                (chips.firstOrNull { chipKeys[it] == search?.sourceFilter && search?.sourceFilter != null } ?: chips.first()).requestFocus(); true
-            } else false
+        // Auto-play skips links over the viewer's size limit; links of unknown size stay eligible.
+        // Over the bitrate cap when the runtime is known, else over this kind of title's size cap.
+        val limited = store.get(AUTOPLAY_LIMIT_ON) == "true"
+        val maxBytes = autoplayLimitGb(episode = identity.type == "series") * 1_000_000_000L
+        val maxMbps = autoplayMaxMbps()
+        fun tooBig(source: SourceItem) = limited && AutoplayLimit.tooBig(source.sizeBytes, minutes, maxMbps, maxBytes)
+        fun fits(source: SourceItem) = (source.cached || source.directUrl.isNotEmpty()) && source.addonCached != false && !tooTall(source) && !tooBig(source) &&
+            !UsenetPlayback.failed(source.directUrl)
+        // The short list (Best per quality) first; when none of it fits the Auto-play limit, every found link in the same order.
+        val good = ordered.filter(::fits).ifEmpty { fullOrder.filter(::fits) }
+        val tryOnPlay = ordered.filterNot { tooTall(it) || tooBig(it) }.ifEmpty { fullOrder.filterNot { tooTall(it) || tooBig(it) } }
+        // P2P with live counts: trackers are asked in the background and the list redraws with their numbers.
+        val liveSeederLinks = if (p2pOn && dev.pov.tv.data.P2p.liveSeeders(store)) sortedOrder.filter { !playsAtOnce(it) && dev.pov.tv.data.P2p.playable(it) } else emptyList()
+        stage("counts")
+        // The first rows behind each header logo, worked out now too: landing on a logo then only builds its rows.
+        chips.filter { it.filters }.forEach { chip -> rows.where { matchesLinkSource(it, chip.key, tryChips) }.prepare(ROWS_PER_LOGO) }
+        stage("chips")
+        DiagLog.i("PovListRender") { "order ${mark - began} ms ·$stages · ${sources.size} links · ${cardCount.get()} cards in ${cardNanos.get() / 1_000_000} ms" }
+        return LinkPlan(settled, sources.isEmpty(), directOnly, connected, checkOnPlay, hideUncached, refused, ruleHidden, playable.isEmpty(), lowOnly,
+            rows, ordered, fullOrder, fullOrder.size - ordered.size, lastMatch?.first, chips, tryChips, minutes, sorting.bestPerQuality, liveSeederLinks,
+            fullOrder.filter(::tooTall).toCollection(java.util.Collections.newSetFromMap(java.util.IdentityHashMap())), good, tryOnPlay)
+    }
+
+    /** A torrent [service] (a check-on-play one) would try for [source]: not known cached there, and not refused. */
+    private fun wouldTry(source: SourceItem, service: String) = source.directUrl.isEmpty() && source.infoHash.isNotBlank() && service !in source.cachedServices &&
+        !(service == RealDebridFilter.SERVICE && RealDebridFilter.refused(source))
+
+    /** The kind of link: Usenet (NZB, Easynews, a Usenet add-on), Direct (an add-on's own stream) or Debrid (a torrent). */
+    private fun linkKind(source: SourceItem): String = when {
+        source.directUrl.isEmpty() -> KIND_DEBRID
+        dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl) || Easynews.isHost(source.directUrl) ||
+            PlaybackDebrid.addon(source)?.let(AddonBadges::usenet) == true -> KIND_USENET
+        else -> KIND_DIRECT
+    }
+
+    /** [source] belongs to the header logo [key] (a debrid service, Easynews or an add-on); null is every link. */
+    private fun matchesLinkSource(source: SourceItem, key: String?, tryChips: Set<String>): Boolean = key == null || when (key) {
+        INSTANT_LINKS -> playsAtOnce(source)
+        KIND_DEBRID, KIND_DIRECT, KIND_USENET -> linkKind(source) == key
+        PlaybackDebrid.EASYNEWS -> Easynews.isHost(source.directUrl)
+        PlaybackDebrid.P2P, KIND_P2P -> dev.pov.tv.data.P2p.playable(source)
+        in DebridServices.IDS -> key in source.cachedServices || source.servedBy == key && source.directUrl.isNotEmpty() ||
+            key in tryChips && wouldTry(source, key)
+        else -> PlaybackDebrid.addon(source) == key
+    }
+
+    /** What changes the list as a whole (not just its links): a live update keeps the page only while this stays the same. */
+    private fun linkPageMode(search: LinkSearch): String = listOf(search.showAll, search.showHidden, search.showRefused,
+        SourceSortPreferences(this).label, linkRowLook(), store.get(HIDE_UNCACHED)).joinToString("|")
+
+    /**
+     * TV: a thin bar under the logos that fills as providers answer, with "7 of 9 providers" beside it. When the
+     * search ends it fills, then fades; its space stays, so the list never jumps up under the viewer.
+     */
+    private inner class LinkProgress {
+        private val fill = View(this@MainActivity).apply { background = rounded(0xFF19B3A3.toInt(), 3) }
+        private val track = android.widget.FrameLayout(this@MainActivity).apply {
+            background = rounded(withAlpha(Color.WHITE, 30), 3)
+            addView(fill, android.widget.FrameLayout.LayoutParams(0, -1))
         }
-        clearSourceFilter = if (search == null) null else ({ if (search.sourceFilter != null && generation == id) { applySourceFilter(null); true } else false })
-        var limitHeading = false
-        fun addRow(source: SourceItem, fadeIn: Boolean) {
-            if (!limitHeading && overLimit?.invoke(source) == true && !tooTall(source) && choices.childCount > 0) {
-                limitHeading = true
-                choices.addView(text(getString(R.string.t_over_your_auto_play_limit), 14, muted, true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(8) })
+        private val label = text("", 12, muted)
+        private var faded = false
+        val view = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(track, LinearLayout.LayoutParams(0, dp(3), 1f))
+            addView(label, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        }
+        fun show(answered: Int, total: Int, finished: Boolean) {
+            if (total <= 0) { view.visibility = View.INVISIBLE; return }
+            val share = if (finished) 1f else answered.toFloat() / total
+            label.text = "${if (finished) total else answered} of $total providers"
+            track.post { (fill.layoutParams as? android.widget.FrameLayout.LayoutParams)?.let { it.width = (track.width * share).toInt(); fill.layoutParams = it } }
+            if (finished && !faded) { faded = true; view.animate().alpha(0f).setStartDelay(900).setDuration(400).withEndAction { view.visibility = View.INVISIBLE }.start() }
+            else if (!finished) { faded = false; view.animate().cancel(); view.alpha = 1f; view.visibility = View.VISIBLE }
+        }
+    }
+
+    /**
+     * The link list on screen for one search: its header logos, notes, rows and buttons. A live update ([fill]) changes
+     * only what changed — rows are moved, added or removed in place and the focused row keeps its spot — instead of
+     * rebuilding the page, so links can arrive while the viewer scrolls without the list jumping or the remote lagging.
+     */
+    private inner class LinkPage(
+        val id: Int, val identity: PlaybackIdentity, val search: LinkSearch?, val counts: LinearLayout, val notices: LinearLayout,
+        val status: LinearLayout, val choices: TvChoiceList, val bottom: LinearLayout, val mode: String?,
+        /** TV: the instant and total pills beside the title (else they go with the logos). */ val pills: LinearLayout? = null,
+        /** TV: the search's progress line under the logos. */ val progress: LinkProgress? = null,
+        /** TV: the kinds of link (Debrid, Direct, Usenet) beside the title. */ val kinds: LinearLayout? = null,
+    ) {
+        lateinit var plan: LinkPlan
+
+        /**
+         * Back from far down the list goes to the top link first (scrolling back up through hundreds of links was slow);
+         * from the top link, or the logos, Back leaves the page as usual. A phone (no focus) goes by its scroll place.
+         */
+        fun backToTop(): Boolean {
+            if (id != generation || !choices.isAttachedToWindow) return false
+            val first = (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it in rowData } ?: return false
+            if (DeviceLayout.tv) {
+                if (!choices.hasFocus() || first.hasFocus()) return false
+                scroller.scrollTo(0, 0); first.requestFocus()
+            } else {
+                if (scroller.scrollY < dp(120)) return false
+                scroller.smoothScrollTo(0, 0)
             }
-            val limitNote = problem(source)?.let { " · $it" }.orEmpty()
-            // Only the badges, the release name and the source's own name: the scrapers' extra lines are left out.
-            choices.addChoice(TvChoiceRow(this, TvChoiceKeys.source(source), SourceBadges.name(source), SourceBadges.origin(source),
-                limitNote.removePrefix(" · "), theme.palette, SourceBadges.forRow(source, languages, minutes, checkOnPlay, logos = true).let { badges ->
-                    if (p2pRows && !playsAtOnce(source) && dev.pov.tv.data.P2p.playable(source))
-                        dev.pov.tv.data.P2p.seeders(source)?.let { badges + SourceBadge("👤 $it", SourceBadgeTone.SOURCE) } ?: badges else badges
-                }.let { badges ->
-                    if (source !== lastMatch?.first) badges
-                    else listOf(SourceBadge(getString(R.string.t_last_played_badge), SourceBadgeTone.LANGUAGE)) + badges
-                },
-                logos = rowLogos(source).first, fadedLogos = rowLogos(source).second, glass = flix) {
+            return true
+        }
+        /** Rows by link key with what they show: an unchanged row is moved, not rebuilt. */
+        private val rowViews = HashMap<String, Pair<Int, TvChoiceRow>>()
+        private val rowData = HashMap<View, LinkRowData>()
+        /** The rows the logo filter lets through, in order; the first [built] are views in [choices]. */
+        private var shown: LinkRows? = null
+        private val shownSize get() = shown?.size ?: 0
+        private var built = 0
+        val builtRows get() = built
+        private var growing = false
+        private val chipViews = mutableListOf<View>(); private val chipKeys = HashMap<View, String?>(); private val chipValues = HashMap<String?, TextView>()
+        private var chipLayout = ""; private var noticeLayout: String? = null; private var statusLayout: String? = null; private var bottomLayout: String? = null
+        private var limitHeading: TextView? = null
+        /** The logos are being rebuilt: focus passing over them then is not the viewer choosing a filter. */
+        private var rebuildingChips = false
+        val total: TextView = text("", 14, muted, true)
+        private val filter: String? get() = search?.sourceFilter
+
+        fun current() = id == generation && !isDestroyed
+
+        /** Shows [next]: the first time builds everything, later only what changed. */
+        fun fill(next: LinkPlan, first: Boolean) {
+            val began = android.os.SystemClock.uptimeMillis()
+            plan = next
+            search?.let { progress?.show(it.answered, it.total, it.finished) }
+            fillChips()
+            fillNotices()
+            fillStatus()
+            shown = filter?.let { key -> filtered(next, key) } ?: next.rows
+            // Links the search just found fade in; rows built as the viewer moves down (or on later frames) just appear.
+            fillRows(first, fadeIn = true)
+            fillBottom()
+            totalLabel().let { if (total.text.toString() != it) total.text = it }
+            paintChips()
+            afterFill()
+            growIfNeeded()
+            val took = android.os.SystemClock.uptimeMillis() - began
+            if (first || took > 16) DiagLog.i("PovListRender") { "links page ${if (first) "drawn" else "updated"} in $took ms · ${choices.childCount} rows on screen, $createdRows built · ${plan.rows.size} links" }
+        }
+
+        private fun totalLabel(): String {
+            val all = plan.ordered.size
+            val label = if (filter == null) "$all ${if (all == 1) "link" else "links"}" else getString(R.string.t_x_of_x_links, shownSize, all)
+            // TV: while a filter has focus, OK opens its links: say so on the total under it.
+            val onFilter = DeviceLayout.tv && filter != null && chipViews.any { it.isFocused && chipKeys[it] != null }
+            return if (onFilter) getString(R.string.t_x_ok_to_show, label) else label
+        }
+
+        /** Landing on a logo (TV) or tapping it (phone) shows only that source's links; null shows every link again. */
+        /** The last filter chosen (a logo, a kind, instant): Up from the total returns to it. */
+        var lastFilter: String? = null
+        /**
+         * The rows a header filter keeps. Under P2P every torrent plays from peers, cached ones included, so they all go
+         * by seeders (with language sorting on, the viewer's language first among those with enough seeders).
+         */
+        private fun filtered(from: LinkPlan, key: String): LinkRows {
+            val rows = from.rows.where { matchesLinkSource(it, key, from.tryChips) }
+            if (key != PlaybackDebrid.P2P && key != KIND_P2P) return rows
+            val inLanguage = SourceSortPreferences(this@MainActivity).languages?.let { order -> order::audioMatch }
+            return rows.reordered { links -> dev.pov.tv.data.P2p.seederOrder(links, dev.pov.tv.data.P2p::seeders, inLanguage) }
+        }
+
+        fun applyFilter(key: String?) {
+            if (key != null) lastFilter = key
+            search?.sourceFilter = key
+            shown = key?.let { chosen -> filtered(plan, chosen) } ?: plan.rows
+            // P2P chosen: live seeder counts for the torrents a debrid has cached too (the others are counted already).
+            if ((key == PlaybackDebrid.P2P || key == KIND_P2P) && dev.pov.tv.data.P2p.liveSeeders(store)) {
+                val cached = plan.ordered.filter { playsAtOnce(it) && dev.pov.tv.data.P2p.playable(it) }
+                val current = search
+                if (cached.isNotEmpty()) dev.pov.tv.data.LiveSeeders.lookUp(cached, dev.pov.tv.data.P2p.cacheMb(store)) { changed ->
+                    if (changed && current != null) runOnUiThread {
+                        if (generation == current.generation && current.rendered) { if (resumed) renderSearch(current) else current.needsRender = true }
+                    }
+                }
+            }
+            built = 0
+            switching = true
+            fillRows(first = false)
+            totalLabel().let { if (total.text.toString() != it) total.text = it }
+            paintChips()
+            growIfNeeded()
+        }
+
+        private fun paintChips() = chipViews.forEach { chip ->
+            val chosen = chipKeys[chip] == filter
+            chip.background = if (chip.isFocused) rounded(Color.WHITE, CHIP_RADIUS) else if (chosen && filter != null) rounded(withAlpha(Color.WHITE, 46), CHIP_RADIUS) else null
+            (chip as? LinearLayout)?.let { (0 until it.childCount).map(it::getChildAt).filterIsInstance<TextView>().forEach { label -> label.setTextColor(if (chip.isFocused) Color.BLACK else ink) } }
+        }
+
+        private fun chip(key: String?, description: String, filters: Boolean): LinearLayout = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4))
+            contentDescription = description
+            if (search != null && filters) {
+                tag = "${TvFocusController.SKIP_SOURCE}${key ?: "all"}"; isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
+                chipViews += this; chipKeys[this] = key
+                // Only the viewer's own move filters: focus put here by the app (a row leaving the list) does not.
+                setOnFocusChangeListener { _, focused ->
+                    if (focused && DeviceLayout.tv && filter != key && !rebuildingChips &&
+                        android.os.SystemClock.elapsedRealtime() - lastInputAt < LOGO_KEY_MS) applyFilter(key) else paintChips()
+                    // The total's "OK to show" hint follows focus on the filters.
+                    totalLabel().let { if (total.text.toString() != it) total.text = it }
+                }
+                // TV: landing on a filter applies it; OK then goes to its top link.
+                setOnClickListener {
+                    if (!DeviceLayout.tv) applyFilter(if (key != null && filter == key) null else key)
+                    else (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.isFocusable && it.isShown }?.requestFocus()
+                }
+                setOnKeyListener { view, keyCode, event ->
+                    val logos = { chipViews.filter { it.parent === counts } }
+                    if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN && pills != null && view.parent === counts && pills.childCount > 0) {
+                        // TV: down from a logo lands on the total ("203 links") under it, not on the instant pill.
+                        pills.getChildAt(pills.childCount - 1).requestFocus(); true
+                    } else if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN && kinds != null && view.parent === kinds) {
+                        // Down from a kind: the logos under it (the one filtering, else the last, nearest the kinds).
+                        (logos().firstOrNull { chipKeys[it] == filter && filter != null } ?: logos().lastOrNull() ?: pills?.let { it.getChildAt(it.childCount - 1) })?.requestFocus(); true
+                    } else if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP && kinds != null && view.parent === counts && kinds.childCount > 0) {
+                        // Up from a logo: the kinds beside the title (the one filtering, else the last).
+                        ((0 until kinds.childCount).map(kinds::getChildAt).firstOrNull { chipKeys[it] == filter && filter != null } ?: kinds.getChildAt(kinds.childCount - 1)).requestFocus(); true
+                    } else if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                        (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.isFocusable && it.visibility == View.VISIBLE }?.requestFocus(); true
+                    } else if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP && pills != null && view.parent === pills) {
+                        // Up from the pills: the first logo filter (Left and Right then move along them).
+                        logos().firstOrNull()
+                            ?.requestFocus(); true
+                    } else false
+                }
+            }
+        }
+
+        /** The header logos: rebuilt only when which logos show changes; otherwise only their numbers change. */
+        private fun fillChips() {
+            val layout = plan.chips.joinToString("|") { "${it.key}/${it.filters}" }
+            if (layout == chipLayout && chipValues.isNotEmpty()) {
+                // Only the numbers that changed: setting the same text still redraws (and re-lays out) the header.
+                plan.chips.forEach { chip -> chipValues[chip.key]?.let { if (it.text.toString() != chip.value) it.text = chip.value } }
+                return
+            }
+            val focusedKey = chipViews.firstOrNull { it.isFocused }?.let { chipKeys[it] ?: "all" }
+            chipLayout = layout
+            rebuildingChips = true
+            counts.removeAllViews(); chipViews.clear(); chipKeys.clear(); chipValues.clear()
+            pills?.removeAllViews(); kinds?.removeAllViews()
+            plan.chips.forEach { data ->
+                val holder = chip(data.key, data.description, data.filters)
+                val instant = data.key == INSTANT_LINKS
+                // P2P sits with the kinds too (shown only when P2P links were found); its filter plays them over P2P.
+                val kind = data.key.startsWith("kind:")
+                if (kind && kinds != null) {
+                    // A kind: its name and count in an outlined pill beside the title.
+                    holder.addView(text(data.description.substringAfter(' ').substringBefore(" links"), 17, ink, true))
+                    val value = text(data.value, 17, muted, true); chipValues[data.key] = value
+                    holder.addView(value, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+                    kinds.addView(holder, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+                    return@forEach
+                }
+                holder.addView(ImageView(this@MainActivity).apply {
+                    setImageResource(if (instant) R.drawable.pov_instant else PlaybackDebrid.icon(data.key)); adjustViewBounds = true; maxWidth = dp(72)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (pills != null) 22 else 20)))
+                val value = text(data.value, if (pills != null) 17 else 16, ink, true); chipValues[data.key] = value
+                holder.addView(value, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+                (if (instant && pills != null) pills else counts).addView(holder, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(if (counts.childCount == 0 && !instant && pills != null) 0 else 6) })
+            }
+            val totalChip = chip(null, getString(R.string.t_all_links), filters = chipViews.isNotEmpty())
+            (total.parent as? ViewGroup)?.removeView(total)
+            totalChip.addView(total)
+            (pills ?: counts).addView(totalChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) })
+            // The logo the viewer was on keeps focus when the row of logos changes.
+            focusedKey?.let { key -> chipViews.firstOrNull { (chipKeys[it] ?: "all") == key }?.requestFocus() }
+            rebuildingChips = false
+        }
+
+        /** The lines under Sort: unavailable add-ons, the live search line, and why the search stopped. Text only. */
+        private fun fillNotices() {
+            class Line(val text: String, val size: Int, val color: Int, val bold: Boolean)
+            val lines = mutableListOf<Line>()
+            if (search == null) return
+            if (search.unavailable.isNotEmpty()) lines += Line(getString(R.string.t_unavailable_providers_x_other_providers_were, search.unavailable.joinToString(", ")), 14, muted, false)
+            if (!search.finished && progress == null) lines += Line(searchLine(search), 13, 0xFF46D369.toInt(), true)
+            // Stop early is the viewer's choice, so it gets one short line; only a real time-out names the slow add-ons.
+            val notWaited = getString(R.string.t_x_x_not_waited_for, search.late.size, if (search.late.size == 1) "add-on" else "add-ons")
+            if (search.stoppedEarly && search.bestFull) lines += Line(getString(R.string.t_stopped_best_per_quality_found) + notWaited, 13, muted, false)
+            else if (search.stoppedEarly) lines += Line(getString(R.string.t_stopped_x_good_links_found, SourceSearchPreferences(this@MainActivity).goodLinksNeeded) + notWaited, 13, muted, false)
+            else if (search.late.isNotEmpty()) lines += Line(getString(R.string.t_no_answer_in_time_x, search.late.joinToString(", ")) +
+                getString(R.string.t_give_them_longer_in_settings_playback), 13, muted, false)
+            // The same kinds of line as before: only their text changes (the search line counts up), no new views.
+            val layout = lines.joinToString("|") { "${it.size}/${it.color}/${it.bold}" }
+            if (layout == noticeLayout) {
+                lines.forEachIndexed { index, line -> (notices.getChildAt(index) as? TextView)?.let { if (it.text.toString() != line.text) it.text = line.text } }
+                return
+            }
+            noticeLayout = layout
+            notices.removeAllViews()
+            // Beside Sort (TV) the notes are smaller and tighter, at most two lines each.
+            val beside = notices.parent !== choices.parent
+            lines.forEach { line ->
+                notices.addView(text(line.text, if (beside) 13 else line.size, line.color, line.bold).apply { if (beside) { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END } },
+                    margin(-1, -2, bottom = if (beside) 2 else 8)) }
+        }
+
+        /** The note shown instead of links (waiting, none found, all hidden); rebuilt only when it changes. */
+        private fun fillStatus() {
+            val state = when {
+                !plan.settled -> if (plan.noSources) "waiting" else ""
+                plan.noSources -> "none"
+                plan.lowOnly -> "low"
+                plan.playableEmpty && plan.refused > 0 && search?.showRefused != true -> "refused:${plan.refused}"
+                plan.playableEmpty && plan.hideUncached -> "uncached"
+                plan.playableEmpty -> "torrents"
+                else -> ""
+            }
+            if (state == statusLayout) return
+            statusLayout = state
+            status.removeAllViews()
+            when {
+                state == "waiting" -> status.addView(text(getString(R.string.t_waiting_for_the_first_add_on), 15, muted))
+                state == "none" -> status.addView(text(getString(R.string.t_no_sources_were_returned_try_again), 15, muted))
+                state == "low" -> status.addView(text(getString(R.string.t_only_cam_or_other_low_quality), 15, muted))
+                state.startsWith("refused:") -> status.addView(text(getString(R.string.t_rd_refuses_all_x, plan.refused), 15, muted))
+                state == "uncached" -> status.addView(text(getString(R.string.t_only_uncached_links_were_found_turn), 15, muted))
+                state == "torrents" -> {
+                    status.addView(text(getString(R.string.t_only_torrent_sources_were_found_connect), 15, muted))
+                    status.addView(button(getString(R.string.t_connect_a_debrid_service_in_settings)) { navigate { debridServicesPage() } }, margin(-1, 44, top = 8))
+                }
+            }
+        }
+
+        /**
+         * The row for [data]: the one already built when its look is unchanged (or the viewer is on it), else a new one
+         * when [create]. Not built yet: the link's row on screen stays as it was for now, or null when it has none.
+         */
+        private fun rowFor(data: LinkRowData, create: Boolean): TvChoiceRow? {
+            val cached = rowViews[data.key]
+            // Under the P2P logo the rows show only P2P's logo, not the services that would be checked first.
+            val p2pOnly = (filter == PlaybackDebrid.P2P || filter == KIND_P2P) && dev.pov.tv.data.P2p.playable(data.source)
+            // Under a debrid's or Easynews' logo a card shows only that logo, and plays through it.
+            val only = playThrough(data.source)
+            // A service's logo chosen (TorBox, Real-Debrid, Easynews…): its links show only that logo, and play through it.
+            // An add-on's logo chosen (Plunder, AIOStreams…): its links show only that logo too.
+            val serviceOnly = only ?: filter?.takeIf { key -> key in DebridServices.IDS || key == PlaybackDebrid.EASYNEWS ||
+                (key != PlaybackDebrid.P2P && key != INSTANT_LINKS && !key.startsWith("kind:") && PlaybackDebrid.addon(data.source) == key) }
+            // Under P2P every torrent plays from peers, so the ones a debrid has cached show their seeders here too.
+            val p2pSeeders = if (p2pOnly && data.badges.none { it.tone == SourceBadgeTone.SEEDERS }) dev.pov.tv.data.P2p.seeders(data.source) else null
+            val badges = p2pSeeders?.let { data.badges + SourceBadge("👤 $it", SourceBadgeTone.SEEDERS) } ?: data.badges
+            val signature = (if (p2pOnly || serviceOnly != null) data.signature * 31 + (serviceOnly ?: "p2p").hashCode() else data.signature) * 31 + (p2pSeeders ?: -1)
+            val keep = cached != null && (cached.first == signature || cached.second.isFocused)
+            val row = when {
+                keep -> cached!!.second
+                create -> TvChoiceRow(this@MainActivity, data.key, data.name, data.origin, data.note, theme.palette, badges,
+                    logos = if (p2pOnly) listOf(R.drawable.pov_p2p_logo) else serviceOnly?.let { listOf(PlaybackDebrid.logo(it)) } ?: data.logos,
+                    fadedLogos = if (p2pOnly || serviceOnly != null) emptySet() else data.faded,
+                    glass = flix, card = data.card?.let { card -> (only ?: PlaybackDebrid.P2P.takeIf { p2pOnly })?.let { key -> card.copy(services = listOf(PlaybackDebrid.icon(key)), faded = emptySet()) } ?: card }
+                ) {}.also { rowViews[data.key] = signature to it; createdRows++ }
+                cached != null && cached.second.parent === choices -> cached.second
+                else -> return null
+            }
+            val source = data.source
+            row.setOnClickListener {
+                // Under the P2P logo a torrent streams from peers straight away (Hold OK still offers the debrids).
+                if ((filter == PlaybackDebrid.P2P || filter == KIND_P2P) && dev.pov.tv.data.P2p.playable(source)) { resolve(source, identity, PlaybackDebrid.P2P); return@setOnClickListener }
+                // Under a debrid's logo a torrent plays through that debrid (Hold OK still offers the others).
+                playThrough(source)?.takeIf { it in DebridServices.IDS }?.let { service -> resolve(source, identity, service); return@setOnClickListener }
                 if (!source.cached && source.directUrl.isEmpty()) {
-                    if (checkOnPlay.isNotEmpty()) resolveFirstCached(ordered.dropWhile { it !== source }.filterNot(::tooTall), identity, source)
+                    if (plan.checkOnPlay.isNotEmpty()) resolveFirstCached(plan.ordered.dropWhile { it !== source }.filterNot { it in plan.tooTall }, identity, source)
                     else offerTransfer(source, identity)
                 }
                 else { UsenetPlayback.forgive(source.directUrl); resolve(source, identity) }
-            }.apply {
-                setOnLongClickListener { debridMenu(source, identity, checkOnPlay) }
-                rowSources[this] = source
-                if (!matchesSource(source, search?.sourceFilter)) visibility = View.GONE
-                if (fadeIn) { alpha = 0f; animate().alpha(1f).setDuration(180).start() }
-            })
+            }
+            row.setOnLongClickListener { debridMenu(source, identity, plan.checkOnPlay) }
+            rowData[row] = data
+            return row
         }
-        // The first screenful (and the row focus returns to) is built at once; the rest follow a batch per frame, so a
-        // long list never freezes the TV and More links opens in place.
-        val focusIndex = pendingFocus?.key?.let { key -> ordered.indexOfFirst { TvChoiceKeys.source(it) == key } } ?: -1
-        val firstBatch = minOf(ordered.size, maxOf(14, focusIndex + 4))
-        ordered.take(firstBatch).forEach { addRow(it, fadeIn = false) }
-        var nextRow = firstBatch
-        val rowsFor = id
-        fun moreRows() {
-            if (rowsFor != generation || isDestroyed) return
-            // Paused behind the player: finish the list when it is seen again.
-            if (!resumed && search != null) { search.needsRender = true; return }
-            val end = minOf(nextRow + 12, ordered.size)
-            for (index in nextRow until end) addRow(ordered[index], fadeIn = true)
-            nextRow = end
-            if (nextRow < ordered.size) body.post { moreRows() }
+
+        /**
+         * The service a card plays through under the chosen header logo: a debrid that has (or would try) this torrent,
+         * or Easynews for its links. Null with no logo chosen, an add-on's logo, or a link that service doesn't hold.
+         */
+        private fun playThrough(source: SourceItem): String? {
+            val key = filter ?: return null
+            return when {
+                key == PlaybackDebrid.EASYNEWS && Easynews.isHost(source.directUrl) -> key
+                key in DebridServices.IDS && source.directUrl.isEmpty() && matchesLinkSource(source, key, plan.tryChips) -> key
+                else -> null
+            }
         }
-        if (nextRow < ordered.size) body.post { moreRows() }
-        if (search != null && (moreLinks > 0 || search.showAll) && sorting.bestPerQuality > 0) body.addView(button(
-            if (search.showAll) getString(R.string.t_best_x_per_quality_only, sorting.bestPerQuality) else getString(R.string.t_more_links_x, moreLinks)) {
-            // Opening the rest lands on the first link that was hidden, so the list grows in place below it.
-            if (!search.showAll) ordered.toHashSet().let { shown -> fullOrder.firstOrNull { it !in shown } }?.let { pendingFocus = TvFocusSnapshot(TvChoiceKeys.source(it), scroller.scrollY) }
-            search.showAll = !search.showAll; renderSearch(search)
-        }, margin(-1, 40, top = 8))
-        if (search != null && ruleHidden > 0) body.addView(button(if (search.showHidden) getString(R.string.t_hide_the_x_filtered_x_again, ruleHidden, if (ruleHidden == 1) "link" else "links")
-            else getString(R.string.t_show_x_hidden_x_link_filters, ruleHidden, if (ruleHidden == 1) "link" else "links")) {
-            search.showHidden = !search.showHidden; renderSearch(search)
-        }, margin(-1, 40, top = 8))
-        if (search != null && refused > 0) body.addView(button(if (search.showRefused) getString(R.string.t_hide_the_x_rd_refused, refused)
-            else getString(R.string.t_show_x_rd_refused, refused)) {
-            search.showRefused = !search.showRefused; renderSearch(search)
-        }, margin(-1, 40, top = 8))
+
+        /** The chip of the last filter chosen, still on the page. */
+        fun lastChip(): View? = lastFilter?.let { key -> chipViews.firstOrNull { chipKeys[it] == key } }
+
+        /** Rows built so far (for the timing log). */
+        var createdRows = 0
+        private var continuing = false
+
+        private fun focusedRow(): Int {
+            var view: View = choices.findFocus() ?: return -1
+            while (view.parent !== choices) view = view.parent as? View ?: return -1
+            val data = rowData[view] ?: return -1
+            return shown?.indexOfKey(data.key) ?: -1
+        }
+
+        /**
+         * Makes [choices] show the first rows of [shown]: rows already there stay (moved if their place changed), new
+         * ones are added, gone ones removed. The row the viewer is on keeps focus and its place on screen. TV builds
+         * only a page ahead of focus (moving down builds more); the phone, scrolled by touch, builds them all.
+         */
+        /** A logo was just chosen: its rows on screen are built faster (the list is all that changes then). */
+        private var switching = false
+        private fun fillRows(first: Boolean, fadeIn: Boolean = false) {
+            val focusKey = (choices.findFocus()?.let { focused -> generateSequence(focused) { it.parent as? View }.firstOrNull { it.parent === choices } }
+                ?.let { rowData[it]?.key })
+            val pendingKey = if (first) pendingFocus?.key else null
+            val rows = shown ?: return
+            val focusIndex = (focusKey ?: pendingKey)?.let { key -> rows.indexOfKey(key) } ?: -1
+            val want = minOf(rows.size, maxOf(MIN_ROWS, built, focusIndex + ROWS_AHEAD))
+            val focusedView = focusKey?.let { key -> rowViews[key]?.second }?.takeIf { it.parent === choices }
+            val anchorOffset = focusedView?.let { offsetInBody(it) - scroller.scrollY }
+            // Still on the top link (the viewer hasn't moved): focus follows the top spot, so a better link that arrives
+            // gets it. Anywhere else the row the viewer is on keeps focus.
+            // Not while the remote is in use: a Down pressed as a better link arrived would be undone.
+            val followTop = !first && focusKey != null && focusKey == search?.topKey && (if (rows.size > 0) rows.key(0) else null) != focusKey &&
+                android.os.SystemClock.elapsedRealtime() - lastInputAt > FOLLOW_TOP_QUIET_MS
+            // A row takes ~5 ms to build on a TV: an update builds them for at most ROW_BUDGET_MS a frame, the rows
+            // nearest the viewer's first (those are on screen), and the rest on the next frames. The first page is built at once.
+            val deadline = android.os.SystemClock.uptimeMillis() + if (first) Long.MAX_VALUE / 4 else if (switching) SWITCH_BUDGET_MS else ROW_BUDGET_MS
+            // Rows not worked out yet (further down, or behind a logo) are worked out on the worker, not here: each takes
+            // ~8 ms on a TV, and the main thread also waited on the worker's caches. The list shows the rest meanwhile.
+            if (!first && !rows.ready(want)) prepareRows(rows, want)
+            val slice = (0 until want).map { if (first) rows[it] else rows.peek(it) }
+            val center = focusIndex.coerceAtLeast(0)
+            val views = arrayOfNulls<TvChoiceRow>(slice.size)
+            var pending = false
+            slice.indices.sortedBy { kotlin.math.abs(it - center) }.forEach { index ->
+                val data = slice[index] ?: run {
+                    // Not worked out yet: the row on screen for this link stays as it is.
+                    views[index] = rowViews[rows.key(index)]?.second?.takeIf { it.parent === choices }; return@forEach
+                }
+                val view = rowFor(data, create = android.os.SystemClock.uptimeMillis() < deadline)
+                views[index] = view
+                if (view == null || (!view.isFocused && rowViews[data.key]?.first != data.signature)) pending = true
+            }
+            val targets = ArrayList<View>(want + 1)
+            var headingAt = -1
+            slice.forEachIndexed { index, found ->
+                val view = views[index] ?: return@forEachIndexed
+                val data = found ?: rowData[view] ?: return@forEachIndexed
+                // Auto-play limit: the links over it sit under their own heading.
+                if (headingAt < 0 && index > 0 && data.overLimit && !data.tooTall) {
+                    headingAt = targets.size
+                    targets += limitHeading ?: text(getString(R.string.t_over_your_auto_play_limit), 14, muted, true).also { heading ->
+                        heading.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(8) }
+                        limitHeading = heading
+                    }
+                }
+                targets += view
+            }
+            val replaced = reconcile(targets, fadeIn = fadeIn && !first)
+            built = want
+            if (!pending) switching = false
+            if (pending && !continuing) {
+                continuing = true
+                android.view.Choreographer.getInstance().postFrameCallback { continuing = false; if (current()) fillRows(first = false) }
+            }
+            val anchor = replaced ?: if (followTop) (if (rows.size > 0) rows.key(0) else null)?.let { rowViews[it]?.second }?.takeIf { it.parent === choices } else focusedView
+            // The row the viewer is on stays where it was on screen; links arriving above push the others away.
+            if (anchor != null && anchorOffset != null && anchor.parent === choices) {
+                if (!anchor.hasFocus() && DeviceLayout.tv && (followTop || choices.findFocus() == null)) anchor.requestFocus()
+                body.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        if (body.viewTreeObserver.isAlive) body.viewTreeObserver.removeOnPreDrawListener(this)
+                        if (anchor.parent === choices) scroller.scrollTo(0, (offsetInBody(anchor) - anchorOffset).coerceAtLeast(0))
+                        return true
+                    }
+                })
+            }
+        }
+
+        /**
+         * Puts exactly [targets] in [choices], in order, touching only the views that moved. The focused row is never
+         * taken out (that would send focus elsewhere for a moment, onto a logo that filters the list): the rows before
+         * and after it are put in place around it.
+         */
+        private fun reconcile(wantedViews: List<View>, fadeIn: Boolean): View? {
+            // The row the viewer is on is leaving the list (a better link took its place in Best per quality, say):
+            // it stays until the rows are in place, then focus moves to the row now in its spot. Removing it first
+            // would send focus to the top of the page, onto a logo, which filters the list.
+            val stray = choices.focusedChild?.takeIf { focused -> wantedViews.none { it === focused } }
+            val targets = if (stray == null) wantedViews else wantedViews.toMutableList().apply { add(minOf(choices.indexOfChild(stray), size), stray) }
+            val wanted = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<View, Boolean>()).apply { addAll(targets) }
+            for (index in choices.childCount - 1 downTo 0) choices.getChildAt(index).let { if (it !in wanted) { choices.removeViewAt(index); rowData.remove(it) } }
+            val focused = choices.focusedChild?.takeIf { it in wanted }
+            val split = focused?.let { targets.indexOf(it) } ?: -1
+            fun place(view: View, index: Int) {
+                if (index < choices.childCount && choices.getChildAt(index) === view) return
+                val arriving = view.parent !== choices
+                if (view.parent === choices) choices.removeView(view) else (view.parent as? ViewGroup)?.removeView(view)
+                // A link new to the list fades in; one moving to another place doesn't.
+                if (arriving && fadeIn && view is TvChoiceRow) { view.alpha = 0f; view.animate().alpha(1f).setDuration(180).start() }
+                val params = view.layoutParams ?: (view as? TvChoiceRow)?.let { LinearLayout.LayoutParams(-1, it.cardHeight).apply { bottomMargin = it.gap } }
+                if (params != null) choices.addView(view, index, params) else choices.addView(view, index)
+            }
+            if (focused == null) targets.forEachIndexed { index, view -> place(view, index) }
+            else {
+                for (index in 0 until split) place(targets[index], index)
+                for (index in split + 1 until targets.size) place(targets[index], choices.indexOfChild(focused) + index - split)
+            }
+            var replacement: View? = null
+            if (stray != null) {
+                val at = choices.indexOfChild(stray)
+                replacement = ((at + 1 until choices.childCount).asSequence() + (at - 1 downTo 0).asSequence()).map(choices::getChildAt).firstOrNull { it.isFocusable }
+                replacement?.requestFocus()
+                choices.removeView(stray); rowData.remove(stray)
+            }
+            // Up and Down follow the new order.
+            var previous: View? = null
+            for (index in 0 until choices.childCount) {
+                val row = choices.getChildAt(index).takeIf { it.isFocusable } ?: continue
+                if (row.id == View.NO_ID) row.id = View.generateViewId()
+                previous?.nextFocusDownId = row.id
+                row.nextFocusUpId = previous?.id ?: View.NO_ID
+                row.nextFocusDownId = View.NO_ID
+                previous = row
+            }
+            return replacement
+        }
+
+        private var preparing = false
+        /** Works out [rows]' first [count] on the worker, then shows them. */
+        private fun prepareRows(rows: LinkRows, count: Int) {
+            if (preparing) return
+            preparing = true
+            linkPlanWorker.execute {
+                runCatching { rows.prepare(count) }.onFailure { android.util.Log.w("PovListRender", "rows failed", it) }
+                runOnUiThread { preparing = false; if (current() && shown === rows) fillRows(first = false) }
+            }
+        }
+
+        /** Builds the next rows while focus nears the last one built (TV), or all of them a batch per frame (phone). */
+        fun growIfNeeded() {
+            if (growing || !current() || built >= shownSize) return
+            val focus = focusedRow()
+            val needed = if (!DeviceLayout.tv) shownSize else if (focus < 0) MIN_ROWS else focus + ROWS_AHEAD
+            if (built >= minOf(needed, shownSize)) return
+            growing = true
+            // A frame at a time, after rows still being built: no frame builds more than ROW_BUDGET_MS of rows.
+            android.view.Choreographer.getInstance().postFrameCallback {
+                growing = false
+                if (!current()) return@postFrameCallback
+                // Paused behind the player: finish the list when it is seen again.
+                if (!resumed && search != null) { search.needsRender = true; return@postFrameCallback }
+                if (!continuing) { built = minOf(shownSize, built + 12); fillRows(first = false) }
+                growIfNeeded()
+            }
+        }
+
+        /** More links / Show hidden / Show refused, under the list: rebuilt when their labels change and focus isn't on one. */
+        private fun fillBottom() {
+            if (search == null) return
+            val sorting = plan.bestPerQuality
+            val labels = listOfNotNull(
+                (if (search.showAll) getString(R.string.t_best_x_per_quality_only, sorting) else getString(R.string.t_more_links_x, plan.moreLinks))
+                    .takeIf { (plan.moreLinks > 0 || search.showAll) && sorting > 0 },
+                (if (search.showHidden) getString(R.string.t_hide_the_x_filtered_x_again, plan.ruleHidden, if (plan.ruleHidden == 1) "link" else "links")
+                    else getString(R.string.t_show_x_hidden_x_link_filters, plan.ruleHidden, if (plan.ruleHidden == 1) "link" else "links")).takeIf { plan.ruleHidden > 0 },
+                (if (search.showRefused) getString(R.string.t_hide_the_x_rd_refused, plan.refused) else getString(R.string.t_show_x_rd_refused, plan.refused)).takeIf { plan.refused > 0 },
+            )
+            val layout = labels.joinToString("|")
+            if (layout == bottomLayout || bottom.hasFocus()) return
+            bottomLayout = layout
+            bottom.removeAllViews()
+            if ((plan.moreLinks > 0 || search.showAll) && sorting > 0) bottom.addView(button(
+                if (search.showAll) getString(R.string.t_best_x_per_quality_only, sorting) else getString(R.string.t_more_links_x, plan.moreLinks)) {
+                // Opening the rest lands on the first link that was hidden, so the list grows in place below it.
+                if (!search.showAll) plan.ordered.toHashSet().let { shownLinks -> plan.fullOrder.firstOrNull { it !in shownLinks } }?.let { pendingFocus = TvFocusSnapshot(TvChoiceKeys.source(it), scroller.scrollY) }
+                search.showAll = !search.showAll; renderSearch(search)
+            }, margin(-1, 40, top = 8))
+            if (plan.ruleHidden > 0) bottom.addView(button(if (search.showHidden) getString(R.string.t_hide_the_x_filtered_x_again, plan.ruleHidden, if (plan.ruleHidden == 1) "link" else "links")
+                else getString(R.string.t_show_x_hidden_x_link_filters, plan.ruleHidden, if (plan.ruleHidden == 1) "link" else "links")) {
+                search.showHidden = !search.showHidden; renderSearch(search)
+            }, margin(-1, 40, top = 8))
+            if (plan.refused > 0) bottom.addView(button(if (search.showRefused) getString(R.string.t_hide_the_x_rd_refused, plan.refused)
+                else getString(R.string.t_show_x_rd_refused, plan.refused)) {
+                search.showRefused = !search.showRefused; renderSearch(search)
+            }, margin(-1, 40, top = 8))
+        }
+
+        /** What follows the links on every update: the player's Streams panel, NZB prefetch, live seeders, auto-play. */
+        private fun afterFill() {
+            search?.remembered = plan.lastMatch
+            search?.topKey = plan.ordered.firstOrNull()?.let(TvChoiceKeys::source)
+            // The player's Streams panel offers the same links in the same order.
+            StreamChoices.publish(identity, plan.ordered)
+            // The top link only, when it is a Usenet link: its NZB downloads now (Settings → Usenet → Prefetch the top link's NZB).
+            plan.ordered.firstOrNull()?.directUrl?.takeIf { it.isNotBlank() }?.let { top -> UsenetPlayback.prefetchNzb(top, store, cacheDir) }
+            if (plan.liveSeederLinks.isNotEmpty()) dev.pov.tv.data.LiveSeeders.lookUp(plan.liveSeederLinks, dev.pov.tv.data.P2p.cacheMb(store)) { changed ->
+                if (changed && search != null) runOnUiThread {
+                    if (generation == search.generation && search.rendered) { if (resumed) renderSearch(search) else search.needsRender = true }
+                }
+            }
+            // Only a fresh search auto-plays; returning to this list leaves the choice to the viewer.
+            if (search != null) {
+                search.good = plan.good
+                search.tryOnPlay = plan.tryOnPlay
+                maybeAutoplay(search, plan.checkOnPlay.isNotEmpty())
+            }
+        }
+    }
+
+    private fun sourceResults(identity: PlaybackIdentity, sources: List<SourceItem>, unavailable: List<String>, animate: Boolean = false, search: LinkSearch? = null,
+                              /** Views a caller adds under the title (the Usenet name search's categories). */ extraTop: (() -> Unit)? = null,
+                              /** How to show this page again, when it isn't a title's link search. */ reopen: (() -> Unit)? = null,
+                              /** Every link, not the best few per quality (pages with no More links button of their own). */ allLinks: Boolean = false,
+                              /** Views a caller adds under the list (the Usenet name search's More results). */ extraBottom: (() -> Unit)? = null,
+                              /** The order already worked out on the worker (a live search's redraw). */ planned: LinkPlan? = null) {
+        val providerRevision = sourceRevision()
+        current = reopen ?: {
+            if (providerRevision != sourceRevision()) showSources(identity)
+            else if (search != null) renderSearch(search)
+            else sourceResults(identity, sources, unavailable)
+        }
+        val settled = search == null || search.finished
+        // The title's runtime (from details already loaded) turns each file size into an estimated bitrate.
+        val minutes = AutoplayLimit.runtimeMinutes(cachedDetails(MediaItemData(identity.imdbId, identity.type, identity.title))?.runtime)
+        // Only the first rows are worked out here; the rest on the worker as the list needs them.
+        val plan = planned ?: linkPlan(identity, sources, settled, search?.showRefused == true, search?.showHidden == true, search?.showAll == true, allLinks, minutes, linkRowLook(),
+            search?.rowCache, search?.memo, ROWS_PLANNED)
+        val connected = plan.connected
+        val suffix = if (identity.type == "series") "  ·  S${identity.season} E${identity.episode}" else ""
+        val artShown = flix && heroBackdrop.visibility == View.VISIBLE
+        val id = page("")
+        PerfLog.page = "links"; perfLabels[generation] = "links"
+        // The title, with the link counts in the top-right corner: each service's logo and its cached links, then the total.
+        val counts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(text(identity.title + suffix, if (DeviceLayout.phone) 24 else 29, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val countedServices = connected.size + (if (Easynews.active(store)) 1 else 0)
+        // A phone has room for two logos beside the title; more go on their own line, still on the right.
+        val ownLine = DeviceLayout.phone && countedServices > 2
+        // TV: every logo on its own line at the top, on the left, which scrolls sideways with focus (fading at the right
+        // edge) however many add-ons there are; under it the title with the instant and total pills. Up from Sort then
+        // reaches the pills first, so getting back to all links never crosses a logo (landing on one filters).
+        val pills = if (DeviceLayout.tv) LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL } else null
+        var progress: LinkProgress? = null
+        val kinds = if (pills != null) LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL } else null
+        if (pills != null && kinds != null) {
+            // Title line: the title, then the kinds (Debrid, Direct, Usenet) on the right; the progress line; the logos on
+            // the right; then Sort with the notes and the instant and total pills (added with Sort below).
+            header.addView(kinds, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
+            body.addView(header, margin(-1, -2, bottom = 4))
+            if (search != null) progress = LinkProgress().also { body.addView(it.view, margin(-1, -2, bottom = 4)) }
+            counts.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            val strip = android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false; isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(48)); isFocusable = false
+                overScrollMode = View.OVER_SCROLL_NEVER; isSmoothScrollingEnabled = true
+                addView(counts, android.widget.FrameLayout.LayoutParams(-2, -2))
+            }
+            body.addView(strip, margin(-2, -2, bottom = 2).apply { gravity = Gravity.END })
+        } else {
+            if (!ownLine) header.addView(counts, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
+            body.addView(header, margin(-1, -2, bottom = 5))
+            if (ownLine) body.addView(counts, margin(-1, -2, bottom = 6))
+        }
+        // Compact list: the service logos up top already say where links are cached, so the priority line goes.
+        val compactList = LinkListPreferences.compact(this)
+        if (extraTop != null) extraTop()
+        else if (plan.directOnly || !compactList) body.addView(text(if (plan.directOnly) getString(R.string.t_direct_links_only_torrent_sources_need)
+            else getString(R.string.t_cached_source_priority_x, connected.joinToString(" → ") { DebridServices.name(it) }), 12, muted), margin(-1, -2, bottom = 18))
+        else body.addView(View(this), margin(-1, 6))
+        sourcesBackdrop(identity, keep = artShown)
+        val sorting = SourceSortPreferences(this)
+        val sortButton: View = button(getString(R.string.t_sort_x, sorting.label)) {
+            SourceSortPreferences.show(this, { if (search != null) renderSearch(search) else sourceResults(identity, sources, unavailable) }) {
+                navigate { playbackPage("preferred") }
+            }
+        }
+        // The list opens on its first link, not on Sort above it.
+        sortButton.tag = "${TvFocusController.SKIP_FIRST}:sort"
+        // As wide as its words (a pill), not the whole width: a full-width bar was mostly empty space.
+        val notices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
+        // TV search: the notes ("Unavailable providers…", "No answer in time…") sit beside Sort, not under it.
+        if (DeviceLayout.tv && search != null) {
+            val sortRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            sortRow.addView(sortButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (compactList) 36 else 42)))
+            sortRow.addView(notices, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(16) })
+            pills?.let { sortRow.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) }) }
+            body.addView(sortRow, margin(-1, -2, bottom = if (compactList) 6 else 8))
+        } else {
+            body.addView(sortButton, margin(-2, if (compactList) 36 else 42, bottom = if (compactList) 6 else 8))
+            // Unavailable add-ons for pages that aren't a live search (a search keeps its own list of them).
+            if (search == null && unavailable.isNotEmpty()) body.addView(text(getString(R.string.t_unavailable_providers_x_other_providers_were, unavailable.joinToString(", ")), 14, muted), margin(-1, -2, bottom = 8))
+            body.addView(notices, margin(-1, -2))
+        }
+        if (search != null) {
+            val banner = text("", 14, ink, true).apply { visibility = View.GONE; background = rounded(withAlpha(accent, 60), 8); setPadding(dp(12), dp(8), dp(12), dp(8)) }
+            body.addView(banner, margin(-1, -2, bottom = 8)); search.banner = banner
+        }
+        val status = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(status, margin(-1, -2))
+        val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
+        val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(bottom, margin(-1, -2))
+        val linkPage = LinkPage(id, identity, search, counts, notices, status, choices, bottom, search?.let(::linkPageMode), pills, progress, kinds)
+        linksBack = { linkPage.backToTop() }
+        search?.page = linkPage
+        // TV: Up and Down go straight through the middle of the header: top link ↔ total ("392 links") ↔ first logo;
+        // Left and Right from the total reach instant and Sort; Down from a kind (Debrid, Direct…) reaches the logos.
+        // TV: only rows within a screen of what is shown are drawn; the band moves when the page has scrolled half a screen.
+        linkScroll = if (!DeviceLayout.tv) null else {
+            var drawnAt = Int.MIN_VALUE
+            val update: (Int) -> Unit = band@{ y ->
+                if (!choices.isAttachedToWindow || generation != id) return@band
+                val screen = scroller.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+                if (drawnAt != Int.MIN_VALUE && kotlin.math.abs(y - drawnAt) < screen / 2) return@band
+                drawnAt = y
+                val top = y - offsetInBody(choices)
+                choices.drawBand = (top - screen)..(top + 2 * screen)
+                choices.invalidate()
+            }
+            update
+        }
+        choices.post { linkScroll?.invoke(scroller.scrollY) }
+        linkKeys = if (pills == null) null else keys@{ event ->
+            // Another page is showing: nothing to do here, but stay set, since this page comes back from memory (Back
+            // from the player or a title) and needs these keys again.
+            if (!choices.isAttachedToWindow || generation != id) return@keys false
+            val up = event.keyCode == KeyEvent.KEYCODE_DPAD_UP; val down = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+            if (!up && !down) return@keys false
+            val focus = currentFocus ?: return@keys false
+            fun shown(row: ViewGroup?) = row?.let { (0 until it.childCount).map(it::getChildAt).filter { v -> v.isFocusable && v.visibility == View.VISIBLE } }.orEmpty()
+            val total = shown(pills).lastOrNull()
+            val logos = shown(counts)
+            val top = (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.isFocusable && it.visibility == View.VISIBLE }
+            // Up and Down move a row at a time: links ↔ total ↔ logos ↔ kinds (Debrid, Direct…), landing on the last logo or
+            // kind used. Landing on a filter applies it (the total shows every link); OK on a filter goes to its top link.
+            val lastLogo = linkPage.lastChip()?.takeIf { it in logos }
+            val lastKind = linkPage.lastChip()?.takeIf { it.parent === kinds }
+            val target = when {
+                up && top != null && (focus === top || top.hasFocus()) -> total
+                up && (focus.parent === pills || focus === sortButton) -> lastLogo ?: logos.firstOrNull() ?: shown(kinds).firstOrNull()
+                up && focus.parent === counts -> (lastKind ?: shown(kinds).firstOrNull())?.takeIf { it.isShown }
+                down && focus.parent === kinds -> lastLogo ?: logos.firstOrNull() ?: top
+                down && focus.parent === counts -> total ?: top
+                down && (focus.parent === pills || focus === sortButton) -> top
+                else -> null
+            }
+            target?.takeIf { it.isShown }?.requestFocus() ?: false
+        }
+        linkPage.fill(plan, first = true)
+        clearSourceFilter = if (search == null) null else ({ if (search.sourceFilter != null && generation == id) { linkPage.applyFilter(null); true } else false })
+        // Up from Sort reaches the logos, on the one that is filtering.
+        sortButton.setOnKeyListener { _, keyCode, event ->
+            val logos = (0 until counts.childCount).map(counts::getChildAt).filter { it.isFocusable }
+            // TV: the instant and total pills share Sort's line (Right reaches them); Up goes to the logo filtering, else
+            // to the last logo (right above the pills).
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP && logos.isNotEmpty()) {
+                (logos.firstOrNull { it.tag == "${TvFocusController.SKIP_SOURCE}${search?.sourceFilter}" && search?.sourceFilter != null }
+                    ?: if (pills != null) logos.last() else logos.first()).requestFocus(); true
+            } else false
+        }
+        // TV: moving down builds the next rows before focus gets there.
+        if (DeviceLayout.tv) choices.viewTreeObserver.addOnGlobalFocusChangeListener(object : android.view.ViewTreeObserver.OnGlobalFocusChangeListener {
+            override fun onGlobalFocusChanged(oldFocus: View?, newFocus: View?) {
+                if (!linkPage.current()) { if (choices.viewTreeObserver.isAlive) choices.viewTreeObserver.removeOnGlobalFocusChangeListener(this); return }
+                linkPage.growIfNeeded()
+            }
+        })
         extraBottom?.invoke()
         focusAfterRender(id)
         if (animate && flix) sourcesRiseIn(choices)
-        // Only a fresh search auto-plays; returning to this list leaves the choice to the viewer.
-        if (search != null) {
-            // Auto-play skips links over the viewer's size limit; links of unknown size stay eligible.
-            // Over the bitrate cap when the runtime is known, else over this kind of title's size cap.
-            val limited = store.get(AUTOPLAY_LIMIT_ON) == "true"
-            val maxBytes = autoplayLimitGb(episode = identity.type == "series") * 1_000_000_000L
-            fun tooBig(source: SourceItem) = limited && AutoplayLimit.tooBig(source.sizeBytes, minutes, autoplayMaxMbps(), maxBytes)
-            fun fits(source: SourceItem) = (source.cached || source.directUrl.isNotEmpty()) && source.addonCached != false && !tooTall(source) && !tooBig(source) &&
-                !UsenetPlayback.failed(source.directUrl)
-            // The short list (Best per quality) first; when none of it fits the Auto-play limit, every found link in the same order.
-            search.good = ordered.filter(::fits).ifEmpty { fullOrder.filter(::fits) }
-            search.tryOnPlay = ordered.filterNot { tooTall(it) || tooBig(it) }.ifEmpty { fullOrder.filterNot { tooTall(it) || tooBig(it) } }
-            maybeAutoplay(search, checkOnPlay.isNotEmpty())
-        }
     }
 
     /**
@@ -8800,12 +9823,27 @@ class MainActivity : Activity() {
         } else {
             val address = backdropFor(item)
             if (backdropArt.tag != address) resetBackdrop()
-            image(sourcesArt, address, feature = true)
+            // A TMDB backdrop at 300 px wide, stretched to the screen: soft as a blur behind the links (easier to read)
+            // with no blur work for the GPU, and a far smaller download.
+            val soft = address.replace(Regex("image\\.tmdb\\.org/t/p/(?:w\\d+|original)/"), "image.tmdb.org/t/p/w300/")
+            image(sourcesArt, soft, feature = true) { shown -> if (shown && sourcesPage) flattenSourcesBackdrop() }
         }
+    }
+    /**
+     * TV: once the plain art is up it covers the details art completely, and the tint can go into its own drawing.
+     * The weak TV GPU then fills the screen once behind the list instead of three times (art, art again, tint) a frame.
+     */
+    private fun flattenSourcesBackdrop() {
+        if (DeviceLayout.phone || sourcesArt.drawable == null) return
+        sourcesArt.setColorFilter(withAlpha(bg, 125), android.graphics.PorterDuff.Mode.SRC_ATOP)
+        sourcesScrim.visibility = View.GONE
+        backdropArt.visibility = View.INVISIBLE
     }
     private fun sourcesLayers() {
         sourcesScrim.setBackgroundColor(withAlpha(bg, if (DeviceLayout.phone) 120 else 105))
         sourcesScrim.visibility = View.VISIBLE
+        // Until this title's art is up (flattenSourcesBackdrop), the details art and the separate tint show as before.
+        sourcesArt.clearColorFilter(); backdropArt.visibility = View.VISIBLE
         sourcesArt.visibility = View.VISIBLE
         if (DeviceLayout.phone) {
             if (android.os.Build.VERSION.SDK_INT >= 31) sourcesArt.setRenderEffect(
@@ -8815,6 +9853,7 @@ class MainActivity : Activity() {
     private fun leaveSourcesBackdrop() {
         if (!sourcesPage) return
         sourcesPage = false; sourcesArt.visibility = View.GONE; sourcesScrim.visibility = View.GONE
+        sourcesArt.clearColorFilter(); backdropArt.visibility = View.VISIBLE
     }
     /** The link list opens like a details page: the header, then the first rows, rise into place one after another. */
     private fun sourcesRiseIn(list: TvChoiceList) {
@@ -8847,7 +9886,9 @@ class MainActivity : Activity() {
 
     /** Cached somewhere, or a direct link: plays at once. */
     private fun playsAtOnce(source: SourceItem) = source.addonCached != false &&
-        (source.cached || source.cachedServices.isNotEmpty() || source.directUrl.isNotEmpty())
+        (source.cached || source.cachedServices.isNotEmpty() || source.directUrl.isNotEmpty()) &&
+        // Plunder streams the torrent from peers as it plays, so how soon it starts depends on its seeders.
+        PlaybackDebrid.addon(source) != AddonBadges.PLUNDER
 
     /** "Hide links that can't seek" (on unless turned off). */
     private fun hideUnseekable() = store.get(HIDE_UNSEEKABLE) != "false"
@@ -8872,11 +9913,12 @@ class MainActivity : Activity() {
         fun tooTall(source: SourceItem) = DeviceVideoSupport.problem(source, fit) != null
         return playable.distinctBy(TvChoiceKeys::source).let { unique -> sorting.languages?.sorted(unique, sorting.order) ?: sorting.order.sorted(unique) }
             .let(::cachedFirst)
+            .let { all -> dev.pov.tv.data.P2p.plunderBySeeders(all, sorting.languages?.let { order -> order::audioMatch }) }
             .let { all -> overAutoplayLimit(identity ?: return@let all)?.let { over -> all.filterNot(over) + all.filter(over) } ?: all }
             .let { all -> all.filterNot(::tooTall) + all.filter(::tooTall) }
             .let { all -> SourceSortPreferences.bestPerQuality(all, sorting.bestPerQuality) }
             .let { all -> playable.filter { it.continuePack }.take(1).let { pack -> pack + all.filterNot { it.continuePack } } }
-            .let { all -> if (p2pOn) dev.pov.tv.data.P2p.bySeeders(all, ::playsAtOnce) else all }
+            .let { all -> if (p2pOn) dev.pov.tv.data.P2p.bySeeders(all, ::playsAtOnce, sorting.languages?.let { order -> order::audioMatch }) else all }
     }
 
     /**
@@ -10355,6 +11397,8 @@ class MainActivity : Activity() {
         page(getString(R.string.t_debrid_services), getString(R.string.t_cached_links_play_from_the_first))
         val order = DebridServices.priority(store)
         val list = settingsGroup(getString(R.string.t_services_1_plays_first), "library")
+        val debridRows = ArrayList<View>()
+        if (order.size > 1) moveHint(list)
         order.forEachIndexed { index, id ->
             settingsDivider(list)
             val name = DebridServices.name(id)
@@ -10377,14 +11421,14 @@ class MainActivity : Activity() {
                     alpha = if (enabled) 1f else 0.3f; isFocusable = enabled
                 }, margin(width, 38).apply { leftMargin = dp(6) })
             }
-            control("▲", "debrid-up", getString(R.string.t_move_x_up, name), 46, index > 0) { DebridServices.move(store, index, -1); debridServicesPage("debrid-up:$id") }
-            control("▼", "debrid-down", getString(R.string.t_move_x_down, name), 46, index < order.lastIndex) { DebridServices.move(store, index, 1); debridServicesPage("debrid-down:$id") }
             if (linked) control(if (on) getString(R.string.t_on) else getString(R.string.t_off), "debrid-on", "$name · ${if (on) "On" else "Off"}", 56) {
                 DebridServices.setEnabled(store, id, !on); debridServicesPage("debrid-on:$id")
             } else line.addView(View(this), margin(56, 38).apply { leftMargin = dp(6) })
             control(if (linked) getString(R.string.t_manage_2) else getString(R.string.t_connect), "debrid-manage", if (linked) getString(R.string.t_manage_x, name) else getString(R.string.t_connect_x, name), 84) { debridActions(id) }
-            list.addView(line, margin(-1, -2))
+            list.addView(line, margin(-1, -2)); debridRows += line
         }
+        // Hold a service (OK on TV, a long press on the phone) and move it: the order says which plays first.
+        HoldToMove.attach(debridRows, order, { moved, id -> DebridServices.setPriority(store, moved); debridServicesPage("debrid-manage:$id") })
         body.addView(text(getString(R.string.t_real_debrid_alldebrid_and_debrid_link) +
             getString(R.string.t_the_first_cached_one_of_the, LinkDebrids.checkLimit(DebridServices.connected(store))), 11, muted).apply {
             setLineSpacing(dp(1).toFloat(), 1f) }, margin(-1, -2, top = 12))
@@ -10692,12 +11736,20 @@ class MainActivity : Activity() {
             providerPingLabel(provider)).joinToString(" · ")
         fun providerDetail(provider: dev.pov.tv.data.NewsProvider) =
             getString(R.string.t_x_x_x_x_connections_pipeline, provider.host, provider.port, if (provider.tls) "SSL" else L10n.tr(R.string.t_no_ssl, "No SSL"), provider.connections, provider.pipelineDepth)
-        linkColumns(providers.map { provider ->
+        val providerRows = providers.map { provider ->
             switchSettingsRow(providerCard, provider.name, providerValue(provider), providerDetail(provider),
                 provider.enabled, "provider-switch",
                 toggle = { saveNewsProviders(providers.map { if (it.id == provider.id) it.copy(enabled = !provider.enabled) else it }, "provider-switch:${provider.name}") },
                 menu = { newsProviderActions(provider) })
-        })
+        }
+        linkColumns(providerRows)
+        // Order says which provider is asked first: held and moved (phone: dragged), saved when put down.
+        menuMovable(providerRows.map { it.first() }, providers.map { it.id }, { order, moved ->
+            saveNewsProviders(order.mapNotNull { id -> providers.firstOrNull { it.id == id } }, "provider-switch:${providers.first { it.id == moved }.name}")
+        }) { index, move ->
+            settingsReturnIndex = focusController.focusedIndex(); settingsReturnScroll = scroller.scrollY
+            newsProviderActions(providers[index], move)
+        }
 
         // Each switched-on provider's ping (time to open a connection), measured when the page opens, kept 5 minutes.
         val pageGeneration = generation
@@ -11318,7 +12370,7 @@ class MainActivity : Activity() {
         try { NewsProviders(store).save(providers); usenetPage(focus) } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
 
-    private fun newsProviderActions(provider: NewsProvider) {
+    private fun newsProviderActions(provider: NewsProvider, move: (() -> Unit)? = null) {
         val all = runCatching { NewsProviders(store).load() }.getOrDefault(emptyList())
         val index = all.indexOfFirst { it.id == provider.id }
         val focus = "setting:${provider.name}"
@@ -11335,8 +12387,7 @@ class MainActivity : Activity() {
             },
             (if (provider.enabled) getString(R.string.t_turn_off) else getString(R.string.t_turn_on)) to { saveNewsProviders(all.map { if (it.id == provider.id) it.copy(enabled = !provider.enabled) else it }, focus) },
             (if (provider.backup) getString(R.string.t_use_as_a_main_provider) else getString(R.string.t_use_as_a_backup_only)) to { saveNewsProviders(all.map { if (it.id == provider.id) it.copy(backup = !provider.backup) else it }, focus) })
-        if (index > 0) actions += getString(R.string.t_move_up_asked_earlier) to { saveNewsProviders(all.toMutableList().apply { add(index - 1, removeAt(index)) }, focus) }
-        if (index in 0 until all.lastIndex) actions += getString(R.string.t_move_down_asked_later) to { saveNewsProviders(all.toMutableList().apply { add(index + 1, removeAt(index)) }, focus) }
+        if (move != null) actions += getString(R.string.htm_move) to move
         actions += getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, provider.name)) { saveNewsProviders(all.filter { it.id != provider.id }) } }
         PovAlertBuilder(this).setTitle(provider.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -12257,6 +13308,8 @@ class MainActivity : Activity() {
             }
                 }
                 "sources" -> {
+            // How long a search goes on comes first: it applies to every source below.
+            searchSettingsRows(settingsGroup(getString(R.string.t_search), "library"))
             val scrapers = settingsGroup(getString(R.string.rg_scrapers), "library")
             val providerList = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
             settingsRow(scrapers, getString(R.string.t_source_providers), if (providerList.isEmpty()) getString(R.string.t_none_added) else getString(R.string.t_x_of_x_on, providerList.count { it.enabled }, providerList.size),
@@ -12986,7 +14039,7 @@ class MainActivity : Activity() {
             "links" -> {
             settingsRow(playback, getString(R.string.t_link_sorting), SourceSortPreferences(this).label,
                 getString(R.string.t_library_links_on_top_or_off)) {
-                SourceSortPreferences.show(this, { refreshSettings() }) { navigate { playbackPage("preferred") } }
+                navigate { linkSortingPage() }
             }
             val sortPreferences = SourceSortPreferences(this)
             settingsRow(playback, getString(R.string.t_best_per_quality), if (sortPreferences.bestPerQuality == 0) getString(R.string.t_off_all_links) else getString(R.string.t_x_per_quality, sortPreferences.bestPerQuality),
@@ -12996,34 +14049,6 @@ class MainActivity : Activity() {
                     sortPreferences.bestPerQuality = count; refreshSettings()
                 }
             }
-            val untilPrefs = SourceSearchPreferences(this)
-            val until = untilPrefs.searchUntil(sortPreferences.keepSearching)
-            settingsRow(playback, getString(R.string.t_search_goal), untilPrefs.untilLabel(until, sortPreferences.bestPerQuality),
-                getString(R.string.t_when_the_search_is_done_when) +
-                getString(R.string.t_good_links_play_at_once_suit) +
-                getString(R.string.t_time_limit_ends_is_the_default) +
-                getString(R.string.t_the_other_goals_stop_early_and)) {
-                val modes = SourceSearchPreferences.UNTIL_MODES
-                val labels = listOf(getString(R.string.t_time_limit_ends_default_wait_for),
-                    getString(R.string.t_good_links_needed_stop_once_this),
-                    getString(R.string.t_best_per_quality_is_full_stop, sortPreferences.bestPerQuality.takeIf { it > 0 } ?: "N"),
-                    getString(R.string.t_either_one_good_links_needed_or))
-                PovAlertBuilder(this).setTitle(getString(R.string.t_search_goal)).setSingleChoiceItems(labels.toTypedArray(), modes.indexOf(until)) { dialog, index ->
-                    dialog.dismiss()
-                    val mode = modes[index]
-                    untilPrefs.setSearchUntil(mode)
-                    if (mode == SourceSearchPreferences.UNTIL_BEST || mode == SourceSearchPreferences.UNTIL_EITHER) {
-                        if (sortPreferences.bestPerQuality == 0) toast(getString(R.string.t_set_best_per_quality_first_or))
-                    }
-                    if (mode == SourceSearchPreferences.UNTIL_LINKS || mode == SourceSearchPreferences.UNTIL_EITHER) {
-                        NumberStepper.show(this, getString(R.string.t_good_links_needed), getString(R.string.t_the_search_stops_once_this_many), untilPrefs.goodLinksNeeded,
-                            SourceSearchPreferences.GOOD_LINKS_RANGE, { "$it ${if (it == 1) "link" else "links"}" }) { count ->
-                            untilPrefs.goodLinksNeeded = count; refreshSettings()
-                        }
-                    }
-                    refreshSettings()
-                }.setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
             val linkRules = SourceSortPreferences(this).rules
             val preferCount = linkRules.preferWords.size + linkRules.preferPresets.size + (if (linkRules.preferPattern.isNotBlank()) 1 else 0)
             val hideCount = linkRules.hideCount(LowQualityReleases.hidden(store))
@@ -13031,12 +14056,6 @@ class MainActivity : Activity() {
             settingsRow(playback, getString(R.string.t_link_filters), getString(R.string.t_x_hide_x_prefer, hideCount, preferCount) + if (hiddenQualityCount > 0) getString(R.string.t_x_x_off, hiddenQualityCount, if (hiddenQualityCount == 1) "quality" else "qualities") else "",
                 getString(R.string.t_qualities_to_show_what_to_hide)) {
                 navigate { playbackPage("rules") }
-            }
-            val searchPreferences = SourceSearchPreferences(this)
-            val ownLimits = (SourceProviders(store).load().map { it.id } + "easynews").count { searchPreferences.ownLimit(it) > 0 }
-            settingsRow(playback, getString(R.string.t_max_search_time), searchPreferences.timeLimitLabel + if (ownLimits > 0) getString(R.string.t_x_add_on_x_own, ownLimits, if (ownLimits == 1) "" else "s") else "",
-                getString(R.string.t_how_long_the_search_waits_for)) {
-                navigate { maxSearchTimePage() }
             }
             val badgeStyle = BadgeStyle.current(this)
             settingsRow(playback, getString(R.string.t_badge_style), badgeStyle.label, getString(R.string.t_how_the_quality_hdr_audio_and, badgeStyle.description)) { chooseBadgeStyle() }
@@ -13322,6 +14341,7 @@ class MainActivity : Activity() {
                 margin(-1, -2, top = 6).apply { leftMargin = dp(10); rightMargin = dp(10) })
             gridRows(card, tiles, tileColumns())
         }
+        val groupRows = ArrayList<View>()
         if (trusted) groups.forEachIndexed { index, group ->
             settingsDivider(card)
             val row = toggleRow(if (trusted) "${index + 1}.  $group" else group, getString(R.string.t_x_to_move_or_remove, hold), rules.groupOn(set, group)) { on ->
@@ -13330,17 +14350,17 @@ class MainActivity : Activity() {
                     current.copy(disabledGroups = current.disabledGroups + (id to off))
                 }
             }
-            row.setOnLongClickListener {
-                val actions = listOfNotNull(
-                    (getString(R.string.t_move_up) to { saveList(groups.toMutableList().apply { add(index - 1, removeAt(index)) }) }).takeIf { index > 0 },
-                    (getString(R.string.t_move_down) to { saveList(groups.toMutableList().apply { add(index + 1, removeAt(index)) }) }).takeIf { index < groups.lastIndex },
-                    (getString(R.string.t_remove) to { saveList(groups.filterIndexed { position, _ -> position != index }) }),
-                )
-                PovAlertBuilder(this).setTitle(group).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
-                    .setNegativeButton(getString(R.string.t_cancel), null).show()
-                true
-            }
-            card.addView(row, margin(-1, -2))
+            card.addView(row, margin(-1, -2)); groupRows += row
+        }
+        // Best first: a group is held and moved (phone: dragged); its menu keeps Remove.
+        if (trusted) menuMovable(groupRows, groups.indices.map(Int::toString), { order, _ -> saveList(order.map { groups[it.toInt()] }) }) { index, move ->
+            val group = groups[index]
+            val actions = listOfNotNull(
+                (getString(R.string.htm_move) to move).takeIf { move != null },
+                (getString(R.string.t_remove) to { saveList(groups.filterIndexed { position, _ -> position != index }) }),
+            )
+            PovAlertBuilder(this).setTitle(group).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second?.invoke() }
+                .setNegativeButton(getString(R.string.t_cancel), null).show()
         }
         settingsRow(card, getString(R.string.t_add_a_group), "", getString(R.string.t_one_release_group_name_as_it)) {
             inputSetting(getString(R.string.t_add_a_group_to_x, set.label), getString(R.string.t_e_g_flux), "") { value ->
@@ -13401,7 +14421,7 @@ class MainActivity : Activity() {
         val more = settingsGroup(getString(R.string.t_more_rules), null)
         settingsToggle(more, getString(R.string.t_use_prefer), getString(R.string.t_switch_off_to_keep_the_prefer), sort.preferredFirst) { on -> sort.preferredFirst = on }
         settingsRow(more, getString(R.string.t_link_sorting), sort.label, getString(R.string.t_where_preferred_sits_among_library_language)) {
-            SourceSortPreferences.show(this, { refreshSettings() })
+            navigate { linkSortingPage() }
         }
         // The switches that are on, best first; a link matching more of the top ones ranks higher.
         fun preferName(id: String) = preferLabels[id] ?: id
@@ -13436,21 +14456,28 @@ class MainActivity : Activity() {
         patternRow(more, getString(R.string.t_hide_pattern), rules.hidePattern) { value -> change { it.copy(hidePattern = value) } }
     }
 
-    /** One row per word (OK opens Edit / Move up / Move down / Remove), then "Add a …". */
+    /** One row per word (OK opens Edit / Move / Remove; held, it moves), then "Add a …". */
     private fun wordRows(card: LinearLayout, words: List<String>, noun: String, example: String, save: (List<String>) -> Unit) {
         fun clean(list: List<String>) = list.map(String::trim).filter(String::isNotBlank).distinctBy { it.lowercase() }.take(LinkRules.MAX_WORDS)
+        val wordRows = ArrayList<View>()
+        fun wordMenu(index: Int, move: (() -> Unit)?) {
+            val word = words[index]
+            val actions = listOfNotNull(
+                (getString(R.string.t_edit) to { inputSetting(getString(R.string.t_edit_x, noun), "e.g. $example", word) { value -> save(clean(words.toMutableList().apply { set(index, value) })); refreshSettings() } }),
+                (getString(R.string.htm_move) to move).takeIf { move != null },
+                (getString(R.string.t_remove) to { save(words.filterIndexed { position, _ -> position != index }); refreshSettings() }),
+            )
+            PovAlertBuilder(this).setTitle(word).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second?.invoke() }
+                .setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        val moveWord = { index: Int -> HoldToMove.start(wordRows, words.indices.map(Int::toString), index, { order, _ -> save(order.map { words[it.toInt()] }); refreshSettings() }) }
         words.forEachIndexed { index, word ->
             settingsRow(card, "${index + 1}.  $word", "", "") {
-                val actions = listOfNotNull(
-                    (getString(R.string.t_edit) to { inputSetting(getString(R.string.t_edit_x, noun), "e.g. $example", word) { value -> save(clean(words.toMutableList().apply { set(index, value) })); refreshSettings() } }),
-                    (getString(R.string.t_move_up) to { save(words.toMutableList().apply { add(index - 1, removeAt(index)) }); refreshSettings() }).takeIf { index > 0 },
-                    (getString(R.string.t_move_down) to { save(words.toMutableList().apply { add(index + 1, removeAt(index)) }); refreshSettings() }).takeIf { index < words.lastIndex },
-                    (getString(R.string.t_remove) to { save(words.filterIndexed { position, _ -> position != index }); refreshSettings() }),
-                )
-                PovAlertBuilder(this).setTitle(word).setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
-                    .setNegativeButton(getString(R.string.t_cancel), null).show()
+                wordMenu(index, { moveWord(index) }.takeIf { DeviceLayout.tv && words.size > 1 })
             }
+            wordRows += card.getChildAt(card.childCount - 1)
         }
+        if (words.size > 1) menuMovable(wordRows, words.indices.map(Int::toString), { order, _ -> save(order.map { words[it.toInt()] }); refreshSettings() }) { index, move -> wordMenu(index, move) }
         if (words.size < LinkRules.MAX_WORDS) settingsRow(card, getString(R.string.t_add_a_x, noun), "", getString(R.string.t_one_word_or_phrase_per_field, example, example, example)) {
             inputSetting(getString(R.string.t_add_a_x, noun), "e.g. $example", "") { value -> save(clean(words + value)); refreshSettings() }
         }
@@ -13958,6 +14985,82 @@ class MainActivity : Activity() {
         card.addView(all, margin(-1, -2))
     }
 
+    /**
+     * Link sorting as its own page (from Settings): every rule with room for its whole description, held to move,
+     * the P2P and Plunder line when either is in use, and Reset. The links page keeps the quick box.
+     */
+    private fun linkSortingPage() {
+        current = { linkSortingPage() }
+        destination = "settings"; refreshNavigation()
+        page(getString(R.string.t_link_sorting), getString(R.string.sort_page_intro))
+        val card = settingsGroup(getString(R.string.sort_rules), "library")
+        val editor = SourceSortPreferences.editor(this, { navigate { playbackPage("preferred") } }, {}, {})
+        card.addView(editor.view, margin(-1, -2))
+        val more = settingsGroup(getString(R.string.t_reset_to_default), null, heading = false)
+        settingsRow(more, getString(R.string.t_reset_to_default), "", getString(R.string.sort_reset_hint)) { editor.reset() }
+        focusAfterRender(generation)
+    }
+
+    /**
+     * Rows that already open a menu when held: on the phone a hold drags the row (letting go without moving opens
+     * [menu] as before); on TV the hold opens [menu], whose "Move" item (the function [menu] gets) lifts the row.
+     */
+    private fun menuMovable(rows: List<View>, keys: List<String>, onDrop: (order: List<String>, moved: String) -> Unit, menu: (index: Int, move: (() -> Unit)?) -> Unit) {
+        rows.forEachIndexed { index, row ->
+            val move = { HoldToMove.start(rows, keys, index, onDrop) }.takeIf { DeviceLayout.tv && rows.size > 1 }
+            row.setOnLongClickListener { view ->
+                if (!DeviceLayout.tv && view.isInTouchMode && rows.size > 1) HoldToMove.start(rows, keys, index, onDrop, view) { menu(index, null) }
+                else menu(index, move)
+                true
+            }
+        }
+    }
+
+    /** The one line under a list's title saying its rows can be held and moved. */
+    private fun moveHint(card: LinearLayout) {
+        card.addView(text(getString(if (DeviceLayout.tv) R.string.htm_hint_tv else R.string.htm_hint_phone), 11, muted),
+            margin(-1, -2, bottom = 6).apply { leftMargin = dp(14); rightMargin = dp(14) })
+    }
+
+    /** Search goal and Max search time: how long a title's link search goes on (Sources tab, above Scrapers). */
+    private fun searchSettingsRows(card: LinearLayout) {
+        val sortPreferences = SourceSortPreferences(this)
+        val untilPrefs = SourceSearchPreferences(this)
+        val until = untilPrefs.searchUntil(sortPreferences.keepSearching)
+        settingsRow(card, getString(R.string.t_search_goal), untilPrefs.untilLabel(until, sortPreferences.bestPerQuality),
+            getString(R.string.t_when_the_search_is_done_when) +
+            getString(R.string.t_good_links_play_at_once_suit) +
+            getString(R.string.t_time_limit_ends_is_the_default) +
+            getString(R.string.t_the_other_goals_stop_early_and)) {
+            val modes = SourceSearchPreferences.UNTIL_MODES
+            val labels = listOf(getString(R.string.t_time_limit_ends_default_wait_for),
+                getString(R.string.t_good_links_needed_stop_once_this),
+                getString(R.string.t_best_per_quality_is_full_stop, sortPreferences.bestPerQuality.takeIf { it > 0 } ?: "N"),
+                getString(R.string.t_either_one_good_links_needed_or))
+            PovAlertBuilder(this).setTitle(getString(R.string.t_search_goal)).setSingleChoiceItems(labels.toTypedArray(), modes.indexOf(until)) { dialog, index ->
+                dialog.dismiss()
+                val mode = modes[index]
+                untilPrefs.setSearchUntil(mode)
+                if (mode == SourceSearchPreferences.UNTIL_BEST || mode == SourceSearchPreferences.UNTIL_EITHER) {
+                    if (sortPreferences.bestPerQuality == 0) toast(getString(R.string.t_set_best_per_quality_first_or))
+                }
+                if (mode == SourceSearchPreferences.UNTIL_LINKS || mode == SourceSearchPreferences.UNTIL_EITHER) {
+                    NumberStepper.show(this, getString(R.string.t_good_links_needed), getString(R.string.t_the_search_stops_once_this_many), untilPrefs.goodLinksNeeded,
+                        SourceSearchPreferences.GOOD_LINKS_RANGE, { "$it ${if (it == 1) "link" else "links"}" }) { count ->
+                        untilPrefs.goodLinksNeeded = count; refreshSettings()
+                    }
+                }
+                refreshSettings()
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        val searchPreferences = SourceSearchPreferences(this)
+        val ownLimits = (SourceProviders(store).load().map { it.id } + "easynews").count { searchPreferences.ownLimit(it) > 0 }
+        settingsRow(card, getString(R.string.t_max_search_time), searchPreferences.timeLimitLabel + if (ownLimits > 0) getString(R.string.t_x_add_on_x_own, ownLimits, if (ownLimits == 1) "" else "s") else "",
+            getString(R.string.t_how_long_the_search_waits_for)) {
+            navigate { maxSearchTimePage() }
+        }
+    }
+
     private fun sourceProvidersPage(focusTag: String? = null) {
         val keepScroll = scroller.scrollY
         current = { sourceProvidersPage() }
@@ -13966,7 +15069,10 @@ class MainActivity : Activity() {
         val config = SourceProviders(store)
         val providers = try { config.load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
         val list = settingsGroup(getString(R.string.t_providers), "library")
+        // Adding comes first, so a long list of add-ons never pushes it out of reach.
+        settingsRow(list, "+  " + getString(R.string.t_add_source_provider), "", getString(R.string.t_paste_an_https_stremio_add_on)) { editSourceProvider(null) }
         if (providers.size > 1) {
+            settingsDivider(list)
             // Every add-on on or off in one press, instead of one by one.
             allOnOff(list, providers.count { it.enabled }, providers.size, "providers-all") { enabled ->
                 try {
@@ -13977,9 +15083,11 @@ class MainActivity : Activity() {
             }
         }
         val columns = mutableListOf<List<View?>>()
+        val providerRows = ArrayList<View>()
+        if (providers.size > 1) moveHint(list)
         providers.forEachIndexed { index, provider ->
             settingsDivider(list)
-            val controls = arrayOfNulls<View>(4)
+            val controls = arrayOfNulls<View>(2)
             val on = provider.enabled
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)) }
             val copy = column()
@@ -14001,22 +15109,21 @@ class MainActivity : Activity() {
             fun save(updated: List<SourceProvider>, tagName: String) {
                 try { config.save(updated); sourceProvidersPage("$tagName:${provider.id}") } catch (error: Exception) { toast(uiErrorMessage(error)) }
             }
-            control("▲", "provider-up", getString(R.string.t_move_x_up, provider.name), 46, index > 0) {
-                save(providers.toMutableList().apply { add(index - 1, removeAt(index)) }, "provider-up")
-            }
-            control("▼", "provider-down", getString(R.string.t_move_x_down, provider.name), 46, index < providers.lastIndex) {
-                save(providers.toMutableList().apply { add(index + 1, removeAt(index)) }, "provider-down")
-            }
             control(if (on) getString(R.string.t_on) else getString(R.string.t_off), "provider-on", "${provider.name} · ${if (on) "On" else "Off"}", 56) {
                 save(providers.map { if (it.id == provider.id) it.copy(enabled = !on) else it }, "provider-on")
             }
             control(getString(R.string.t_manage_2), "provider-manage", getString(R.string.t_manage_x, provider.name), 84) { sourceProviderActions(provider) }
-            list.addView(line, margin(-1, -2))
+            list.addView(line, margin(-1, -2)); providerRows += line
             columns += controls.toList()
         }
         linkColumns(columns)
-        settingsRow(list, getString(R.string.t_add_source_provider), "", getString(R.string.t_paste_an_https_stremio_add_on)) { editSourceProvider(null) }
+        // Hold a provider (OK on TV, a long press on the phone) and move it; saved when it is put down.
+        HoldToMove.attach(providerRows, providers.map { it.id }, { order, moved ->
+            try { config.save(order.mapNotNull { id -> providers.firstOrNull { it.id == id } }); sourceProvidersPage("provider-on:$moved") }
+            catch (error: Exception) { toast(uiErrorMessage(error)) }
+        })
         val iptvGroup = settingsGroup(getString(R.string.iptv_title), "library")
+        settingsRow(iptvGroup, "+  " + getString(R.string.iptv_add), "", getString(R.string.iptv_add_hint)) { navigate { iptvEditPage(null) } }
         val iptvColumns = mutableListOf<List<View?>>()
         IptvAccounts(store).load().forEach { account ->
             settingsDivider(iptvGroup)
@@ -14042,7 +15149,6 @@ class MainActivity : Activity() {
             iptvColumns += listOf(toggle, edit)
         }
         linkColumns(iptvColumns)
-        settingsRow(iptvGroup, getString(R.string.iptv_add), "", getString(R.string.iptv_add_hint)) { navigate { iptvEditPage(null) } }
         // Some providers are strict about connections: off, films show only what the provider's details say.
         settingsToggle(iptvGroup, getString(R.string.iptv_read_files), getString(R.string.iptv_read_files_hint), store.get(IptvAccounts.READ_FILES) != "false") { on ->
             store.put(IptvAccounts.READ_FILES, if (on) "true" else "false")
@@ -15362,13 +16468,21 @@ class MainActivity : Activity() {
     /** [cleanLogo]: a channel logo, whose flat white or black square is made see-through ([LogoCleanup]). */
     private fun image(view: ImageView, address: String, keep: Boolean = false, feature: Boolean = false, cleanLogo: Boolean = false, loaded: ((Boolean) -> Unit)? = null) {
         val backdrop = flix && ::backdropArt.isInitialized && view === backdropArt
-        if (!address.startsWith("https://") && !address.startsWith("http://")) {
+        // Not a web address, or one that answered "not found" before (a title with no logo or background there): no
+        // picture, at once, instead of asking again each time it is shown.
+        if (!address.startsWith("https://") && !address.startsWith("http://") || address in missingArt) {
             if (DeviceLayout.tv && backdrop) resetBackdrop()
+            if (address in missingArt && !backdrop && !keep) view.setImageDrawable(null)
             loaded?.invoke(false)
             return
         }
         // Only versions of the same title's picture may blend, including on a synchronous cache hit.
-        if (DeviceLayout.tv && backdrop && view.tag != address) resetBackdrop()
+        // Home's feature backdrop cross-fades from the last title only when the new picture is already in memory; one that
+        // still has to load starts from a cleared layer, so the last title's art never sits beside the new title.
+        if (DeviceLayout.tv && backdrop && view.tag != address) {
+            val inMemory = feature && isHome && heroBackdrop.layoutParams.width > 0 && bitmapCache.get("backdrop-corner:$address") != null
+            if (!inMemory) resetBackdrop()
+        }
         val request = if (backdrop) ++backdropRequest else 0L
         if (view.tag != address && !keep && !backdrop) view.setImageDrawable(null)
         view.tag = address
@@ -15377,6 +16491,10 @@ class MainActivity : Activity() {
         val key = if (corner) "backdrop-corner:$address" else if (backdrop) "backdrop:$address" else if (cleanLogo) "logo:$address" else address
         fun show(bitmap: Bitmap, async: Boolean = false) {
             if (feature && DeviceLayout.tv && isHome) heroArtShown.put(key, true)
+            if (PerfLog.on) {
+                if (isHome && !backdrop && !feature) PerfLog.homePoster()
+                if (backdrop && !corner) PerfLog.since("title-art")?.let { ms -> PerfLog.clear("title-art"); PerfLog.i { "title: backdrop on screen $ms ms after open" } }
+            }
             val previous = (view.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) } ?: view.drawable
             if (backdrop && feature && previous != null) {
                 // Home's backdrop: the old picture fades out while the new one fades in, quickly.
@@ -15407,17 +16525,18 @@ class MainActivity : Activity() {
             val cacheKey = if (exact) "$key|${slotWidth}x$slotHeight" else key
             fun currentRequest() = if (backdrop) request == backdropRequest else view.tag == address
             fun wanted() = !isDestroyed && currentRequest() && (!managed || artworkTrimmer.wanted(view))
-            bitmapCache.get(cacheKey)?.let { show(it); loaded?.invoke(true); return }
+            bitmapCache.get(cacheKey)?.let { PerfLog.artHit(); show(it); loaded?.invoke(true); return }
             // Home's corner art has lighter shading than a details page needs; dim it until the right version is ready.
             if (backdrop && !corner && (view.getTag(R.id.pov_backdrop_key) as? String)?.startsWith("backdrop-corner:") == true) view.alpha = 0.4f
             // Decode only as large as the slot: cards at their size, feature art ~360dp, the backdrop at 1280px.
             val target = when { backdrop -> BACKDROP_WIDTH; exact -> slotWidth!!; feature || view.width >= dp(350) -> dp(360); else -> dp(200) }
+            val queuedAt = android.os.SystemClock.elapsedRealtime()
             val load = Runnable {
                 try {
                     if (!currentRequest()) return@Runnable
                     bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached, async = true); loaded?.invoke(true) } }; return@Runnable }
                     // A logo keeps its whole shape (no cover crop), then loses its flat background.
-                    val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0)
+                    val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0, queuedAt)
                         ?.takeUnless { cleanLogo && LogoCleanup.blank(it) }
                         ?.let { if (backdrop) shadedBackdrop(it, corner) else if (cleanLogo) LogoCleanup.clean(it) else it }
                     if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap, async = true); loaded?.invoke(true) } } }
@@ -15433,8 +16552,20 @@ class MainActivity : Activity() {
     }
 
     /** [coverHeight] > 0: scale to exactly cover a [targetWidth] × [coverHeight] card (center-crop) instead of halving steps. */
-    private fun fetchBitmap(address: String, targetWidth: Int, coverHeight: Int = 0): Bitmap? {
-        val bytes = ArtworkClient.bytes(address)
+    private fun fetchBitmap(address: String, targetWidth: Int, coverHeight: Int = 0, queuedAt: Long = 0L): Bitmap? {
+        val began = android.os.SystemClock.elapsedRealtime()
+        val bytes = try { ArtworkClient.bytes(address) } catch (error: Exception) {
+            val reason = when (error) {
+                is java.net.SocketTimeoutException -> "timeout"
+                is java.net.UnknownHostException -> "no DNS"
+                is java.io.FileNotFoundException -> "HTTP 404"
+                else -> error.message?.let { Regex("\\b[1-5]\\d\\d\\b").find(it)?.value?.let { code -> "HTTP $code" } } ?: error.javaClass.simpleName
+            }
+            if (reason == "HTTP 404" && missingArt.size < 2_000) missingArt += address
+            PerfLog.artFailed(runCatching { java.net.URI(address).host }.getOrNull().orEmpty(), reason)
+            throw error
+        }
+        val fetched = android.os.SystemClock.elapsedRealtime()
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         var sample = 1
@@ -15458,6 +16589,9 @@ class MainActivity : Activity() {
         }
         // Starts the texture upload on a render worker so the first draw does not stall a scroll frame.
         bitmap?.prepareToDraw()
+        if (bitmap == null) PerfLog.artFailed(runCatching { java.net.URI(address).host }.getOrNull().orEmpty(), "not a picture (${bytes.size} bytes)")
+        else PerfLog.artLoaded(if (queuedAt > 0) began - queuedAt else 0, fetched - began, android.os.SystemClock.elapsedRealtime() - fetched, bytes.size, bitmap.byteCount,
+            runCatching { java.net.URI(address).host }.getOrNull().orEmpty())
         return bitmap
     }
 
@@ -15517,7 +16651,8 @@ class MainActivity : Activity() {
             val target = when (posterQuality) {
                 "fast" -> if (wide) 300 else 185
                 "sharp" -> if (wide) 1280 else 780
-                else -> if (wide) 780 else 500
+                // Cards are ~300 px wide on a TV: 342 is TMDB's nearest size (500 decoded twice the pixels for nothing).
+                else -> if (wide) 780 else 342
             }
             if (width != null && (width > target || (posterQuality == "sharp" && width < target))) address.replaceFirst("/t/p/$size/", "/t/p/w$target/") else address
         }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="htm_moving">Verplaatsen. Omhoog of omlaag om te verplaatsen, OK om neer te zetten.</string>
+    <string name="htm_hint_tv">Houd OK ingedrukt op een rij om die te verplaatsen.</string>
+    <string name="htm_hint_phone">Houd een rij ingedrukt en sleep hem.</string>
+    <string name="htm_move">Verplaatsen</string>
+</resources>

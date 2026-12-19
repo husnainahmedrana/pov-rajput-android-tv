@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="htm_moving">Moving. Up or down to move, OK to put it down.</string>
+    <string name="htm_hint_tv">Hold OK on a row to move it.</string>
+    <string name="htm_hint_phone">Press and hold a row, then drag it.</string>
+    <string name="htm_move">Move</string>
+</resources>

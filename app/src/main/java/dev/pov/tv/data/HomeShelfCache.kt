@@ -45,7 +45,9 @@ internal class HomeShelfCache(private val file: File, private val now: () -> Lon
     }
 
     companion object {
-        const val MAX_AGE_MS = 6 * 60 * 60 * 1000L
+        // Days, not hours: after a night or a working day Home still opens at once from these rows (instead of
+        // ~2.5 s of catalogs plus ~1 s drawing on a TV), and the fresh rows replace them a few seconds later.
+        const val MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000L
 
         /** Same titles in the same order: a refresh that changes nothing visible is not redrawn. */
         fun sameRows(a: List<CatalogApi.HomeShelf>, b: List<CatalogApi.HomeShelf>) =

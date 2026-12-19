@@ -140,65 +140,63 @@ internal class SourceSortPreferences(private val context: Context) {
                 { preferences.sourceOrder }, SourceOrigins::name, { preferences.sourceOrder = it }, closed)
         }
 
-        /** A list moved with ▲ and ▼ (Source order, Prefer order): [read] and [save] the order, [closed] says whether it changed. */
+        /** A list put in order by holding a row and moving it (Source order, Prefer order): [read] and [save] the order, [closed] says whether it changed. */
         fun showOrder(context: Context, title: String, hint: String, read: () -> List<String>, name: (String) -> String,
                       save: (List<String>) -> Unit, closed: (Boolean) -> Unit) {
             val density = context.resources.displayMetrics.density
             fun dp(value: Int) = (value * density).roundToInt()
             val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(6), dp(20), dp(4)) }
             var changed = false
-            fun button(label: String, tagName: String, enabled: Boolean, action: () -> Unit) = TextView(context).apply {
-                text = label; tag = tagName; gravity = Gravity.CENTER; includeFontPadding = false
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                // One line that shrinks to fit: long translations ("Disattivato", "Bearbeiten") stay inside the button.
-                setPadding(dp(8), 0, dp(8), 0); minWidth = dp(46); maxLines = 1
-                setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
-                isFocusable = enabled; isFocusableInTouchMode = DeviceLayout.tv; isClickable = enabled; alpha = if (enabled) 1f else 0.3f
-                fun paint(focused: Boolean) {
-                    background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(if (focused) Color.WHITE else 0x33FFFFFF) }
-                    setTextColor(if (focused) Color.BLACK else Color.WHITE)
-                }
-                paint(false); setOnFocusChangeListener { _, focused -> paint(focused) }
-                setOnClickListener { if (enabled) action() }
-            }
             lateinit var render: (String?) -> Unit
             render = { focus ->
+                HoldToMove.drop()
                 list.removeAllViews()
                 list.addView(TextView(context).apply {
-                    text = hint
+                    text = hint + "\n" + if (DeviceLayout.tv) L10n.tr(R.string.htm_hint_tv, "Hold OK on a row to move it.") else L10n.tr(R.string.htm_hint_phone, "Press and hold a row, then drag it.")
                     setTextColor(0xFF9AA3B2.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
                 val order = read()
-                order.forEachIndexed { index, id ->
-                    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(5), 0, dp(5)) }
-                    row.addView(TextView(context).apply {
-                        text = "${index + 1}.  ${name(id)}"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                        typeface = Typeface.create("sans-serif", Typeface.BOLD)
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    fun move(step: Int) {
-                        save(order.toMutableList().apply { add(index + step, removeAt(index)) }); changed = true
-                        render(if (step < 0) "up:$id" else "down:$id")
-                    }
-                    row.addView(button("▲", "up:$id", index > 0) { move(-1) }, LinearLayout.LayoutParams(dp(46), dp(40)).apply { leftMargin = dp(8) })
-                    row.addView(button("▼", "down:$id", index < order.lastIndex) { move(1) }, LinearLayout.LayoutParams(dp(46), dp(40)).apply { leftMargin = dp(6) })
-                    list.addView(row)
+                val rows = order.mapIndexed { index, id ->
+                    // The row itself is what is held and moved (it has no buttons).
+                    LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10))
+                        tag = "row:$id"; isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
+                        val label = TextView(context).apply {
+                            text = "${index + 1}.  ${name(id)}"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                        }
+                        addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+                        fun paint(focused: Boolean) {
+                            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(if (focused) Color.WHITE else 0x14FFFFFF) }
+                            label.setTextColor(if (focused) Color.BLACK else Color.WHITE)
+                        }
+                        paint(false); setOnFocusChangeListener { _, focused -> paint(focused) }
+                    }.also { row -> list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }) }
                 }
-                // Focus follows the moved source; at the top or bottom the other arrow takes it.
+                HoldToMove.attach(rows, order, { moved, id -> save(moved); changed = true; render("row:$id") }) { emptyList() }
                 list.post {
                     val id = focus?.substringAfter(':') ?: order.firstOrNull() ?: return@post
-                    listOfNotNull(focus, "down:$id", "up:$id").firstNotNullOfOrNull { tag -> list.findViewWithTag<View>(tag)?.takeIf { it.isFocusable } }?.requestFocus()
+                    list.findViewWithTag<View>("row:$id")?.requestFocus()
                 }
             }
             render(null)
             val created = PovAlertBuilder(context).setTitle(title)
                 .setView(MaxHeightScrollView(context, MaxHeightScrollView.dialogListHeight(context)).apply { addView(list) })
                 .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).create()
-            created.setOnDismissListener { closed(changed) }
+            created.setOnKeyListener { _, _, event -> HoldToMove.handle(event) }
+            created.setOnDismissListener { HoldToMove.drop(); closed(changed) }
             created.show()
             created.window?.setLayout(minOf(dp(560), context.resources.displayMetrics.widthPixels - dp(32)), android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
-        fun show(context: Context, changed: () -> Unit, editPreferred: (() -> Unit)? = null) {
+        /** Link sorting's rules list, shared by the box (links page) and the full page (Settings). */
+        class RulesEditor(val view: LinearLayout, val render: (String?) -> Unit, val reset: () -> Unit)
+
+        /**
+         * The rules: each with its direction (and Edit), held to move. [leave] closes what holds the editor before
+         * Preferred's own page opens; [onChange] is told of every change.
+         */
+        fun editor(context: Context, editPreferred: (() -> Unit)?, leave: () -> Unit, onChange: () -> Unit): RulesEditor {
             val preferences = SourceSortPreferences(context)
             val density = context.resources.displayMetrics.density
             fun dp(value: Int) = (value * density).roundToInt()
@@ -206,9 +204,7 @@ internal class SourceSortPreferences(private val context: Context) {
             val languageSummary = listOfNotNull(audio.takeIf { it.isNotEmpty() }?.let { "${languageName(it)} audio" },
                 subtitle.takeIf { it.isNotEmpty() }?.let { "${languageName(it)} subtitles" }).joinToString(", ").ifEmpty { L10n.tr(R.string.t_set_an_audio_or_subtitle_language, "set an audio or subtitle language in Settings") }
             fun name(key: String) = when (key) { SourceSortOrder.LIBRARY -> L10n.tr(R.string.t_library, "Library"); SourceSortOrder.LANGUAGE -> L10n.tr(R.string.t_language, "Language"); SourceSortOrder.PREFERRED -> L10n.tr(R.string.t_preferred, "Preferred"); SourceSortOrder.QUALITY -> L10n.tr(R.string.t_quality, "Quality"); SourceSortOrder.AGE -> L10n.tr(R.string.t_age, "NZB age"); SourceSortOrder.GRABS -> L10n.tr(R.string.gs_grabs, "Grabs"); SourceSortOrder.SOURCE -> L10n.tr(R.string.t_source, "Source"); else -> L10n.tr(R.string.t_file_size, "File size") }
-            var dialog: AlertDialog? = null
             val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(6), dp(20), dp(4)) }
-            var modified = false
 
             fun button(label: String, tagName: String, enabled: Boolean, action: () -> Unit) = TextView(context).apply {
                 text = label; tag = tagName; gravity = Gravity.CENTER; includeFontPadding = false
@@ -225,10 +221,17 @@ internal class SourceSortPreferences(private val context: Context) {
                 setOnClickListener { if (enabled) action() }
             }
 
+            val seedersInUse = seedersInUse(context)
             lateinit var render: (String?) -> Unit
             render = { focus ->
+                HoldToMove.drop()
                 list.removeAllViews()
                 val order = preferences.order
+                list.addView(TextView(context).apply {
+                    text = if (DeviceLayout.tv) L10n.tr(R.string.htm_hint_tv, "Hold OK on a row to move it.") else L10n.tr(R.string.htm_hint_phone, "Press and hold a row, then drag it.")
+                    setTextColor(0xFF9AA3B2.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+                val ruleRows = ArrayList<View>()
                 order.priority.forEachIndexed { index, key ->
                     // Phone: the name and its line on top, the buttons in a row underneath, so nothing gets squeezed.
                     val phone = DeviceLayout.phone
@@ -272,46 +275,77 @@ internal class SourceSortPreferences(private val context: Context) {
                             SourceSortOrder.SOURCE -> preferences.sourceFirst = !preferences.sourceFirst
                             else -> preferences.order = preferences.order.copy(sizeAscending = !order.sizeAscending)
                         }
-                        modified = true; render("way:$key")
+                        onChange(); render("way:$key")
                     }, if (phone) LinearLayout.LayoutParams(0, dp(40), 1f) else LinearLayout.LayoutParams(dp(if (withEdit) WAY_WIDTH - 8 - EDIT_WIDTH else WAY_WIDTH), dp(40)).apply { leftMargin = dp(8) })
                     if (withEdit) controls.addView(button(L10n.tr(R.string.t_edit, "Edit"), "edit:$key", true) {
                         // Source: its own small list (TorBox, Easynews, Usenet...) over this one; Link sorting stays open.
                         if (key == SourceSortOrder.SOURCE) showSourceOrder(context) { changedOrder ->
-                            if (changedOrder) { if (!preferences.sourceFirst) preferences.sourceFirst = true; modified = true }
+                            if (changedOrder) { if (!preferences.sourceFirst) preferences.sourceFirst = true; onChange() }
                             render("edit:$key")
-                        } else { dialog?.dismiss(); editPreferred?.invoke() }
+                        } else { leave(); editPreferred?.invoke() }
                     }, LinearLayout.LayoutParams(dp(EDIT_WIDTH), dp(40)).apply { leftMargin = dp(8) })
-                    fun move(step: Int) {
-                        val keys = order.priority.toMutableList(); keys.add(index + step, keys.removeAt(index))
-                        preferences.order = preferences.order.copy(priority = keys); modified = true
-                        render(if (step < 0) "up:$key" else "down:$key")
-                    }
-                    controls.addView(button("▲", "up:$key", index > 0) { move(-1) }, LinearLayout.LayoutParams(dp(46), dp(40)).apply { leftMargin = dp(8) })
-                    controls.addView(button("▼", "down:$key", index < order.priority.lastIndex) { move(1) }, LinearLayout.LayoutParams(dp(46), dp(40)).apply { leftMargin = dp(6) })
                     if (phone) row.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-                    list.addView(row)
+                    list.addView(row); ruleRows += row
                 }
+                // Hold a rule (OK on TV, a long press on the phone) and move it; the list is saved when it is put down.
+                HoldToMove.attach(ruleRows, order.priority, { keys, moved ->
+                    preferences.order = preferences.order.copy(priority = keys); onChange(); render("way:$moved")
+                })
+                seederNote(seedersInUse, preferences)?.let { note -> list.addView(TextView(context).apply {
+                    text = note; setTextColor(0xFF9AA3B2.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }) }
                 list.addView(TextView(context).apply {
                     text = L10n.tr(R.string.t_result_x, "Result: %1\$s", preferences.label); setTextColor(0xFFCFD5DE.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
                 // Focus follows the row that moved; at the top or bottom its ▲ or ▼ is off, so the other one takes it.
                 if (focus != null) list.post {
                     val key = focus.substringAfter(':')
-                    listOf(focus, "down:$key", "up:$key", "way:$key", "edit:$key").firstNotNullOfOrNull { tag -> list.findViewWithTag<View>(tag)?.takeIf { it.isFocusable } }?.requestFocus()
+                    listOf(focus, "way:$key", "edit:$key").firstNotNullOfOrNull { tag -> list.findViewWithTag<View>(tag)?.takeIf { it.isFocusable } }?.requestFocus()
                 }
             }
             render(null)
+            return RulesEditor(list, render) {
+                // Back to the default: library, language, then quality (highest first), then size (largest first).
+                preferences.order = SourceSortOrder(); preferences.languageFirst = true; preferences.libraryFirst = true; preferences.preferredFirst = true
+                preferences.sourceFirst = false; preferences.sourceOrder = emptyList(); onChange()
+                render("way:${SourceSortOrder.LIBRARY}")
+            }
+        }
+
+        /**
+         * The line about P2P and Plunder links, which go by seeders whatever the rules say (language first when its
+         * sorting is on); null when neither is in use.
+         */
+        fun seederNote(inUse: Boolean, preferences: SourceSortPreferences): String? {
+            if (!inUse) return null
+            return if (preferences.languages != null) L10n.tr(R.string.sort_seeders_language, "P2P and Plunder: your language first (5+ seeders), then most seeders.")
+                else L10n.tr(R.string.sort_seeders_only, "P2P and Plunder links are ordered by most seeders.")
+        }
+
+        /** Whether P2P is on or a Plunder add-on is installed (their links go by seeders). */
+        fun seedersInUse(context: Context): Boolean = runCatching {
+            val store = dev.pov.tv.data.SecureStore(context)
+            dev.pov.tv.data.P2p.enabled(store) ||
+                dev.pov.tv.data.SourceProviders(store).load().any { dev.pov.tv.data.AddonBadges.of(it.address, it.name) == dev.pov.tv.data.AddonBadges.PLUNDER }
+        }.getOrDefault(false)
+
+        fun show(context: Context, changed: () -> Unit, editPreferred: (() -> Unit)? = null) {
+            val density = context.resources.displayMetrics.density
+            fun dp(value: Int) = (value * density).roundToInt()
+            var dialog: AlertDialog? = null
+            var modified = false
+            val editor = editor(context, editPreferred, { dialog?.dismiss() }) { modified = true }
+            val list = editor.view
+            val preferences = SourceSortPreferences(context)
             val created = PovAlertBuilder(context).setTitle(L10n.tr(R.string.t_link_sorting, "Link sorting")).setView(MaxHeightScrollView(context, MaxHeightScrollView.dialogListHeight(context)).apply { addView(list) })
                 .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).setNeutralButton(L10n.tr(R.string.t_reset_to_default, "Reset to default"), null).create()
             dialog = created
-            created.setOnDismissListener { if (modified) changed() }
+            // A lifted rule takes the keys first; closing the box puts it down.
+            created.setOnKeyListener { _, _, event -> HoldToMove.handle(event) }
+            created.setOnDismissListener { HoldToMove.drop(); if (modified) changed() }
             created.show()
             // Back to the default: library, language, then quality (highest first), then size (largest first).
-            created.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener {
-                preferences.order = SourceSortOrder(); preferences.languageFirst = true; preferences.libraryFirst = true; preferences.preferredFirst = true
-                preferences.sourceFirst = false; preferences.sourceOrder = emptyList(); modified = true
-                render("way:${SourceSortOrder.LIBRARY}")
-            }
+            created.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener { editor.reset() }
             created.window?.setLayout(minOf(dp(720), context.resources.displayMetrics.widthPixels - dp(32)), android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
             list.post { list.findViewWithTag<View>("way:${preferences.order.priority.first()}")?.requestFocus() }
         }

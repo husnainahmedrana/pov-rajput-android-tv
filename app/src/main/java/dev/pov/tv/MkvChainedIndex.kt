@@ -47,7 +47,7 @@ internal class MkvChainedIndex(private val upstream: DataSource, private val sid
         if (patch != null && patch.fits()) {
             patch.applyTo(head, filled)
             patches[dataSpec.uri.toString()] = patch
-            android.util.Log.i(TAG, "MKV seek index is listed only at the end; pointing the player at it (byte ${patch.segmentStart + patch.cues})")
+            dev.pov.tv.DiagLog.i(TAG, "MKV seek index is listed only at the end; pointing the player at it (byte ${patch.segmentStart + patch.cues})")
         }
         return length
     }

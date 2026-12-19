@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="htm_moving">Déplacement. Haut ou bas pour déplacer, OK pour déposer.</string>
+    <string name="htm_hint_tv">Maintenez OK sur une ligne pour la déplacer.</string>
+    <string name="htm_hint_phone">Maintenez une ligne puis faites-la glisser.</string>
+    <string name="htm_move">Déplacer</string>
+</resources>

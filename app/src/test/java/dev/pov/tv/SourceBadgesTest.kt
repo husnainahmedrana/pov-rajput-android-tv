@@ -101,6 +101,13 @@ class SourceBadgesTest {
             assertEquals(BadgeStyle.COLOR_BY_TYPE, BadgeStyle.entries.first())
         } finally { activity.finish() }
     }
+    @Test fun `the release group becomes a badge and nothing is guessed without one`() {
+        val badges = SourceBadges.from(SourceItem("Movie.2026.IMAX.REPACK.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX.mkv", "fixture"))
+        assertEquals(listOf("FLUX"), badges.filter { it.tone == SourceBadgeTone.GROUP }.map { it.label })
+        assertTrue(badges.none { it.tone in setOf(SourceBadgeTone.SERVICE, SourceBadgeTone.EDITION, SourceBadgeTone.WARN, SourceBadgeTone.FORMAT) })
+        assertTrue(SourceBadges.from(SourceItem("Movie 2026 1080p", "fixture")).none { it.tone == SourceBadgeTone.GROUP })
+        assertTrue(badges.all { it.tone == SourceBadgeTone.NEUTRAL || SourceBadges.calm(it) != null && SourceBadges.flatColor(it) != null })
+    }
     private fun descendants(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
 }

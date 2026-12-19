@@ -55,7 +55,7 @@ internal class DolbyVisionVideoRenderer(builder: Builder, private val appContext
         baseLayerActive = original.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION && mapped.sampleMimeType == MimeTypes.VIDEO_H265
         profile81Active = mapped.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION && DolbyVisionCompatibility.profile(original) == 7 &&
             DolbyVisionCompatibility.profile(mapped) == 8
-        if (profile81Active) android.util.Log.i("PovPlayer", "Dolby Vision Profile 7 plays as Profile 8.1 (${original.codecs} -> ${mapped.codecs})")
+        if (profile81Active) dev.pov.tv.DiagLog.i("PovPlayer", "Dolby Vision Profile 7 plays as Profile 8.1 (${original.codecs} -> ${mapped.codecs})")
         return if (baseLayerActive || profile81Active) super.onInputFormatChanged(FormatHolder().apply {
             format = mapped; drmSession = formatHolder.drmSession
         }) else super.onInputFormatChanged(formatHolder)

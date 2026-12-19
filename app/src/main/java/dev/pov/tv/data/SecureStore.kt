@@ -80,19 +80,40 @@ class SecureStore(context: Context) {
      * values that can't be read are removed only when that is certain to be permanent (the key is gone, or the key
      * works but those values don't decrypt with it). A Keystore that is merely failing right now removes nothing.
      * Returns how many values were removed.
+     *
+     * Every value is decrypted (~20 ms each on TV hardware), which also fills the decrypt cache: run it in the
+     * background, after [looksReadable]. Decrypting happens outside [lock], so screens reading values never wait.
      */
-    fun recoverUnreadable(): Int = synchronized(lock) {
-        val unreadable = preferences.all.keys.filter { name -> runCatching { get(name) }.isFailure }
-        if (unreadable.isEmpty()) return@synchronized 0
+    fun recoverUnreadable(): Int {
+        val seen = synchronized(lock) { preferences.all.mapNotNull { (name, value) -> (value as? String)?.let { name to it } }.toMap() }
+        val unreadable = seen.keys.filter { name -> runCatching { get(name) }.isFailure }
+        if (unreadable.isEmpty()) return 0
         val hasKey = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(ALIAS) }.getOrNull()
-            ?: return@synchronized 0                                          // the Keystore isn't answering: keep everything
-        if (hasKey && !runCatching { keyWorks() }.getOrDefault(false)) return@synchronized 0
-        val editor = preferences.edit()
-        unreadable.forEach { editor.remove(it); decrypted.remove(it) }
-        if (!editor.commit()) return@synchronized 0
-        if (!hasKey) key = null                                              // a new key is made on the next save
-        unreadable.size
+            ?: return 0                                                       // the Keystore isn't answering: keep everything
+        if (hasKey && !runCatching { keyWorks() }.getOrDefault(false)) return 0
+        return synchronized(lock) {
+            // Only values still as they were when found unreadable: one saved again meanwhile is readable now.
+            val stale = unreadable.filter { preferences.getString(it, null) == seen[it] }
+            if (stale.isEmpty()) return@synchronized 0
+            val editor = preferences.edit()
+            stale.forEach { editor.remove(it); decrypted.remove(it) }
+            if (!editor.commit()) return@synchronized 0
+            if (!hasKey) key = null                                          // a new key is made on the next save
+            stale.size
+        }
     }
+
+    /**
+     * The launch check, one decrypt instead of one per value: every value is sealed with the same Keystore key, so
+     * when one opens the key is there and works. False (a lost or replaced key) calls for [recoverUnreadable] at once.
+     */
+    fun looksReadable(): Boolean {
+        val sample = synchronized(lock) { preferences.all.keys.firstOrNull() } ?: return true
+        return runCatching { get(sample) }.isSuccess
+    }
+
+    /** How many values are stored (for the start-up timing log). */
+    fun size(): Int = synchronized(lock) { preferences.all.size }
 
     /** Encrypts and decrypts a test value with the account key: whether the Keystore key itself is usable. */
     private fun keyWorks(): Boolean {

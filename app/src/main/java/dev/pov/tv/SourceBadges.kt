@@ -25,7 +25,14 @@ import kotlin.math.roundToInt
  * Badge kinds. Quality, size, HDR, audio, languages and source each have their own gradient ("Aurora" set);
  * the cached / not cached status keeps its flat green and grey.
  */
-internal enum class SourceBadgeTone { UHD, FULL_HD, HD, OTHER, NEUTRAL, CACHED, UNCACHED, SIZE, HDR, AUDIO, LANGUAGE, SOURCE, /** A link streamed from Usenet: turquoise. */ USENET }
+internal enum class SourceBadgeTone { UHD, FULL_HD, HD, OTHER, NEUTRAL, CACHED, UNCACHED, SIZE, HDR, AUDIO, LANGUAGE, SOURCE, /** A link streamed from Usenet: turquoise. */ USENET,
+    /** The streaming service a WEB release came from (NETFLIX, prime video…): its brand colour. */ SERVICE,
+    /** IMAX, Extended, REPACK…: a different cut or a fixed release. */ EDITION,
+    /** Something to know before playing (hard-coded subtitles). */ WARN,
+    /** The release group (FLUX, NTb…). */ GROUP,
+    /** The file format (MKV, MP4…). */ FORMAT,
+    /** Seeders of a torrent that streams from peers. */ SEEDERS,
+    /** The link last played: teal in every style. */ LAST }
 /** [mbps] (size badges only) picks the heat step of the size badge's gradient; [parts] are the grouped tags. */
 internal data class SourceBadge(val label: String, val tone: SourceBadgeTone = SourceBadgeTone.NEUTRAL, val quality: Boolean = false,
                                 val mbps: Double? = null, val parts: List<String> = listOf(label))
@@ -34,7 +41,8 @@ internal data class SourceBadge(val label: String, val tone: SourceBadgeTone = S
 internal enum class BadgeStyle(val id: String, private val labelId: Int, private val labelText: String, private val descriptionId: Int, private val descriptionText: String) {
     COLOR_BY_TYPE("color", R.string.t_color_by_type, "Color by type", R.string.t_bs_color_desc, "One flat colour per kind of tag, as a thin outline: quality, size, HDR, audio, languages, source."),
     AURORA("aurora", R.string.t_aurora, "Aurora", R.string.t_bs_aurora_desc, "Gradient chips in cool aurora colours; the size badge heats up with the bitrate."),
-    SUNSET("sunset", R.string.t_sunset, "Sunset", R.string.t_bs_sunset_desc, "Gradient chips in warm sunset colours; the size badge heats up with the bitrate.");
+    SUNSET("sunset", R.string.t_sunset, "Sunset", R.string.t_bs_sunset_desc, "Gradient chips in warm sunset colours; the size badge heats up with the bitrate."),
+    CALM("calm", R.string.t_calm, "Calm", R.string.t_bs_calm_desc, "Only the quality is coloured (gold, white, blue, lavender from 4K down); every other tag is plain grey.");
     val label: String get() = L10n.tr(labelId, labelText)
     val description: String get() = L10n.tr(descriptionId, descriptionText)
     companion object {
@@ -156,6 +164,8 @@ internal object SourceBadges {
                 source.servedBy?.takeIf { it == AddonBadges.ALTMOUNT },
                 if (source.usenet || source.servedBy == AddonBadges.ALTMOUNT) source.newsProvider.ifBlank { null } else source.servedBy,
                 AddonBadges.indexer(source.indexer)).distinct()
+            // Plunder: its logo, then the scraper whose torrent it streams (Torrentio, Meteor…).
+            else if (addon == AddonBadges.PLUNDER) listOfNotNull(addon, source.scraper).distinct()
             // Other add-ons: their logo (or Easynews), then the debrid service a debrid add-on named for the link.
             else listOfNotNull(PlaybackDebrid.EASYNEWS.takeIf { Easynews.isHost(source.directUrl) } ?: addon,
                 source.servedBy?.takeIf { it in DebridServices.IDS }).distinct()
@@ -260,6 +270,65 @@ internal object SourceBadges {
             }
             if (has("10[ ._-]?BITS?")) add("10bit")
         }, SourceBadgeTone.SOURCE)
+        releaseGroup(source)?.let { add(SourceBadge(it, SourceBadgeTone.GROUP)) }
+    }
+
+    private val SERVICES = listOf(
+        "NETFLIX" to Regex("(?<![A-Za-z0-9])NF(?![A-Za-z0-9])|NETFLIX"),
+        "prime video" to Regex("(?<![A-Za-z0-9])AMZN(?![A-Za-z0-9])|AMAZON"),
+        "tv+" to Regex("(?<![A-Za-z0-9])ATVP(?![A-Za-z0-9])|APPLE ?TV"),
+        "Disney+" to Regex("(?<![A-Za-z0-9])DSNP(?![A-Za-z0-9])|DISNEY ?PLUS"),
+        "max" to Regex("(?<![A-Za-z0-9])HMAX(?![A-Za-z0-9])"),
+        "hulu" to Regex("(?<![A-Za-z0-9])HULU(?![A-Za-z0-9])"),
+        "Peacock" to Regex("(?<![A-Za-z0-9])PCOK(?![A-Za-z0-9])"),
+        "Paramount+" to Regex("(?<![A-Za-z0-9])(?:PMTP|PARAMOUNT\\+?)(?![A-Za-z0-9])"))
+    /** The streaming service a WEB release names (AMZN, NF, ATVP…), as its badge text. */
+    fun streamingService(metadata: String): String? = SERVICES.firstOrNull { (_, pattern) -> pattern.containsMatchIn(metadata) }?.first
+    private val FORMAT_END = Regex("(?i)\\.(mkv|mp4|avi|iso|m2ts|ts|webm|mov|wmv)$")
+    /** The file format from the name's extension (MKV, MP4…), or null when the name has none. */
+    fun format(source: SourceItem): String? = (listOf(source.title.lineSequence().firstOrNull().orEmpty().trim()) + source.title.lines().map(String::trim))
+        .firstNotNullOfOrNull { FORMAT_END.find(it)?.groupValues?.get(1)?.uppercase() }
+    private val NOT_GROUP = Regex("(?i)^(?:\\d{3,4}p|4k|uhd|hdr|x26[45]|h\\.?26[45]|hevc|web(?:-?dl)?|bluray|\\d+)$")
+    /** The release group of a link's name (FLUX, NTb…), or null when it names none. */
+    fun releaseGroup(source: SourceItem): String? = dev.pov.tv.data.LinkRules.releaseGroup(name(source))
+        ?.trim()?.takeIf { it.length in 2..24 && !NOT_GROUP.matches(it) }
+
+    /** Calm: the quality badge in its colour (fill, text); every other tag the same quiet grey. */
+    fun calm(badge: SourceBadge): Pair<String, String>? = when (badge.tone) {
+        SourceBadgeTone.UHD -> "#E8C46A" to "#1A1205"
+        SourceBadgeTone.FULL_HD -> "#F2F3F5" to "#111318"
+        SourceBadgeTone.HD -> "#476FA8DC" to "#A9D1F7"
+        SourceBadgeTone.OTHER -> "#3DAA8CDC" to "#D2C2F0"
+        SourceBadgeTone.LAST -> "#0E6B63" to "#FFFFFF"
+        SourceBadgeTone.NEUTRAL, SourceBadgeTone.CACHED, SourceBadgeTone.UNCACHED -> null
+        else -> "#3A3F48" to "#D5D9E0"
+    }
+
+    /** One solid colour per kind (fill, text): Last played uses its teal in every style. */
+    fun solid(badge: SourceBadge): Pair<String, String>? = when (badge.tone) {
+        SourceBadgeTone.UHD -> "#E8C46A" to "#1A1205"
+        SourceBadgeTone.FULL_HD -> "#F2F3F5" to "#111318"
+        SourceBadgeTone.HD -> "#3F78B0" to "#FFFFFF"
+        SourceBadgeTone.OTHER -> "#7E68B8" to "#FFFFFF"
+        SourceBadgeTone.HDR -> "#7C4DDB" to "#FFFFFF"
+        SourceBadgeTone.AUDIO -> "#2E9E6A" to "#FFFFFF"
+        SourceBadgeTone.SOURCE -> "#5C6577" to "#FFFFFF"
+        SourceBadgeTone.SIZE -> "#4A505B" to "#E6E8EC"
+        SourceBadgeTone.LANGUAGE -> "#C7772A" to "#FFFFFF"
+        SourceBadgeTone.USENET -> "#138A7E" to "#FFFFFF"
+        SourceBadgeTone.SERVICE -> serviceColor(badge.label) to "#FFFFFF"
+        SourceBadgeTone.EDITION -> "#C2477A" to "#FFFFFF"
+        SourceBadgeTone.WARN -> "#D9534F" to "#FFFFFF"
+        SourceBadgeTone.GROUP -> "#3D5A80" to "#FFFFFF"
+        SourceBadgeTone.FORMAT -> "#4A505B" to "#E6E8EC"
+        SourceBadgeTone.SEEDERS -> "#E39B22" to "#1A1205"
+        SourceBadgeTone.LAST -> "#0E6B63" to "#FFFFFF"
+        SourceBadgeTone.NEUTRAL, SourceBadgeTone.CACHED, SourceBadgeTone.UNCACHED -> null
+    }
+    /** A streaming service's brand colour for its badge. */
+    fun serviceColor(label: String) = when (label) {
+        "NETFLIX" -> "#E50914"; "prime video" -> "#00A8E1"; "tv+" -> "#000000"; "Disney+" -> "#113CCF"
+        "max" -> "#002BE7"; "hulu" -> "#1CA75A"; "Peacock" -> "#000000"; else -> "#0064FF"
     }
 
     // Audio tags may run straight into the channel count ("DDP5.1", "DD+7.1"), so only a letter ends them.
@@ -330,7 +399,20 @@ internal object SourceBadges {
         SourceBadgeTone.USENET -> "#5FF2E0" to "#19C3D6"
         SourceBadgeTone.LANGUAGE -> "#FFB347" to "#FF5E5E"
         SourceBadgeTone.SOURCE -> "#EEF2F8" to "#8496B3"
+        SourceBadgeTone.SERVICE, SourceBadgeTone.EDITION, SourceBadgeTone.WARN, SourceBadgeTone.GROUP, SourceBadgeTone.FORMAT,
+        SourceBadgeTone.SEEDERS, SourceBadgeTone.LAST -> extraGradient(badge)
         SourceBadgeTone.NEUTRAL, SourceBadgeTone.CACHED, SourceBadgeTone.UNCACHED -> null
+    }
+    /** The new kinds in the gradient styles: their solid colour, a touch lighter at the start. */
+    private fun extraGradient(badge: SourceBadge): Pair<String, String>? = when (badge.tone) {
+        SourceBadgeTone.SERVICE -> "#EEF2F8" to "#8496B3"
+        SourceBadgeTone.EDITION -> "#FF9CC3" to "#C2477A"
+        SourceBadgeTone.WARN -> "#FF9C99" to "#D9534F"
+        SourceBadgeTone.GROUP -> "#A9C8EE" to "#3D5A80"
+        SourceBadgeTone.FORMAT -> "#C9CDD6" to "#5C6577"
+        SourceBadgeTone.SEEDERS -> "#FFD36B" to "#E39B22"
+        SourceBadgeTone.LAST -> "#5FE3CF" to "#19B3A3"
+        else -> null
     }
 
     private fun sunset(badge: SourceBadge): Pair<String, String>? = when (badge.tone) {
@@ -344,6 +426,8 @@ internal object SourceBadges {
         SourceBadgeTone.USENET -> "#5FF2E0" to "#3EC6FF"
         SourceBadgeTone.LANGUAGE -> "#FFD36B" to "#FF8A3D"
         SourceBadgeTone.SOURCE -> "#6C7CFF" to "#3EC6FF"
+        SourceBadgeTone.SERVICE, SourceBadgeTone.EDITION, SourceBadgeTone.WARN, SourceBadgeTone.GROUP, SourceBadgeTone.FORMAT,
+        SourceBadgeTone.SEEDERS, SourceBadgeTone.LAST -> extraGradient(badge)
         SourceBadgeTone.NEUTRAL, SourceBadgeTone.CACHED, SourceBadgeTone.UNCACHED -> null
     }
 
@@ -359,6 +443,14 @@ internal object SourceBadges {
         SourceBadgeTone.USENET -> "#40E0D0"
         SourceBadgeTone.LANGUAGE -> "#FFB66E"
         SourceBadgeTone.SOURCE -> "#8DB6FF"
+        // Streaming services: a plain light tag like the others (brand reds and blues read loud in a row of outlines).
+        SourceBadgeTone.SERVICE -> "#E6E8EC"
+        SourceBadgeTone.EDITION -> "#FF9CC3"
+        SourceBadgeTone.WARN -> "#FF8891"
+        SourceBadgeTone.GROUP -> "#A9C8EE"
+        SourceBadgeTone.FORMAT -> "#C9CDD6"
+        SourceBadgeTone.SEEDERS -> "#FFB66E"
+        SourceBadgeTone.LAST -> "#5FE3CF"
         SourceBadgeTone.NEUTRAL, SourceBadgeTone.CACHED, SourceBadgeTone.UNCACHED -> null
     }
 
@@ -377,7 +469,8 @@ internal object SourceBadges {
 
 /** Wrap chips instead of clipping metadata or introducing a second remote focus target. */
 internal class SourceBadgeStrip(context: Context, badges: List<SourceBadge>, style: BadgeStyle = BadgeStyle.current(context),
-                                private val compact: Boolean = false, trailing: String = "") : ViewGroup(context) {
+                                private val compact: Boolean = false, trailing: String = "",
+                                /** Small logos after the badges (the add-ons that found the link). */ logos: List<Int> = emptyList()) : ViewGroup(context) {
     private fun px(value: Int) = (value * DeviceLayout.unit(resources)).roundToInt().coerceAtLeast(1)
     private val gap = px(6)
     init {
@@ -394,19 +487,24 @@ internal class SourceBadgeStrip(context: Context, badges: List<SourceBadge>, sty
                 flat != null -> Triple(hex(flat), hex(mix(flat, 0.13f)), hex(mix(flat, 0.55f)))
                 else -> Triple("#FFFFFF", "#273442", "#66788A")
             }
+            // Calm: a solid colour with its own text colour (Last played follows each style like any other badge).
+            val solid = if (style == BadgeStyle.CALM) SourceBadges.calm(badge) else null
             addView(TextView(context).apply {
                 text = badge.label
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, px(if (badge.quality) (if (compact) 14 else 16) else (if (compact) 12 else 13)).toFloat())
                 typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 // Quality is a filled gradient with dark text; the others a gradient outline with white text.
-                setTextColor(Color.parseColor(if (gradient != null && badge.quality) "#10131A" else ink))
+                setTextColor(Color.parseColor(solid?.second ?: if (gradient != null && badge.quality) "#10131A" else ink))
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 setSingleLine(true); ellipsize = TextUtils.TruncateAt.END
                 if (compact) { setPadding(px(7), px(3), px(7), px(3)); minHeight = px(24) } else { setPadding(px(8), px(4), px(8), px(4)); minHeight = px(28) }
                 isFocusable = false; isClickable = false
                 tag = "source-badge:${badge.label}"
-                background = if (gradient == null) GradientDrawable().apply {
+                background = if (solid != null) GradientDrawable().apply {
+                    setColor(Color.parseColor(solid.first)); cornerRadius = px(6).toFloat()
+                    if (solid.first == "#000000") setStroke(px(1), Color.parseColor("#80FFFFFF"))
+                } else if (gradient == null) GradientDrawable().apply {
                     setColor(Color.parseColor(fill)); setStroke(px(1), Color.parseColor(border)); cornerRadius = px(6).toFloat()
                 } else badgeBackground(Color.parseColor(gradient.first), Color.parseColor(gradient.second), filled = badge.quality)
             }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
@@ -418,6 +516,12 @@ internal class SourceBadgeStrip(context: Context, badges: List<SourceBadge>, sty
             gravity = Gravity.CENTER_VERTICAL; minHeight = px(if (compact) 24 else 28); isFocusable = false
             tag = "source-origin"
         }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        logos.forEach { logo ->
+            addView(android.widget.ImageView(context).apply {
+                setImageResource(logo); adjustViewBounds = true; maxWidth = px(48); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                alpha = 0.85f; isFocusable = false
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, px(if (compact) 22 else 24)))
+        }
     }
     /** [color] blended over the dark card colour: a small [share] for a tint, a larger one for the outline. */
     private fun mix(color: Int, share: Float) = Color.rgb(
@@ -444,7 +548,10 @@ internal class SourceBadgeStrip(context: Context, badges: List<SourceBadge>, sty
         var x = 0; var y = 0; var rowHeight = 0; var widest = 0
         for (index in 0 until childCount) {
             val child = getChildAt(index)
-            child.measure(MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            // Logos keep the height they were given (a square add-on icon would otherwise draw at its full size).
+            val fixed = child.layoutParams?.height?.takeIf { it > 0 }
+            child.measure(MeasureSpec.makeMeasureSpec(if (fixed != null) minOf(available, fixed * 3) else available, MeasureSpec.AT_MOST),
+                if (fixed != null) MeasureSpec.makeMeasureSpec(fixed, MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
             if (x > 0 && x + child.measuredWidth > available) { y += rowHeight + gap; x = 0; rowHeight = 0 }
             widest = max(widest, x + child.measuredWidth)
             x += child.measuredWidth + gap; rowHeight = max(rowHeight, child.measuredHeight)

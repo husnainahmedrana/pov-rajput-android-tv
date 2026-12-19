@@ -20,8 +20,16 @@ class P2pTest {
         val ready = torrent("ready1", 1, cached = true)
         val direct = SourceItem("direct", "Add-on", directUrl = "https://example.com/v.mkv")
         val few = torrent("few2", 3); val many = torrent("many3", 900); val unknown = torrent("unknown4", null)
-        val ordered = P2p.bySeeders(listOf(few, ready, unknown, direct, many)) { it.cached || it.directUrl.isNotEmpty() }
+        val ordered = P2p.bySeeders(listOf(few, ready, unknown, direct, many), playsAtOnce = { it.cached || it.directUrl.isNotEmpty() })
         assertEquals(listOf(ready, direct, many, few, unknown), ordered)
+    }
+
+    @Test fun plunderLinksGoBySeedersInTheirOwnPlaces() {
+        fun plunder(name: String, seeders: Int?) = SourceItem(name, "Plunder", directUrl = "https://box.example/$name.mkv", addon = AddonBadges.PLUNDER, seeders = seeders)
+        val debrid = SourceItem("debrid", "Add-on", directUrl = "https://example.com/v.mkv")
+        val few = plunder("few", 3); val many = plunder("many", 900); val unknown = plunder("unknown", null); val some = plunder("some", 40)
+        assertEquals(listOf(many, debrid, some, few, unknown), P2p.plunderBySeeders(listOf(few, debrid, unknown, some, many)))
+        assertEquals(listOf(debrid, few), P2p.plunderBySeeders(listOf(debrid, few)))
     }
 
     @Test fun recognisesSavedP2pAddresses() {
@@ -45,5 +53,21 @@ class P2pTest {
         assertEquals("Few peers are sending. A link with more seeders may start faster.", estimate.hint)
         estimate.update(P2pEngine.Stats(10, 8, 2_000_000, startReady = 10_000_000, startTarget = 10_000_000))
         assertEquals("Starting…", estimate.headline); assertNull(estimate.hint)
+    }
+
+    @Test fun seederOrderPutsYourLanguageFirstOnlyWithEnoughSeeders() {
+        fun link(name: String, seeders: Int?) = SourceItem(name, "Plunder", seeders = seeders)
+        val hindiMany = link("hindi-many", 40); val hindiFive = link("hindi-five", 5); val hindiFew = link("hindi-few", 2)
+        val englishHuge = link("english-huge", 900); val englishFew = link("english-few", 4); val hindiUnknown = link("hindi-unknown", null)
+        val all = listOf(englishFew, hindiFew, englishHuge, hindiUnknown, hindiFive, hindiMany)
+        val ordered = P2p.seederOrder(all, { it.seeders }) { it.title.startsWith("hindi") }
+        // Your language with 5+ seeders, then other languages with 5+, then too few (your language first), each by seeders.
+        assertEquals(listOf(hindiMany, hindiFive, englishHuge, hindiFew, hindiUnknown, englishFew), ordered)
+    }
+
+    @Test fun seederOrderWithoutLanguageSortingIsPurelyBySeeders() {
+        fun link(name: String, seeders: Int?) = SourceItem(name, "Plunder", seeders = seeders)
+        val a = link("hindi", 3); val b = link("english", 900); val c = link("other", null); val d = link("hindi2", 40)
+        assertEquals(listOf(b, d, a, c), P2p.seederOrder(listOf(a, b, c, d), { it.seeders }, null))
     }
 }

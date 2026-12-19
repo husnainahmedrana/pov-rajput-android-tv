@@ -176,7 +176,7 @@ class TraktApi internal constructor(
      * watched progress, whose next episode is the one to play.
      */
     override fun nextEpisodes(): List<PlaybackIdentity> {
-        fun log(message: String) { runCatching { android.util.Log.i("PovUpNext", message) } }
+        fun log(message: String) { runCatching { dev.pov.tv.DiagLog.i("PovUpNext", message) } }
         if (!upNextRefused) try {
             val listed = pages(UP_NEXT, maxPages = 2).mapNotNull { row ->
                 nextEpisode(row.optJSONObject("show"), row.optJSONObject("progress")?.optJSONObject("next_episode"))

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sort_page_intro">Los enlaces se ordenan con estas reglas, la de arriba primero.</string>
+    <string name="sort_rules">Reglas de orden</string>
+    <string name="sort_reset_hint">Biblioteca, idioma, luego calidad (la más alta primero) y tamaño (el mayor primero).</string>
+    <string name="sort_seeders_language">P2P y Plunder: tu idioma primero (5+ seeders), luego los que tienen más seeders.</string>
+    <string name="sort_seeders_only">Los enlaces P2P y Plunder se ordenan por más seeders.</string>
+</resources>

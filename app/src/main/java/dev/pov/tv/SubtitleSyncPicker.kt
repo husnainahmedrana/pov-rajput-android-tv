@@ -16,6 +16,7 @@ import android.widget.TextView
  *
  * For a subtitle Nabrio added (a whole file it can read), Down opens the subtitle's lines around this moment: the viewer
  * picks the line just heard and presses OK as it is spoken, and the shift is worked out from that (any size, one press).
+ * Sync to speech listens to the video instead and lines the subtitle up with when people talk.
  */
 internal object SubtitleSyncPicker {
     private const val STEP_MS = 100L
@@ -53,6 +54,11 @@ internal object SubtitleSyncPicker {
             setTextColor(0xFFB6C6D8.toInt()); setPadding(0, dp(10), 0, 0)
         }
         content.addView(hint, LinearLayout.LayoutParams(-1, -2))
+        // Sync to speech: what it is doing, under the value while it listens.
+        val speechStatus = TextView(context).apply {
+            textSize = 14f; gravity = Gravity.CENTER; setTextColor(0xFFE8D48A.toInt()); setPadding(0, dp(8), 0, 0); visibility = android.view.View.GONE
+        }
+        content.addView(speechStatus, LinearLayout.LayoutParams(-1, -2))
 
         // The heard line: the subtitle's lines around this moment, read once the panel opens.
         var lines: List<dev.pov.tv.data.SubtitleAligner.Line> = emptyList()
@@ -131,11 +137,35 @@ internal object SubtitleSyncPicker {
             }, "pov-subtitle-lines").apply { isDaemon = true }.start()
         }
         update()
-        val dialog = PovAlertBuilder(context).setTitle(L10n.tr(R.string.t_subtitle_sync, "Subtitle sync")).setView(content)
-            .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).setNeutralButton(L10n.tr(R.string.t_reset_to_0, "Reset to 0"), null).create()
-        dialog.setOnDismissListener { dismissed() }
+        val canListen = subtitleUrl != null && InAppPlaybackSession.canSyncToSpeech()
+        val builder = PovAlertBuilder(context).setTitle(L10n.tr(R.string.t_subtitle_sync, "Subtitle sync")).setView(content)
+            .setPositiveButton(L10n.tr(R.string.t_done, "Done"), null).setNeutralButton(L10n.tr(R.string.t_reset_to_0, "Reset to 0"), null)
+        if (canListen) builder.setNegativeButton(L10n.tr(R.string.ssync_speech, "Sync to speech"), null)
+        val dialog = builder.create()
+        val listening = object : InAppPlaybackSession.SpeechSyncListener {
+            override fun progress(heardSeconds: Int, paused: Boolean) {
+                speechStatus.visibility = android.view.View.VISIBLE
+                speechStatus.text = if (paused) L10n.tr(R.string.ssync_speech_paused, "Play the video so Nabrio can hear the speech")
+                    else L10n.tr(R.string.ssync_speech_listening, "Listening for speech… %1\$s heard", clock(heardSeconds * 1000L))
+            }
+            override fun done(result: dev.pov.tv.data.SpeechAligner.Result?) {
+                speechStatus.visibility = android.view.View.VISIBLE
+                speechStatus.text = if (result != null) L10n.tr(R.string.ssync_speech_done, "Synced to speech · %1\$s", SubtitleSync.label())
+                    else L10n.tr(R.string.ssync_speech_failed, "No clear match. Try again during a scene with talking, or pick a heard line.")
+                update(); renderList()
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = true
+            }
+        }
+        dialog.setOnDismissListener { InAppPlaybackSession.stopWatchingSpeechSync(listening); dismissed() }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { SubtitleSync.reset(); update(); value.requestFocus() }
+            if (canListen) dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { button ->
+                // Focus moves to the value first, so the remote never sits on a disabled button.
+                value.requestFocus(); button.isEnabled = false
+                speechStatus.visibility = android.view.View.VISIBLE
+                speechStatus.text = L10n.tr(R.string.ssync_speech_starting, "Listening for speech…")
+                InAppPlaybackSession.syncToSpeech(listening)
+            }
             dialog.window?.apply {
                 setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
                 setLayout(minOf(context.resources.displayMetrics.widthPixels - dp(32), dp(if (subtitleUrl != null) 760 else 560)), -2)

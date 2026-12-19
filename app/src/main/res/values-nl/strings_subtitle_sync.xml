@@ -3,4 +3,10 @@
     <string name="ssync_reading">Ondertitel lezen…</string>
     <string name="ssync_pick_hint">Zin gehoord? Omlaag, kies hem, OK als hij wordt gezegd</string>
     <string name="ssync_lined_up">Gelijkgezet · %1$s</string>
+    <string name="ssync_speech">Gelijkzetten op spraak</string>
+    <string name="ssync_speech_starting">Luisteren naar spraak…</string>
+    <string name="ssync_speech_listening">Luisteren naar spraak… %1$s gehoord</string>
+    <string name="ssync_speech_paused">Speel de video af zodat Nabrio de spraak kan horen</string>
+    <string name="ssync_speech_done">Gelijkgezet op spraak · %1$s</string>
+    <string name="ssync_speech_failed">Geen duidelijke overeenkomst. Probeer opnieuw tijdens een scène met dialoog, of kies een gehoorde regel.</string>
 </resources>

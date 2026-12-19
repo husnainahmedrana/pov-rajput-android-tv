@@ -176,7 +176,7 @@ internal class ParallelHttpDataSource(
             next = piece.start + piece.size
             pool!!.execute { fill(piece, first) }
             schedule()
-            android.util.Log.i(TAG, "open at $position of $total over $connections connections")
+            dev.pov.tv.DiagLog.i(TAG, "open at $position of $total over $connections connections")
             opened = true
             transferStarted(dataSpec)
             return end - position
@@ -229,7 +229,7 @@ internal class ParallelHttpDataSource(
                     synchronized(slots) {
                         val before = allowed
                         allowed = maxOf(1, minOf(allowed, running) - 1)
-                        if (allowed < before) android.util.Log.i(TAG, "server refused a connection (HTTP ${error.status}): now ${allowed} at once")
+                        if (allowed < before) dev.pov.tv.DiagLog.i(TAG, "server refused a connection (HTTP ${error.status}): now ${allowed} at once")
                     }
                     if (allowed <= 1 && ++attempts >= 4) { piece.fail(error); return }
                     try { Thread.sleep(300) } catch (_: InterruptedException) { return }

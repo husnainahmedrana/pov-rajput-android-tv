@@ -33,10 +33,44 @@ internal data class PlayerSheetChoice(
     val action: () -> Unit,
 )
 
-/** A single TV-focusable bottom sheet style for audio, subtitles, boost, and player messages. */
-internal data class PlayerSheetColumn(val title: String, val detail: String, val choices: List<PlayerSheetChoice>)
+/**
+ * A single TV-focusable bottom sheet style for audio, subtitles, boost, and player messages. [pinned] are small
+ * buttons kept above the list (Subtitle sync, Style, Volume boost), so a long track list never pushes them out of reach.
+ */
+internal data class PlayerSheetColumn(val title: String, val detail: String, val choices: List<PlayerSheetChoice>,
+    val pinned: List<PlayerSheetChoice> = emptyList())
 
 internal object PlayerOptionSheet {
+    /** The choice in use (the subtitle or audio track playing, the speed chosen…): teal, apart from the white focus. */
+    const val IN_USE = 0xFF2DD4BF.toInt()
+
+    /** "✓  label" with the tick in teal, so the row in use still stands out when focused (white). */
+    private fun checkedLabel(label: String): CharSequence = android.text.SpannableString("✓   $label").apply {
+        setSpan(android.text.style.ForegroundColorSpan(IN_USE), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    /** A small pinned button over a column's list ("Subtitle sync +1.2 s", "Style"). */
+    private fun pinnedButton(context: Context, dialog: Dialog, choice: PlayerSheetChoice, id: String): Button {
+        fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
+        return Button(context).apply {
+            tag = id; text = choice.label; contentDescription = choice.label
+            textSize = 13f; isAllCaps = false; gravity = Gravity.CENTER; maxLines = 1
+            minHeight = dp(40); minWidth = 0; minimumWidth = 0; setPadding(dp(16), dp(4), dp(16), dp(4))
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv
+            fun style(focused: Boolean) {
+                setTextColor(if (focused) Color.BLACK else Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(if (focused) Color.WHITE else 0x24FFFFFF); cornerRadius = dp(20).toFloat()
+                    if (!focused) setStroke(dp(1), 0x40FFFFFF)
+                }
+            }
+            style(false)
+            setOnFocusChangeListener { _, focused -> style(focused) }
+            setOnClickListener { dialog.dismiss(); choice.action() }
+        }
+    }
+
     fun create(context: Context, title: String, detail: String, choices: List<PlayerSheetChoice>, accent: Int): Dialog =
         create(context, title, detail, listOf(PlayerSheetColumn("", "", choices)), accent, 0)
 
@@ -90,18 +124,19 @@ internal object PlayerOptionSheet {
                 }
                 Button(context).apply {
                     tag = if (split) "pov_sheet_choice_${column}_$index" else "pov_sheet_choice_$index"
-                    text = if (choice.checked) "✓   ${choice.label}" else "     ${choice.label}"
+                    text = if (choice.checked) checkedLabel(choice.label) else "     ${choice.label}"
                     contentDescription = choice.label + if (choice.checked) L10n.tr(R.string.t_selected_2, ", selected") else ""
                     textSize = 14f; isAllCaps = false; gravity = Gravity.CENTER_VERTICAL or Gravity.START
                     maxLines = 2; minHeight = dp(47); setPadding(dp(14), dp(7), dp(14), dp(7))
                     isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv
                     fun style(focused: Boolean) {
-                        // Focused rows turn white with dark text; the current choice keeps a light outline.
-                        setTextColor(if (focused) Color.BLACK else if (choice.selectable) Color.WHITE else 0xFF8E8E93.toInt())
+                        // Focused rows turn white with dark text; the choice in use is teal (text, tint and outline), and
+                        // keeps its teal tick and outline when focused.
+                        setTextColor(if (focused) Color.BLACK else if (choice.checked) IN_USE else if (choice.selectable) Color.WHITE else 0xFF8E8E93.toInt())
                         background = GradientDrawable().apply {
-                            setColor(if (focused) Color.WHITE else if (choice.checked) 0x33FFFFFF else 0x14FFFFFF)
+                            setColor(if (focused) Color.WHITE else if (choice.checked) 0x332DD4BF else 0x14FFFFFF)
                             cornerRadius = dp(10).toFloat()
-                            if (!focused && choice.checked) setStroke(dp(1), 0x80FFFFFF.toInt())
+                            if (choice.checked) setStroke(dp(2), IN_USE)
                         }
                     }
                     style(false)
@@ -113,7 +148,15 @@ internal object PlayerOptionSheet {
             }
             val scroll = ScrollView(context).apply { isFillViewport = false; addView(rows) }
             val height = LinearLayout.LayoutParams(-1, minOf(dp(if (rich) 104 else 55) * choices.size, maxHeight).coerceAtLeast(dp(50)))
-            if (!split) content.addView(scroll, height) else {
+            // Settings pinned over the list, always in view however many tracks there are; one press up from the list.
+            val pinned = if (sheetColumn.pinned.isEmpty()) null else LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                sheetColumn.pinned.forEachIndexed { index, choice ->
+                    addView(pinnedButton(context, dialog, choice, if (split) "pov_sheet_pinned_${column}_$index" else "pov_sheet_pinned_$index"),
+                        LinearLayout.LayoutParams(-2, dp(40)).apply { if (index > 0) leftMargin = dp(10) })
+                }
+            }
+            if (!split) { pinned?.let { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }) }; content.addView(scroll, height) } else {
                 val box = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
                 box.addView(TextView(context).apply {
                     text = sheetColumn.title; textSize = 16f; setTextColor(Color.WHITE)
@@ -122,6 +165,7 @@ internal object PlayerOptionSheet {
                 if (sheetColumn.detail.isNotBlank()) box.addView(TextView(context).apply {
                     text = sheetColumn.detail; textSize = 12f; setTextColor(0xFFC4C4C8.toInt()); setPadding(0, dp(2), 0, 0)
                 }, LinearLayout.LayoutParams(-1, -2))
+                pinned?.let { box.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }) }
                 box.addView(scroll, height.apply { topMargin = dp(10) })
                 holder.addView(box, LinearLayout.LayoutParams(0, -2, 1f).apply { if (column > 0) leftMargin = dp(24) })
             }
@@ -182,8 +226,9 @@ internal object PlayerOptionSheet {
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
             if (choice.badges.isNotEmpty()) column.addView(SourceBadgeStrip(context, choice.badges), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
             column.addView(TextView(context).apply {
-                text = if (choice.checked) "✓  ${choice.label}" else choice.label
-                textSize = 14f; setTextColor(Color.WHITE); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+                // The track in use: teal text and tick, kept while focused (the dark focus fill keeps it readable).
+                text = if (choice.checked) checkedLabel(choice.label) else choice.label
+                textSize = 14f; setTextColor(if (choice.checked) IN_USE else Color.WHITE); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
                 typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             }, LinearLayout.LayoutParams(-1, -2))
             if (choice.detail.isNotBlank()) column.addView(TextView(context).apply {
@@ -193,11 +238,11 @@ internal object PlayerOptionSheet {
             fun style(focused: Boolean) {
                 background = GradientDrawable().apply {
                     // The source list's see-through cards: a dark glass fill, lighter when focused.
-                    setColor(if (focused) 0xD93A3A40.toInt() else if (choice.checked) 0xB33A3A40.toInt()
+                    setColor(if (focused) 0xD93A3A40.toInt() else if (choice.checked) 0x332DD4BF
                         else (ThemeSpec.FLIX.palette.panel and 0x00FFFFFF) or (0x99 shl 24))
                     cornerRadius = dp(10).toFloat()
                     if (focused) setStroke(dp(2), Color.WHITE) else if (choice.playing) setStroke(dp(2), 0xFF46D369.toInt())
-                    else if (choice.checked) setStroke(dp(1), 0x80FFFFFF.toInt())
+                    else if (choice.checked) setStroke(dp(2), IN_USE)
                 }
             }
             style(false)

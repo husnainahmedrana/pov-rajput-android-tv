@@ -107,6 +107,10 @@
     <string name="t_audio_language">Idioma del audio</string>
     <string name="t_audio_subtitles">Audio y subtítulos</string>
     <string name="t_aurora">Aurora</string>
+    <string name="t_calm">Sereno</string>
+    <string name="t_streaming_in_x">En streaming en %1$s</string>
+    <string name="t_via_justwatch">vía JustWatch</string>
+    <string name="t_bs_calm_desc">Solo la calidad va en color (dorado, blanco, azul, lavanda desde 4K hacia abajo); las demás etiquetas, en gris.</string>
     <string name="t_authorization">Autorización</string>
     <string name="t_auto_play">Reproducción automática</string>
     <string name="t_auto_play_limit">Límite de reproducción automática</string>
@@ -1528,7 +1532,8 @@
     <string name="t_tvdb_connected_show_pages_now_use">TVDB conectado. Las páginas de series usan ahora los episodios de TVDB.</string>
     <string name="t_typewriter_style_youtube_s_monospaced">Estilo máquina de escribir (la monoespaciada de YouTube)</string>
     <string name="t_unavailable">No disponible</string>
-    <string name="t_unavailable_providers_x_other_providers_were">Proveedores no disponibles: %1$s. Se consultaron los demás.</string>
+    <string name="t_x_ok_to_show">%1$s · OK para ver</string>
+    <string name="t_unavailable_providers_x_other_providers_were">Proveedores no disponibles: %1$s</string>
     <string name="t_unexpected_release_asset_address">Dirección de archivo de la versión inesperada.</string>
     <string name="t_unknown">Desconocido</string>
     <string name="t_unknown_debrid_service">Servicio debrid desconocido.</string>
@@ -1905,6 +1910,7 @@
     <string name="t_connecting_to_your_news_provider">Conectando con tu proveedor de noticias…</string>
     <string name="t_opening_in_x">Abriendo en %1$s</string>
     <string name="t_subtitles_synced_automatically_x">Subtítulos sincronizados automáticamente (%1$s)</string>
+    <string name="t_subtitles_synced_to_speech_x">Subtítulos sincronizados con la voz (%1$s)</string>
     <string name="t_to_resume_in_kodi_turn_on">Para continuar donde lo dejaste en Kodi, activa en Kodi Ajustes → Servicios → Control → Permitir control remoto desde aplicaciones en este sistema.</string>
     <string name="t_trakt">Trakt</string>
     <string name="t_wetrakr_trakt_or_simkl">WeTrakr, Trakt o Simkl: listas de seguimiento, Seguir viendo, A continuación y sincronización del progreso.</string>

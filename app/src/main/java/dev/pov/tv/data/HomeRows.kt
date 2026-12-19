@@ -44,6 +44,11 @@ internal class HomeRows(private val get: (String) -> String?, private val put: (
         put(ORDER, JSONArray(list + order.filter { it !in list }).toString())
     }
 
+    /** Saves [arranged] (the rows as shown, after a row was held and moved) as the whole order. */
+    fun setOrder(arranged: List<String>) {
+        put(ORDER, JSONArray(arranged + order.filter { it !in arranged }).toString())
+    }
+
     fun setVisible(rowId: String, on: Boolean) {
         val next = if (on) hidden - rowId else hidden + rowId
         put(HIDDEN, JSONArray(next.toList()).toString())

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sort_page_intro">Links worden op deze regels gesorteerd, de bovenste eerst.</string>
+    <string name="sort_rules">Sorteerregels</string>
+    <string name="sort_reset_hint">Bibliotheek, taal, dan kwaliteit (hoogste eerst), dan grootte (grootste eerst).</string>
+    <string name="sort_seeders_language">P2P en Plunder: jouw taal eerst (5+ seeders), dan de meeste seeders.</string>
+    <string name="sort_seeders_only">P2P- en Plunder-links worden op de meeste seeders gesorteerd.</string>
+</resources>

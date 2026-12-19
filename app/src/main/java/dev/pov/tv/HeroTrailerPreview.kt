@@ -77,7 +77,7 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
             val source = runCatching { resolver.resolve(id, highQuality(), audioLanguage()) }.getOrNull()
             handler.post {
                 if (ticket != serial || id != playingId || !permitted()) return@post
-                if (source == null) { android.util.Log.i("TrailerLanguage", "trailer $id: no stream found, next"); next(ticket) } else play(source, ticket)
+                if (source == null) { dev.pov.tv.DiagLog.i("TrailerLanguage", "trailer $id: no stream found, next"); next(ticket) } else play(source, ticket)
             }
         }
     }
@@ -135,7 +135,7 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
                 if (ticket != serial || player !== exo) return
                 // Which trailer failed and why (a 403 is YouTube refusing the stream link, a connect error the network).
                 val cause = generateSequence(error as Throwable) { it.cause }.last()
-                android.util.Log.i("TrailerLanguage", "trailer $playingId failed: ${error.errorCodeName}, ${cause.javaClass.simpleName}: ${cause.message?.take(120)}; next")
+                dev.pov.tv.DiagLog.i("TrailerLanguage", "trailer $playingId failed: ${error.errorCodeName}, ${cause.javaClass.simpleName}: ${cause.message?.take(120)}; next")
                 next(ticket)
             }
             override fun onPlaybackStateChanged(state: Int) {
@@ -161,7 +161,7 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
             ids = (ids.take(index + 1) + extra + ids.drop(index + 1)).distinct() } }
         if (index + 1 < ids.size && permitted()) { index++; load(ticket) } else fail("unavailable")
     }
-    private val timeout = Runnable { android.util.Log.i("TrailerLanguage", "trailer $playingId didn't start in time, next"); next(serial) }
+    private val timeout = Runnable { dev.pov.tv.DiagLog.i("TrailerLanguage", "trailer $playingId didn't start in time, next"); next(serial) }
     private val visibilityCheck = object : Runnable {
         override fun run() {
             if (!fullscreen && (!permitted() || bounds() == null)) { stop(); return }

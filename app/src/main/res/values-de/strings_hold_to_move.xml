@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="htm_moving">Wird verschoben. Hoch oder runter zum Verschieben, OK zum Ablegen.</string>
+    <string name="htm_hint_tv">OK auf einer Zeile gedrückt halten, um sie zu verschieben.</string>
+    <string name="htm_hint_phone">Zeile gedrückt halten und ziehen.</string>
+    <string name="htm_move">Verschieben</string>
+</resources>

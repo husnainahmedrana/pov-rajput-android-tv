@@ -169,7 +169,12 @@ class SourceResolver internal constructor(
                 } ?: extra.search(identity) }
                 catch (error: InterruptedException) { throw error }
                 catch (error: java.util.concurrent.CancellationException) { throw error }
-                catch (_: Exception) { null }
+                catch (error: Exception) {
+                    // Logcat (PovUsenetSearch, kept in previews): why a search outside the add-ons failed, without credentials.
+                    Newznab.log("${extra.name}: failed after ${(System.nanoTime() - began) / 1_000_000} ms · ${error.javaClass.simpleName}" +
+                        ((error as? ApiException)?.code?.let { " $it" } ?: "") + " · ${error.message.orEmpty().take(160)}")
+                    null
+                }
                 Triple(providers.size + offset, items, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
             } }
             // Fallback searches (Usenet indexers, when the viewer chose "only when nothing else is found") wait.
@@ -276,6 +281,9 @@ class SourceResolver internal constructor(
             val linkAddon = addon ?: AddonBadges.AIOSTREAMS.takeIf { aio } ?: AddonBadges.ALTMOUNT.takeIf { ALTMOUNT_NAME.containsMatchIn(stream.optString("name")) }
                 ?: AddonBadges.STREAMNZB.takeIf { STREAMNZB_NAME.containsMatchIn(stream.optString("name")) ||
                     stream.optJSONObject("behaviorHints")?.optString("bingeGroup").orEmpty().startsWith("streamnzb") }
+                // Plunder keeps its scraper's name on each link ("Torrentio", "[P2P] Meteor"): its play address gives it away.
+                ?: AddonBadges.PLUNDER.takeIf { PLUNDER_LINK.containsMatchIn(stream.optString("url")) }
+            val plunder = linkAddon == AddonBadges.PLUNDER
             val hash = stream.optString("infoHash").lowercase(Locale.ROOT).takeIf(HASH::matches).orEmpty()
             val direct = stream.optString("url").takeIf(::isWebLink).orEmpty()
             // Stremio sends these through its local proxy; the player sends them itself.
@@ -309,7 +317,8 @@ class SourceResolver internal constructor(
                 sizeBytes = if (span != null && streamSize != null) streamSize / span.count() else streamSize,
                 qualityHeight = SourceMetadata.qualityHeight(stream), headers = headers,
                 addon = linkAddon?.takeIf { direct.isNotBlank() },
-                scraper = linkAddon?.takeIf { direct.isBlank() && it in AddonBadges.SCRAPERS },
+                scraper = if (plunder) AddonBadges.of("", stream.optString("name")).takeIf { it in AddonBadges.SCRAPERS }
+                    else linkAddon?.takeIf { direct.isBlank() && it in AddonBadges.SCRAPERS },
                 usenet = AddonBadges.standaloneUsenet(linkAddon) || linkAddon == AddonBadges.AIOSTREAMS && (data?.optString("type")?.let { it == "usenet" || it == "stremio-usenet" }
                     ?: USENET_TITLE.containsMatchIn("${stream.optString("name")} $description")),
                 indexer = when (linkAddon) {
@@ -333,7 +342,9 @@ class SourceResolver internal constructor(
                     linkAddon == AddonBadges.ALTMOUNT && ALTMOUNT_LIBRARY.containsMatchIn("${stream.optString("name")} $description"),
                 detail = listOf(stream.optString("name"), description.lineSequence().drop(1).joinToString(" · "))
                     .filter { it.isNotBlank() }.joinToString(" · ").take(800),
-                seeders = if (hash.isBlank()) null else Seeders.parse("${stream.optString("name")}\n$description"),
+                // Plunder's links are torrents too: their seeders still say how fast they will start.
+                seeders = if (hash.isBlank() && !plunder) null else stream.optJSONObject("behaviorHints")?.optInt("seeders", -1)?.takeIf { it >= 0 }
+                    ?: Seeders.parse("${stream.optString("name")}\n$description"),
                 trackers = if (hash.isBlank()) emptyList() else Seeders.trackers(stream))
         }
     }
@@ -343,6 +354,8 @@ class SourceResolver internal constructor(
     private val ALTMOUNT_TITLE = Regex("(?i)(?<![a-z])alt[ ._-]?mount(?![a-z])")
     private val ALTMOUNT_NAME = Regex("(?i)^\\s*altmount(?![a-z])")
     private val ALTMOUNT_INDEXER_LINE = Regex("🌐\\s*([^\\n]+)")
+    /** Plunder's play address: /<user token>/play/<info hash>/<file index>/<file name>. */
+    private val PLUNDER_LINK = Regex("^https?://[^/?#]+(?:/[^?#]*)?/[0-9a-f]{32}/play/[0-9a-fA-F]{40}/[0-9]+/")
     private val STREAMNZB_NAME = Regex("(?i)^\\s*streamnzb(?![a-z])")
     private val STREAMNZB_INDEXER_LINE = Regex("🔍\\s*([^\\n]+)")
     private val STREAMNZB_LIBRARY = Regex("(?i)🔍\\s*streamnzb\\s+library")

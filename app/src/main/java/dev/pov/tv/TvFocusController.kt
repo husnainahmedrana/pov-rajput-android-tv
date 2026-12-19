@@ -19,6 +19,12 @@ internal class TvFocusController(
 ) {
     private var lastKey: String? = null
     private var lastOccurrence: Int = 0
+    /**
+     * The focus targets and rows, read once per key press: a move asked for them up to five times (move, next,
+     * select, reveal), each a walk over the whole page — on the link list, thousands of views per press.
+     */
+    private var movingLeaves: List<View>? = null
+    private var movingRows: List<FocusRow>? = null
 
     init {
         scroll.isFocusable = false; scroll.isFocusableInTouchMode = false
@@ -36,6 +42,13 @@ internal class TvFocusController(
     }
 
     fun move(direction: Int, preferredTarget: ((View, View) -> View?)? = null): Boolean {
+        // Focusing and scrolling change no target, so the walk is shared by the whole move.
+        movingLeaves = null; movingRows = null
+        movingLeaves = leaves()
+        try { return moveOnce(direction, preferredTarget) } finally { movingLeaves = null; movingRows = null }
+    }
+
+    private fun moveOnce(direction: Int, preferredTarget: ((View, View) -> View?)?): Boolean {
         val focused = body.findFocus() ?: return first()
         val focusable = leaves()
         if (focused !in focusable) return first()
@@ -147,6 +160,11 @@ internal class TvFocusController(
     }
     private data class FocusRow(val owner: View, val targets: List<View>)
     private fun focusRows(): List<FocusRow> {
+        movingRows?.let { return it }
+        return buildRows().also { if (movingLeaves != null) movingRows = it }
+    }
+
+    private fun buildRows(): List<FocusRow> {
         val targets = leaves()
         // Count focus targets under each ancestor once, instead of rescanning every target per branch.
         val contained = HashMap<View, Int>()
@@ -240,10 +258,14 @@ internal class TvFocusController(
         }
     }
     private fun leaves(): List<View> {
+        movingLeaves?.let { return it }
         val found = ArrayList<View>()
+        // Only visible branches are entered, so every view reached is shown when the page is: one isShown check for
+        // the page, not one per view (each walked up to the window).
+        if (!body.isShown) return found
         fun visit(view: View) {
             if (view.visibility != View.VISIBLE) return
-            if (view !== body && view.isFocusable && view.isEnabled && view.isShown) found += view
+            if (view !== body && view.isFocusable && view.isEnabled) found += view
             if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))
         }
         visit(body)

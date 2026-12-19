@@ -107,6 +107,10 @@
     <string name="t_audio_language">Audio language</string>
     <string name="t_audio_subtitles">Audio &amp; Subtitles</string>
     <string name="t_aurora">Aurora</string>
+    <string name="t_calm">Calm</string>
+    <string name="t_streaming_in_x">Streaming in %1$s</string>
+    <string name="t_via_justwatch">via JustWatch</string>
+    <string name="t_bs_calm_desc">Only the quality is coloured (gold, white, blue, lavender from 4K down); every other tag is plain grey.</string>
     <string name="t_authorization">Authorization</string>
     <string name="t_auto_play">Auto-play</string>
     <string name="t_auto_play_limit">Auto-play limit</string>
@@ -1528,7 +1532,8 @@
     <string name="t_tvdb_connected_show_pages_now_use">TVDB connected. Show pages now use TVDB episodes.</string>
     <string name="t_typewriter_style_youtube_s_monospaced">Typewriter style (YouTube\'s monospaced)</string>
     <string name="t_unavailable">Unavailable</string>
-    <string name="t_unavailable_providers_x_other_providers_were">Unavailable providers: %1$s. Other providers were searched.</string>
+    <string name="t_x_ok_to_show">%1$s · OK to show</string>
+    <string name="t_unavailable_providers_x_other_providers_were">Unavailable providers: %1$s</string>
     <string name="t_unexpected_release_asset_address">Unexpected release asset address.</string>
     <string name="t_unknown">Unknown</string>
     <string name="t_unknown_debrid_service">Unknown debrid service.</string>
@@ -1905,6 +1910,7 @@
     <string name="t_connecting_to_your_news_provider">Connecting to your news provider…</string>
     <string name="t_opening_in_x">Opening in %1$s</string>
     <string name="t_subtitles_synced_automatically_x">Subtitles synced automatically (%1$s)</string>
+    <string name="t_subtitles_synced_to_speech_x">Subtitles synced to speech (%1$s)</string>
     <string name="t_to_resume_in_kodi_turn_on">To resume where you left off in Kodi, turn on Kodi\'s Settings → Services → Control → Allow remote control from applications on this system.</string>
     <string name="t_trakt">Trakt</string>
     <string name="t_wetrakr_trakt_or_simkl">WeTrakr, Trakt or Simkl: watchlists, Continue Watching, Up Next and progress sync.</string>

@@ -21,5 +21,7 @@ class AddonBadgesTest {
         assertNull(AddonBadges.of("https://cometary.example", "Streams"))
         assertNull(AddonBadges.of("https://mediafusion.example", "MediaFusion"))
         assertNull(AddonBadges.of("https://notpengu.uk.evil.example", "Other"))
+        assertEquals(AddonBadges.PLUNDER, AddonBadges.of("https://plunder.example.org/b359b81aab2c3bb44f1e1c354820b457", "Streams"))
+        assertEquals(AddonBadges.PLUNDER, AddonBadges.of("http://192.168.1.10:8080/b359b81aab2c3bb44f1e1c354820b457", "Plunder"))
     }
 }

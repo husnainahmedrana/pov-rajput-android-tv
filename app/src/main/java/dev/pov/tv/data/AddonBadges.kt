@@ -30,13 +30,18 @@ object AddonBadges {
     const val COMET = "comet"
     const val METEOR = "meteor"
     const val STREMTHRU = "stremthru"
+    /**
+     * Plunder: the viewer's own server that streams the torrents of their scraper add-ons (Torrentio, Meteor…) as plain
+     * web links. Its links show its logo, then the scraper's.
+     */
+    const val PLUNDER = "plunder"
     /** Torznab results from the viewer's Jackett, and from one of their Prowlarr's torrent indexers. */
     const val JACKETT = "jackett"
     const val PROWLARR_TORZNAB = "prowlarrtz"
     /** Indexer logo ids of the Usenet aggregators, beside the logo of the indexer a result came from. */
     const val NZBHYDRA2 = "nzbhydra2"
     const val PROWLARR_INDEXER = "prowlarr"
-    val IDS = setOf(PENGUPLAY, CNCVERSE, PLAVIO, IPTV, AIOSTREAMS, ALTMOUNT, STREAMNZB, DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU)
+    val IDS = setOf(PENGUPLAY, CNCVERSE, PLAVIO, IPTV, AIOSTREAMS, ALTMOUNT, STREAMNZB, DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU, PLUNDER)
     /**
      * Torrent scrapers: their logo goes on their own links only (never in the link list's header), on ready-made debrid
      * links and on plain torrents the viewer's own debrid plays alike, and in the player before the debrid service's logo.
@@ -74,7 +79,7 @@ object AddonBadges {
     private val HOSTS = mapOf("pengu.uk" to PENGUPLAY, "cncverse.dpdns.org" to CNCVERSE, "plavio.site" to PLAVIO, "debridio.com" to DEBRIDIO, "torrentio.strem.fun" to TORRENTIO,
         "meteorfortheweebs.midnightignite.me" to METEOR, "stremthrufortheweebs.midnightignite.me" to STREMTHRU, "cometfortheweebs.midnightignite.me" to COMET)
     /** Self-hosted and public copies named after the add-on: comet.elfhosted.com, stremthru.example.org… */
-    private val HOST_LABELS = listOf("stremthru" to STREMTHRU, "comet" to COMET, "torrentio" to TORRENTIO, "meteor" to METEOR)
+    private val HOST_LABELS = listOf("stremthru" to STREMTHRU, "comet" to COMET, "torrentio" to TORRENTIO, "meteor" to METEOR, "plunder" to PLUNDER)
 
     private val HOST = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/?#@]*@)?([^/?#:|]+)")
 
@@ -93,6 +98,7 @@ object AddonBadges {
             name.contains("altmount", ignoreCase = true) -> ALTMOUNT
             name.contains("streamnzb", ignoreCase = true) -> STREAMNZB
             name.contains("debridio", ignoreCase = true) -> DEBRIDIO
+            Regex("(?i)(?<![a-z])plunder(?![a-z])").containsMatchIn(name) -> PLUNDER
             name.contains("torrentio", ignoreCase = true) -> TORRENTIO
             name.contains("stremthru", ignoreCase = true) -> STREMTHRU
             Regex("(?i)(?<![a-z])comet(?![a-z])").containsMatchIn(name) -> COMET

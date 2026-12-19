@@ -3,4 +3,10 @@
     <string name="ssync_reading">Leyendo el subtítulo…</string>
     <string name="ssync_pick_hint">¿Oíste una frase? Abajo, elígela, OK cuando se diga</string>
     <string name="ssync_lined_up">Sincronizado · %1$s</string>
+    <string name="ssync_speech">Sincronizar con la voz</string>
+    <string name="ssync_speech_starting">Escuchando la voz…</string>
+    <string name="ssync_speech_listening">Escuchando la voz… %1$s escuchado</string>
+    <string name="ssync_speech_paused">Reproduce el vídeo para que Nabrio pueda oír la voz</string>
+    <string name="ssync_speech_done">Sincronizado con la voz · %1$s</string>
+    <string name="ssync_speech_failed">Sin coincidencia clara. Inténtalo de nuevo en una escena con diálogo o elige una línea escuchada.</string>
 </resources>
