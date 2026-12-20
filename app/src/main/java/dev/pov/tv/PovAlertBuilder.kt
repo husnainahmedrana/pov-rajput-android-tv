@@ -22,6 +22,8 @@ internal object DialogFit {
 
     /** How many times one dialog may be adjusted; a layout that never settles must not relayout forever. */
     private const val MAX_FITS = 3
+    /** The most of the screen's height a dialog takes. */
+    private const val MAX_SHARE = 0.88f
 
     fun install(dialog: AlertDialog) {
         val decor = dialog.window?.decorView ?: return
@@ -35,7 +37,10 @@ internal object DialogFit {
         if (buttons.visibility != View.VISIBLE || buttons.childCount == 0) return false
         val inner = buttons.getChildAt(0)
         if (inner.height <= 0) return false                                  // not laid out yet
-        val missing = inner.height + buttons.paddingTop + buttons.paddingBottom - buttons.height
+        // Also kept off the screen's edges: a dialog as tall as the screen (a long list of catalogs) had its list's
+        // edge drawn over the top of the buttons, and the TV's overscan can crop the very bottom.
+        val over = root.height - (root.resources.displayMetrics.heightPixels * MAX_SHARE).toInt()
+        val missing = maxOf(inner.height + buttons.paddingTop + buttons.paddingBottom - buttons.height, over)
         if (missing <= 0) return false
         // The custom view first (most tall dialogs), else the message area.
         val panel = listOf("customPanel", "contentPanel").mapNotNull { root.findViewById<View>(id(root, it)) }

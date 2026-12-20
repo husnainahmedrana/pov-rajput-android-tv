@@ -140,7 +140,9 @@ internal object StartBytes {
             record = null; recording = false
         }
 
-        override fun getUri(): Uri? = spec?.uri
+        // The address the server answered from (after redirects): HLS playlists resolve their segment links against it,
+        // so reporting the asked-for address sent every segment of a redirected live channel to the wrong server (404).
+        override fun getUri(): Uri? = if (upstreamOpen) upstream.uri ?: spec?.uri else spec?.uri
         override fun getResponseHeaders(): Map<String, List<String>> = if (upstreamOpen) upstream.responseHeaders else emptyMap()
 
         override fun close() {

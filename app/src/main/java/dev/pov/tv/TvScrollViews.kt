@@ -51,7 +51,10 @@ internal class TvHorizontalScrollView(context: Context, private val autoReveal: 
     override fun executeKeyEvent(event: KeyEvent): Boolean {
         // Android's arrow scroll keeps moving at animator scale zero. Let the window move
         // focus, then Home or the automatic reveal below places the focused card.
-        if (snapOnTv() && event.hasNoModifiers() &&
+        // A row that places its cards itself (Home's shelves glide) gets no arrow scroll either: Left onto a card just
+        // past the edge started the platform's own smooth scroll alongside the glide, and the two fought (Left stuttered,
+        // Right didn't, as the next card on the right is already in view).
+        if ((snapOnTv() || !autoReveal()) && event.hasNoModifiers() &&
             (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) return false
         return super.executeKeyEvent(event)
     }

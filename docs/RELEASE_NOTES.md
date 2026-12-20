@@ -1,30 +1,32 @@
-# Nabrio 0.4.41
+# Nabrio 0.4.42
 
-**A much faster start, a new links page, Plunder and subtitles that sync to speech.**
+**A new Live TV on the TV, with channel schedules and catch-up.**
 
-## Faster app start
+## New Live TV (TV)
 
-Opening Nabrio had become slow because of automatic settings sync: synced settings are stored encrypted, and every launch unlocked all of them one by one before Home appeared (about 9 seconds on a TV box). Now one quick check is done first and the rest happens in the background, so Home is up in about 2 seconds. Backups also wait until a video has started, and the check for newer settings from another device runs a few seconds after Home.
+Categories on the left, channel cards in the middle, and a live picture with what's on now and next. Press OK on a channel to play it in the picture, and OK again for full screen. Back brings it straight back, still playing.
+
+- **Schedule:** a channel's programmes by day, with catch-up where your provider keeps it.
+- **Recently watched** channels have their own category.
+- **Categories:** turn them all off, then turn on only the ones you watch.
+- **Hold OK on a channel** to add it to Favourites.
+- **TV Guide:** the grid of all channels plays in the same live picture.
 
 ## New
 
-- **New links page:** filter by Debrid, Direct, Usenet or P2P, by service or add-on logo, or by instant links. Press OK on a filter to jump to its links.
-- **Plunder support,** with its logo and seeder counts.
-- **Torrent links by seeders:** under P2P the list goes from most seeders to fewest.
-- **Sync to speech:** subtitles line up with the voices, with an automatic fallback.
-- **Link sorting page:** see and change the rules that order your links.
-- **Hold to move:** hold OK on a row (press and hold on a phone) to reorder Home rows, debrid services, source providers and sort rules.
+- **Xtream logins:** choose to import live channels, films and shows, or both.
+- **Move buttons (TV)** in Home rows, debrid services and source providers. Holding OK still works.
 
 ## Improved
 
-- **The links list** fills in faster and scrolls more smoothly while the search runs.
-- **Subtitle menu:** Sync, Style and Boost stay at the top, and the track in use is marked.
-- **More reliable Easynews search.**
-- **Coming back to Home** is quicker, and its background fades between titles again.
-- **Player:** a title without a logo shows its name in the top-left corner.
-- **The resume card** names the add-on the link came from.
+- **Smoother Home rows** when moving left.
+- **Backdrops show sooner** without TMDB.
+- **Search goal** opens as a full page, with a shorter description in Settings.
+- **Phone links page:** logos on their own line, with the total beside Sort.
+- **Long menus and dialogs** scroll and keep their buttons in view.
 
 ## Fixed
 
-- **A crash at start on Android 9 devices.**
-- **A crash when closing a title** while its details were loading.
+- **IPTV channels that wouldn't play** on some providers.
+- **Easynews and indexers** now find films with a hyphen in the title, like Spider-Man.
+- **Cut-off Manage buttons.**

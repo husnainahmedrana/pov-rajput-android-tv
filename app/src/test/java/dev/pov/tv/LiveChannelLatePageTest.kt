@@ -131,6 +131,8 @@ class LiveChannelLatePageTest {
     }
 
     private fun openLive() {
+        // These tests cover the cards page, which the TV opens only when Cards was picked (Browse is the default).
+        activity.getSharedPreferences("pov_live_tv", 0).edit().putBoolean("cards-view:local", true).apply()
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "livePage",
             from(Int::class.javaPrimitiveType, -1), from(String::class.java, null))
     }

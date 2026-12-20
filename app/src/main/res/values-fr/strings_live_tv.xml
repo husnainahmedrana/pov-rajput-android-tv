@@ -84,7 +84,7 @@
     <string name="live_guide_next">Ensuite : %1$s · %2$s</string>
     <string name="iptv_guide_link">Lien du guide TV (facultatif)</string>
     <string name="iptv_guide_link_hint">https://…/guide.xml · vide : le guide de la playlist</string>
-    <string name="live_view_guide">Guide</string>
+    <string name="live_view_guide">Guide TV</string>
     <string name="live_view_cards">Vignettes</string>
     <string name="live_guide_title">Guide TV</string>
     <string name="live_guide_none">Pas d\'informations de programme</string>
@@ -116,4 +116,25 @@
     <string name="iptv_all_categories">Toutes les catégories</string>
     <string name="iptv_library_empty">Rien ici pour l\'instant. Essayez une autre catégorie.</string>
     <string name="iptv_library_off">Activez cette source et Sources IPTV (Réglages → Sources → Types de liens) pour parcourir ses films et séries.</string>
+    <string name="iptv_import">Importer</string>
+    <string name="iptv_import_live">Chaînes en direct</string>
+    <string name="iptv_import_vod">Films et séries</string>
+    <string name="iptv_import_one">Gardez-en au moins une cochée.</string>
+    <string name="live_view_browse">Parcourir</string>
+    <string name="live_recent">Vus récemment</string>
+    <string name="live_source_switch">Source</string>
+    <string name="live_channel_guide">Programme</string>
+    <string name="live_watch_live">Regarder en direct</string>
+    <string name="live_today">Aujourd\'hui</string>
+    <string name="live_tag_live">DIRECT</string>
+    <string name="live_tag_catch_up">REPLAY</string>
+    <string name="live_catch_up_days">Replay : %1$d jours</string>
+    <string name="live_not_started">%1$s n\'a pas encore commencé</string>
+    <string name="live_no_catch_up">Ce programme ne peut pas être revu</string>
+    <string name="live_catch_up_failed">Impossible d\'ouvrir cet enregistrement</string>
+    <string name="live_fav_short">★  Favori</string>
+    <string name="live_unfav_short">☆  Retirer des favoris</string>
+    <string name="live_categories_hint">Désactivez ce que vous ne regardez jamais : TV en direct et Toutes les chaînes laissent ces catégories de côté.</string>
+    <string name="live_browse_preview">Appuyez sur OK sur une chaîne pour la lire ici. OK à nouveau : plein écran</string>
+    <string name="search_goal_short">Quand la recherche de liens s\'arrête. Fin du délai trouve le plus de liens.</string>
 </resources>

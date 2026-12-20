@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="htm_moving">Spostamento. Su o giù per spostare, OK per rilasciare.</string>
-    <string name="htm_hint_tv">Tieni premuto OK su una riga per spostarla.</string>
+    <string name="htm_hint_tv">Tieni premuto OK su una riga o premi Sposta. Su e Giù la spostano; OK la posa.</string>
     <string name="htm_hint_phone">Tieni premuta una riga e trascinala.</string>
     <string name="htm_move">Sposta</string>
 </resources>

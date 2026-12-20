@@ -33,7 +33,8 @@ class PlayerBackActionTest {
         sheetOpen: Boolean = false,
         controlsVisible: Boolean = false,
         controlsShownByBack: Boolean = false,
-    ) = decidePlayerBack(isTv, pausedByViewer, sheetOpen, controlsVisible, controlsShownByBack)
+        live: Boolean = false,
+    ) = decidePlayerBack(isTv, pausedByViewer, sheetOpen, controlsVisible, controlsShownByBack, live)
 
     // TV-014: one Back leaves a paused video, whatever the controls are doing.
     @Test fun `tv paused exits at once when controls are visible`() {
@@ -84,5 +85,14 @@ class PlayerBackActionTest {
             PlayerBackAction.DISMISS_SHEET,
             decide(isTv = false, sheetOpen = true, controlsVisible = true),
         )
+    }
+
+    @Test fun `tv live channel leaves on the first Back, controls hidden or shown`() {
+        assertEquals(PlayerBackAction.EXIT_PLAYER, decide(live = true, controlsVisible = false))
+        assertEquals(PlayerBackAction.EXIT_PLAYER, decide(live = true, controlsVisible = true))
+    }
+
+    @Test fun `tv live channel closes an open sheet first`() {
+        assertEquals(PlayerBackAction.DISMISS_SHEET, decide(live = true, sheetOpen = true))
     }
 }

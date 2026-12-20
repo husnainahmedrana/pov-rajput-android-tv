@@ -45,17 +45,31 @@ class EasynewsApi internal constructor(
         if (identity.type == "series") {
             require(identity.season >= 0 && identity.episode > 0) { "Choose an episode before searching Easynews." }
             val episode = "S${identity.season.toString().padStart(2, '0')}E${identity.episode.toString().padStart(2, '0')}"
-            return query("${identity.title} $episode", username, password).filter { matches(it.title, identity, null) }
+            return query("${words(identity.title)} $episode", username, password).filter { matches(it.title, identity, null) }
         }
         // Easynews matches words anywhere in a file name, so "Verity" alone finds unrelated files: search with the
         // release year, and keep only names that start with the title followed by that year.
         val year = year(identity)
         if (year != null) {
-            val dated = query("${identity.title} $year", username, password).filter { matches(it.title, identity, year) }
+            val dated = query("${words(identity.title)} $year", username, password).filter { matches(it.title, identity, year) }
             if (dated.isNotEmpty()) return dated
         }
-        return query(identity.title, username, password).filter { matches(it.title, identity, year) }
+        return query(words(identity.title), username, password).filter { matches(it.title, identity, year) }
     }
+
+    /**
+     * The title as plain words for Easynews' search: a word after "-" is left out there, so "Spider-Man" searched
+     * "Spider" without "Man" and found no Spider-Man film. Punctuation goes (file names drop it too).
+     */
+    internal fun words(title: String): String = java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").replace("&", " and ").replace(Regex("['’]"), "")
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    /**
+     * Typed search words: a hyphen inside a word ("Spider-Man", "X-Men") is a space, as it would otherwise leave out the
+     * word after it; one at the start of a word ("spider man -cam") still leaves that word out, as Easynews means it.
+     */
+    internal fun typed(text: String): String = text.trim().replace(Regex("(?<=[\\p{L}\\p{N}])-+(?=[\\p{L}\\p{N}])"), " ")
 
     private val PAGE = 100
 
@@ -64,7 +78,7 @@ class EasynewsApi internal constructor(
 
     /** Page [page] (from 1) of [searchText], and whether that page was full (so there may be another). */
     fun searchTextPage(text: String, page: Int): Pair<List<SourceItem>, Boolean> {
-        val query = text.trim().take(200).takeIf { it.isNotEmpty() } ?: return emptyList<SourceItem>() to false
+        val query = typed(text).take(200).takeIf { it.isNotEmpty() } ?: return emptyList<SourceItem>() to false
         val (username, password) = credentials() ?: return emptyList<SourceItem>() to false
         val json = queryJson(query, username, password, page.coerceAtLeast(1))
         return parse(json) to ((json.optJSONArray("data")?.length() ?: 0) >= PAGE)

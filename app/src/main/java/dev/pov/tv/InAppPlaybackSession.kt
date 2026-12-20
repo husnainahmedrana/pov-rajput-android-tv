@@ -495,8 +495,9 @@ object InAppPlaybackSession {
                     runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } }))))
         // Every byte the player gets is counted for Show download speed (Settings → Playback).
         PlaybackSpeed.reset()
-        // Debrid and direct files keep their opening bytes; Usenet has its own memory budget, so nothing is kept for it.
-        StartBytes.reset(if (dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url)
+        // Debrid and direct files keep their opening bytes; Usenet has its own memory budget, and live channels never
+        // re-read the same bytes, so nothing is kept for either.
+        StartBytes.reset(if (liveStream || dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url)
         val mediaSources = DefaultMediaSourceFactory(PlaybackSpeed.counting(playerSources))
             // A Usenet link already found unplayable fails straight away instead of being asked three more times.
             .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {

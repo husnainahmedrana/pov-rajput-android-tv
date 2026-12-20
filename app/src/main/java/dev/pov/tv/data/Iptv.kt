@@ -12,6 +12,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -22,8 +23,14 @@ import java.util.concurrent.ConcurrentHashMap
 internal data class IptvAccount(val id: String, val name: String, val kind: String, val server: String, val username: String = "", val password: String = "",
                                 val enabled: Boolean = true,
                                 /** A TV guide (XMLTV) link typed for a playlist; blank: the one the playlist names, if any. */
-                                val guide: String = "") {
+                                val guide: String = "",
+                                /** Xtream: what is imported. Unticked lists are never downloaded (an M3U playlist only has channels). */
+                                val live: Boolean = true, val vod: Boolean = true) {
     val xtream get() = kind == XTREAM
+    /** Channels are imported (always for an M3U playlist). */
+    val wantsLive get() = !xtream || live
+    /** Films and shows are imported (Xtream only). */
+    val wantsVod get() = xtream && vod
     /** The in-app add-on address this source answers on (see [Iptv.handle]); it carries no credentials. */
     val address get() = IptvAccounts.address(id)
 
@@ -40,14 +47,15 @@ internal class IptvAccounts(private val get: (String) -> String, private val put
         val array = JSONArray(get(KEY).ifBlank { "[]" })
         (0 until array.length()).mapNotNull { array.optJSONObject(it) }.map {
             IptvAccount(it.getString("id"), it.getString("name"), it.getString("kind"), it.getString("server"), it.optString("username"), it.optString("password"),
-                it.optBoolean("enabled", true), it.optString("guide"))
+                it.optBoolean("enabled", true), it.optString("guide"), it.optBoolean("live", true), it.optBoolean("vod", true))
         }
     } catch (_: Exception) { emptyList() }
 
     fun save(accounts: List<IptvAccount>) {
         put(KEY, JSONArray().apply {
             accounts.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("kind", it.kind).put("server", it.server)
-                .put("username", it.username).put("password", it.password).put("enabled", it.enabled).put("guide", it.guide)) }
+                .put("username", it.username).put("password", it.password).put("enabled", it.enabled).put("guide", it.guide)
+                .put("live", it.live).put("vod", it.vod)) }
         }.toString())
     }
 
@@ -104,7 +112,9 @@ internal class IptvAccounts(private val get: (String) -> String, private val put
 internal data class IptvLink(val url: String, val headers: Map<String, String> = emptyMap())
 internal data class IptvChannel(val id: String, val name: String, val logo: String, val group: String, val links: List<IptvLink>,
                                 /** The channel's id in the playlist's TV guide (M3U "tvg-id"); Xtream asks its guide by stream id. */
-                                val epg: String = "")
+                                val epg: String = "",
+                                /** Xtream: days of catch-up the provider keeps for this channel (0: none). */
+                                val archiveDays: Int = 0)
 /** One programme of a channel's TV guide; times in epoch milliseconds. */
 internal data class IptvProgramme(val title: String, val start: Long, val stop: Long, val description: String = "")
 /** A film or show in an Xtream account's library. [tmdb] when the provider lists it. */
@@ -196,6 +206,7 @@ internal class Iptv(
         channelCache.remove(account.id)
         playlistGuides.keys.removeIf { it.startsWith(account.id + "|") }
         guides.keys.removeIf { it.startsWith("${account.id}:") }
+        fullGuides.keys.removeIf { it.startsWith("${account.id}:") }
         episodeCache.keys.removeIf { it.startsWith("${account.id}:") }
         dir.listFiles()?.filter { it.name.startsWith(account.id) }?.forEach { it.delete() }
         refreshHosts()
@@ -231,11 +242,11 @@ internal class Iptv(
         }
         finished("login")
         val channels = channels(account)
-        state = state.copy(channels = channels.size); finished("channels")
-        val movies = if (account.xtream) runCatching { count(titles(account, "movie")) }.getOrDefault(0) else 0
-        if (account.xtream) { state = state.copy(movies = movies); finished("movie") }
-        val shows = if (account.xtream) runCatching { count(titles(account, "series")) }.getOrDefault(0) else 0
-        if (account.xtream) { state = state.copy(shows = shows); finished("series") }
+        if (account.wantsLive) { state = state.copy(channels = channels.size); finished("channels") }
+        val movies = if (account.wantsVod) runCatching { count(titles(account, "movie")) }.getOrDefault(0) else 0
+        if (account.wantsVod) { state = state.copy(movies = movies); finished("movie") }
+        val shows = if (account.wantsVod) runCatching { count(titles(account, "series")) }.getOrDefault(0) else 0
+        if (account.wantsVod) { state = state.copy(shows = shows); finished("series") }
         refreshHosts()
         if (channels.isEmpty() && movies == 0 && shows == 0) throw IllegalStateException("This source has no channels.")
         return IptvSummary(channels.size, groups(channels), movies, shows, expires)
@@ -250,11 +261,15 @@ internal class Iptv(
      * time, so a background refresh landing on disk replaces what is remembered at once (as [shelf] does).
      */
     fun channels(account: IptvAccount): List<IptvChannel> {
-        val file = File(dir, "${account.id}-channels.json")
+        // Channels not imported for this source: nothing is downloaded or kept.
+        if (!account.wantsLive) return emptyList()
+        val file = File(dir, "${account.id}-channels.v2.json")
         channelCache[account.id]?.takeIf {
             now() - it.at < CHANNELS_KEEP_MS && file.lastModified() == it.fileAt
         }?.let { return it.value }
-        val kept = keptFile("${account.id}-channels.json", CHANNELS_KEEP_MS) { out ->
+        // The copy saved before catch-up days were kept (0.4.41 and older) is never read again.
+        File(dir, "${account.id}-channels.json").takeIf { it.exists() }?.delete()
+        val kept = keptFile("${account.id}-channels.v2.json", CHANNELS_KEEP_MS) { out ->
             val fresh = downloadChannels(account)
             rememberChannels(account, fresh)
             out.write(JSONArray().apply { fresh.forEach { put(channelJson(it)) } }.toString())
@@ -281,12 +296,13 @@ internal class Iptv(
             .associate { it["category_id"].orEmpty() to it["category_name"].orEmpty().trim() }
         open(xtream(account, "get_live_streams"), emptyMap()).use { input ->
             var read = 0
-            ArrayList<Map<String, String>>().also { rows -> forEachObject(input, setOf("stream_id", "name", "stream_icon", "category_id")) { rows += it; counted("channels", ++read) } }
+            ArrayList<Map<String, String>>().also { rows -> forEachObject(input, setOf("stream_id", "name", "stream_icon", "category_id", "tv_archive", "tv_archive_duration")) { rows += it; counted("channels", ++read) } }
         }.mapNotNull { row ->
                 val id = row["stream_id"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val name = AddonContent.cleanName(row["name"].orEmpty()).ifBlank { return@mapNotNull null }
                 // The link is built when played (it holds the login), so the cached list holds no credentials.
-                IptvChannel("x:$id", name.take(200), web(row["stream_icon"].orEmpty()), categories[row["category_id"]].orEmpty(), emptyList())
+                val archive = if (row["tv_archive"] == "1") row["tv_archive_duration"]?.toIntOrNull()?.coerceIn(0, 31) ?: 0 else 0
+                IptvChannel("x:$id", name.take(200), web(row["stream_icon"].orEmpty()), categories[row["category_id"]].orEmpty(), emptyList(), archiveDays = archive)
             }.take(M3u.MAX_CHANNELS)
     }
 
@@ -331,7 +347,7 @@ internal class Iptv(
 
     private fun libraryAccount(accountId: String): IptvAccount {
         check(vodOn()) { "IPTV Sources is switched off in Settings → Sources → Link types." }
-        return accounts().firstOrNull { it.id == accountId && it.enabled && it.xtream } ?: throw IllegalStateException("This IPTV source was removed.")
+        return accounts().firstOrNull { it.id == accountId && it.enabled && it.wantsVod } ?: throw IllegalStateException("This IPTV source was removed.")
     }
 
     /** The source's [type] ("movie" or "series") titles, copies of one title together, newest first. Call on a worker. */
@@ -472,7 +488,7 @@ internal class Iptv(
         val account = accounts().firstOrNull { it.id == id } ?: throw IllegalStateException("This IPTV source was removed.")
         val parts = url.substringBefore('?').removePrefix(account.address).trim('/').split('/')
         val live = parts.firstOrNull() == "catalog" || parts.getOrNull(1) == CatalogAddons.LIVE || parts.getOrNull(2)?.let(::decode)?.let { it.startsWith("x:") || it.startsWith("m:") } == true
-        if (!account.enabled || !(if (live) switchedOn() else vodOn())) return when (parts.firstOrNull()) {
+        if (!account.enabled || !(if (live) switchedOn() && account.wantsLive else vodOn() && account.wantsVod)) return when (parts.firstOrNull()) {
             "catalog" -> JSONObject().put("metas", JSONArray())
             "stream" -> JSONObject().put("streams", JSONArray())
             else -> manifest(account)
@@ -752,6 +768,47 @@ internal class Iptv(
         return list
     }
 
+    /** Days of catch-up the provider keeps for [channelId] (0: none, or not an Xtream source). */
+    fun archiveDays(accountId: String, channelId: String): Int {
+        val account = accounts().firstOrNull { it.id == accountId && it.enabled && it.xtream } ?: return 0
+        return channels(account).firstOrNull { it.id == channelId }?.archiveDays ?: 0
+    }
+
+    private val fullGuides = ConcurrentHashMap<String, Kept<List<IptvProgramme>>>()
+
+    /**
+     * Every programme the source knows for a channel, the ones already shown too (for its guide page and catch-up).
+     * Xtream: the provider's whole table for that channel; a playlist: its guide file. Kept for half an hour.
+     */
+    fun fullGuide(accountId: String, channelId: String): List<IptvProgramme> {
+        val key = "$accountId:$channelId"
+        fullGuides[key]?.takeIf { now() - it.at < GUIDE_FULL_MS }?.let { return it.value }
+        val account = accounts().firstOrNull { it.id == accountId && it.enabled } ?: return emptyList()
+        val list = runCatching {
+            if (account.xtream) IptvGuide.shortEpg(readJson(xtream(account, "get_simple_data_table", "&stream_id=${enc(channelId.removePrefix("x:"))}")))
+            else channels(account).firstOrNull { it.id == channelId }?.epg?.takeIf { it.isNotBlank() }?.let { playlistGuide(account)[it] }.orEmpty()
+        }.getOrDefault(emptyList()).distinctBy { it.start }.sortedBy { it.start }
+        fullGuides[key] = Kept(now(), list)
+        return list
+    }
+
+    private val zones = ConcurrentHashMap<String, TimeZone>()
+
+    /**
+     * The address that plays a programme already shown on [channelId] (Xtream catch-up), or null when the channel keeps
+     * none. The provider reads the start in its own time zone.
+     */
+    fun catchUpUrl(accountId: String, channelId: String, start: Long, stop: Long): String? {
+        val account = accounts().firstOrNull { it.id == accountId && it.enabled && it.xtream } ?: return null
+        if (archiveDays(accountId, channelId) <= 0) return null
+        val zone = zones[account.id] ?: runCatching {
+            readJson(xtream(account, null)).optJSONObject("server_info")?.optString("timezone")?.takeIf { it.isNotBlank() }?.let(TimeZone::getTimeZone)
+        }.getOrNull()?.also { zones[account.id] = it } ?: TimeZone.getTimeZone("UTC")
+        val minutes = ((stop - start + 59_999) / 60_000).coerceIn(1, 24 * 60)
+        val at = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US).apply { timeZone = zone }.format(java.util.Date(start))
+        return "${account.server}/timeshift/${enc(account.username)}/${enc(account.password)}/$minutes/$at/${enc(channelId.removePrefix("x:"))}.ts"
+    }
+
     private fun playlistGuide(account: IptvAccount): Map<String, List<IptvProgramme>> {
         val key = account.id + "|" + account.guide
         playlistGuides[key]?.takeIf { now() - it.at < GUIDE_FILE_MS }?.let { return it.value }
@@ -817,6 +874,7 @@ internal class Iptv(
 
         const val LIVE_CATALOG = "live"
         private const val GUIDE_ITEMS = 16
+        private const val GUIDE_FULL_MS = 30 * 60 * 1000L
         private const val GUIDE_FILE_MS = 60 * 60 * 1000L
         const val KEEP_MS = 12 * 60 * 60 * 1000L
         /** Channel lists are read again sooner: sports providers name channels after today's events. */
@@ -845,7 +903,7 @@ internal class Iptv(
             if ((uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) && !uri.host.isNullOrBlank() && uri.userInfo == null) value.trim() else ""
         } catch (_: Exception) { "" }
 
-        private fun channelJson(channel: IptvChannel) = JSONObject().put("i", channel.id).put("n", channel.name).put("l", channel.logo).put("g", channel.group).put("e", channel.epg)
+        private fun channelJson(channel: IptvChannel) = JSONObject().put("i", channel.id).put("n", channel.name).put("l", channel.logo).put("g", channel.group).put("e", channel.epg).put("a", channel.archiveDays)
             .put("u", JSONArray().apply { channel.links.forEach { put(JSONObject().put("u", it.url).put("h", JSONObject(it.headers))) } })
 
         private fun channelOf(json: JSONObject): IptvChannel {
@@ -854,7 +912,7 @@ internal class Iptv(
                 (0 until links.length()).mapNotNull { links.optJSONObject(it) }.map { link ->
                     val headers = link.optJSONObject("h")
                     IptvLink(link.optString("u"), headers?.keys()?.asSequence()?.associateWith { headers.optString(it) }.orEmpty())
-                }, json.optString("e"))
+                }, json.optString("e"), json.optInt("a"))
         }
 
         internal fun readObjects(input: InputStream, fields: Set<String>): List<Map<String, String>> =

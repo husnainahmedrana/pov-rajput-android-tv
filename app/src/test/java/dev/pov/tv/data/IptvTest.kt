@@ -277,7 +277,7 @@ class IptvTest {
             """.trimIndent().byteInputStream()
         }, now = { clock })
         // The disk copy from the previous day still names the channel Queue TV 001.
-        val file = File(folder.root, "slow1-channels.json")
+        val file = File(folder.root, "slow1-channels.v2.json")
         file.writeText("""[{"i":"m:1","n":"Queue TV 001","l":"","g":"Queue","e":"","u":[{"u":"http://tv.example/q1.m3u8","h":{}}]}]""")
         file.setLastModified(clock - 25 * 60 * 60 * 1000L)
         // First open: the old copy answers at once while the fresh list downloads behind it.

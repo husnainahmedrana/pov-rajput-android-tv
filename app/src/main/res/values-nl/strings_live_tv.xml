@@ -84,7 +84,7 @@
     <string name="live_guide_next">Hierna: %1$s · %2$s</string>
     <string name="iptv_guide_link">Tv-gidslink (optioneel)</string>
     <string name="iptv_guide_link_hint">https://…/guide.xml · leeg: de gids van de afspeellijst</string>
-    <string name="live_view_guide">Gids</string>
+    <string name="live_view_guide">Tv-gids</string>
     <string name="live_view_cards">Tegels</string>
     <string name="live_guide_title">Tv-gids</string>
     <string name="live_guide_none">Geen programma-informatie</string>
@@ -116,4 +116,25 @@
     <string name="iptv_all_categories">Alle categorieën</string>
     <string name="iptv_library_empty">Hier staat nog niets. Probeer een andere categorie.</string>
     <string name="iptv_library_off">Zet deze bron en IPTV-bronnen aan (Instellingen → Bronnen → Linktypen) om de films en series te bekijken.</string>
+    <string name="iptv_import">Importeren</string>
+    <string name="iptv_import_live">Livezenders</string>
+    <string name="iptv_import_vod">Films en series</string>
+    <string name="iptv_import_one">Laat er minstens één aangevinkt.</string>
+    <string name="live_view_browse">Bladeren</string>
+    <string name="live_recent">Recent bekeken</string>
+    <string name="live_source_switch">Bron</string>
+    <string name="live_channel_guide">Programma</string>
+    <string name="live_watch_live">Live kijken</string>
+    <string name="live_today">Vandaag</string>
+    <string name="live_tag_live">LIVE</string>
+    <string name="live_tag_catch_up">TERUGKIJKEN</string>
+    <string name="live_catch_up_days">Terugkijken: %1$d dagen</string>
+    <string name="live_not_started">%1$s is nog niet begonnen</string>
+    <string name="live_no_catch_up">Dit programma kan niet worden teruggekeken</string>
+    <string name="live_catch_up_failed">Deze opname kon niet worden geopend</string>
+    <string name="live_fav_short">★  Favoriet</string>
+    <string name="live_unfav_short">☆  Geen favoriet</string>
+    <string name="live_categories_hint">Zet uit wat je nooit kijkt: Live tv en Alle zenders laten die categorieën weg.</string>
+    <string name="live_browse_preview">Druk op OK op een zender om hem hier te spelen. Nog eens OK: volledig scherm</string>
+    <string name="search_goal_short">Wanneer het zoeken naar links stopt. Tijdslimiet vindt de meeste links.</string>
 </resources>

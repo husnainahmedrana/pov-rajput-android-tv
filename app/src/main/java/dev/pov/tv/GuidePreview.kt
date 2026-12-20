@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
@@ -35,11 +36,14 @@ internal class GuidePreview(private val context: Context, private val host: Fram
     /** Plays the channel named [channelKey] after [delayMs] unless another is picked first (same channel: nothing). */
     fun select(channelKey: String, delayMs: Long = REST_MS) {
         if (channelKey == key) return
-        stop(); key = channelKey
+        // The picture playing now stays until focus rests: letting a player go takes a moment on the main thread,
+        // and doing it for every channel passed made moving through the cards stutter.
+        serial++; handler.removeCallbacksAndMessages(null); key = channelKey
         val ticket = serial
-        stateChanged(State.WAITING)
+        if (player == null) stateChanged(State.WAITING)
         handler.postDelayed({
             if (ticket != serial) return@postDelayed
+            release()
             stateChanged(State.LOADING)
             background(Runnable {
                 val link = runCatching { resolve(channelKey) }.getOrNull()
@@ -55,7 +59,11 @@ internal class GuidePreview(private val context: Context, private val host: Fram
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000).setDefaultRequestProperties(headers)
         headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { http.setUserAgent(it.value) }
-        val exo = ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        // The full-screen player's audio decoders too: many channels carry AC-3 or MP2 sound the device can't decode
+        // itself, and without FFmpeg the picture played silent.
+        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val exo = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         val surface = TextureView(context)
         host.addView(surface, 0, FrameLayout.LayoutParams(-1, -1))
         exo.setVideoTextureView(surface)
@@ -76,10 +84,14 @@ internal class GuidePreview(private val context: Context, private val host: Fram
     /** Lets the stream go (leaving the guide, or before the full-screen player takes the connection). */
     fun stop() {
         serial++; handler.removeCallbacksAndMessages(null)
-        player?.release(); player = null
-        video?.let { host.removeView(it) }; video = null
+        release()
         key = ""
         stateChanged(State.IDLE)
+    }
+
+    private fun release() {
+        player?.release(); player = null
+        video?.let { host.removeView(it) }; video = null
     }
 
     val active: Boolean get() = player != null

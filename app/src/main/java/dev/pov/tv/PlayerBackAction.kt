@@ -29,8 +29,11 @@ internal fun decidePlayerBack(
     sheetOpen: Boolean,
     controlsVisible: Boolean,
     controlsShownByBack: Boolean,
+    live: Boolean = false,
 ): PlayerBackAction = when {
     sheetOpen -> PlayerBackAction.DISMISS_SHEET
+    // A live channel has no place to lose and plays on where it was picked: one Back leaves.
+    live -> PlayerBackAction.EXIT_PLAYER
     !isTv -> if (controlsVisible) PlayerBackAction.HIDE_CONTROLS else PlayerBackAction.EXIT_PLAYER
     pausedByViewer -> PlayerBackAction.EXIT_PLAYER
     !controlsVisible -> PlayerBackAction.SHOW_CONTROLS

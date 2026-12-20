@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="htm_moving">A mover. Cima ou baixo para mover, OK para largar.</string>
-    <string name="htm_hint_tv">Mantenha OK numa linha para a mover.</string>
+    <string name="htm_hint_tv">Mantenha OK numa linha ou carregue em Mover. Cima e Baixo levam-na; OK pousa-a.</string>
     <string name="htm_hint_phone">Mantenha uma linha premida e arraste-a.</string>
     <string name="htm_move">Mover</string>
 </resources>

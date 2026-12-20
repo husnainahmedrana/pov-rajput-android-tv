@@ -219,8 +219,8 @@ class Torznab(
         val byId = if (series) "t=tvsearch&imdbid=${identity.imdbId}$episode".takeIf { "imdbid" in caps.tv }
             else "t=movie&imdbid=${identity.imdbId}&cat=2000".takeIf { "imdbid" in caps.movie }
         val byName = if (identity.title.isBlank()) null
-            else if (series) "t=tvsearch&q=${Net.encode(identity.title)}$episode"
-            else "t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000"
+            else if (series) "t=tvsearch&q=${Net.encode(searchWords(identity.title))}$episode"
+            else "t=search&q=${Net.encode(listOfNotNull(searchWords(identity.title), year?.toString()).joinToString(" "))}&cat=2000"
         // Both at once: most trackers answer an id search with nothing, and asking by name only after that cost a
         // whole extra round trip. The name's answer is used only when the id found nothing, as before.
         val nameSearch = if (byId != null && byName != null) submit { runCatching { ask(indexer, byName, agent) } } else null
@@ -238,10 +238,10 @@ class Torznab(
         // Season packs: private trackers often keep only those, and an aggregate's other trackers answering the
         // episode would otherwise hide them. Kept a while, so the next episode of the season finds them at once.
         val packs: java.util.concurrent.Future<List<Release>>? = if (series && identity.title.isNotBlank() && SeasonPacks.enabled())
-            submit { runCatching { ask(indexer, "t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}", agent) }.getOrDefault(emptyList()) } else null
+            submit { runCatching { ask(indexer, "t=tvsearch&q=${Net.encode(searchWords(identity.title))}&season=${identity.season}", agent) }.getOrDefault(emptyList()) } else null
         val otherSearches = names(others).map { other -> submit {
-            runCatching { if (series) ask(indexer, "t=tvsearch&q=${Net.encode(other)}&season=${identity.season}", agent)
-                else ask(indexer, "t=search&q=${Net.encode(listOfNotNull(other, year?.toString()).joinToString(" "))}&cat=2000", agent) }.getOrDefault(emptyList())
+            runCatching { if (series) ask(indexer, "t=tvsearch&q=${Net.encode(searchWords(other))}&season=${identity.season}", agent)
+                else ask(indexer, "t=search&q=${Net.encode(listOfNotNull(searchWords(other), year?.toString()).joinToString(" "))}&cat=2000", agent) }.getOrDefault(emptyList())
         } }
         return (listOfNotNull(packs) + otherSearches).flatMap { runCatching { it.get(EXTRA_WAIT_S, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList()) }
     }

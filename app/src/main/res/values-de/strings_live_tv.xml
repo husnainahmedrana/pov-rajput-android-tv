@@ -84,7 +84,7 @@
     <string name="live_guide_next">Danach: %1$s · %2$s</string>
     <string name="iptv_guide_link">TV-Guide-Link (optional)</string>
     <string name="iptv_guide_link_hint">https://…/guide.xml · leer: Guide der Playlist</string>
-    <string name="live_view_guide">Guide</string>
+    <string name="live_view_guide">TV-Guide</string>
     <string name="live_view_cards">Kacheln</string>
     <string name="live_guide_title">TV-Guide</string>
     <string name="live_guide_none">Keine Programminfos</string>
@@ -116,4 +116,25 @@
     <string name="iptv_all_categories">Alle Kategorien</string>
     <string name="iptv_library_empty">Hier ist noch nichts. Versuche eine andere Kategorie.</string>
     <string name="iptv_library_off">Schalte diese Quelle und IPTV-Quellen (Einstellungen → Quellen → Linkarten) ein, um ihre Filme und Serien zu durchsuchen.</string>
+    <string name="iptv_import">Importieren</string>
+    <string name="iptv_import_live">Live-Sender</string>
+    <string name="iptv_import_vod">Filme und Serien</string>
+    <string name="iptv_import_one">Mindestens eines muss ausgewählt bleiben.</string>
+    <string name="live_view_browse">Durchsuchen</string>
+    <string name="live_recent">Zuletzt gesehen</string>
+    <string name="live_source_switch">Quelle</string>
+    <string name="live_channel_guide">Programm</string>
+    <string name="live_watch_live">Live ansehen</string>
+    <string name="live_today">Heute</string>
+    <string name="live_tag_live">LIVE</string>
+    <string name="live_tag_catch_up">NACHHOLEN</string>
+    <string name="live_catch_up_days">Nachholen: %1$d Tage</string>
+    <string name="live_not_started">%1$s hat noch nicht begonnen</string>
+    <string name="live_no_catch_up">Diese Sendung kann nicht erneut angesehen werden</string>
+    <string name="live_catch_up_failed">Diese Aufnahme konnte nicht geöffnet werden</string>
+    <string name="live_fav_short">★  Favorit</string>
+    <string name="live_unfav_short">☆  Kein Favorit</string>
+    <string name="live_categories_hint">Schalte aus, was du nie schaust: Live-TV und Alle Sender lassen diese Kategorien weg.</string>
+    <string name="live_browse_preview">OK auf einem Sender spielt ihn hier ab. Nochmal OK: Vollbild</string>
+    <string name="search_goal_short">Wann die Linksuche endet. Zeitlimit findet die meisten Links.</string>
 </resources>

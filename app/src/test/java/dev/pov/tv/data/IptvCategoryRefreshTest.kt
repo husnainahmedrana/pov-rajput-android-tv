@@ -58,7 +58,7 @@ class IptvCategoryRefreshTest {
 
         // The playlist renames its group and the kept channel file ages past its freshness span.
         body.set(playlist("Renamed"))
-        check(File(folder.root, "acc1-channels.json")
+        check(File(folder.root, "acc1-channels.v2.json")
             .setLastModified(System.currentTimeMillis() - Iptv.CHANNELS_KEEP_MS - 60_000))
         gate.set(CountDownLatch(1))
         val relaunched = iptv()

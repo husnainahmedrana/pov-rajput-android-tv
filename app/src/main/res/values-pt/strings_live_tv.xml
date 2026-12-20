@@ -84,7 +84,7 @@
     <string name="live_guide_next">A seguir: %1$s · %2$s</string>
     <string name="iptv_guide_link">Ligação do guia de TV (opcional)</string>
     <string name="iptv_guide_link_hint">https://…/guide.xml · vazio: o guia da lista</string>
-    <string name="live_view_guide">Guia</string>
+    <string name="live_view_guide">Guia de TV</string>
     <string name="live_view_cards">Cartões</string>
     <string name="live_guide_title">Guia de TV</string>
     <string name="live_guide_none">Sem informação do guia</string>
@@ -116,4 +116,25 @@
     <string name="iptv_all_categories">Todas as categorias</string>
     <string name="iptv_library_empty">Ainda não há nada aqui. Experimente outra categoria.</string>
     <string name="iptv_library_off">Ative esta fonte e Fontes IPTV (Definições → Fontes → Tipos de ligação) para explorar os seus filmes e séries.</string>
+    <string name="iptv_import">Importar</string>
+    <string name="iptv_import_live">Canais ao vivo</string>
+    <string name="iptv_import_vod">Filmes e séries</string>
+    <string name="iptv_import_one">Mantenha pelo menos uma marcada.</string>
+    <string name="live_view_browse">Explorar</string>
+    <string name="live_recent">Vistos recentemente</string>
+    <string name="live_source_switch">Fonte</string>
+    <string name="live_channel_guide">Programação</string>
+    <string name="live_watch_live">Ver em direto</string>
+    <string name="live_today">Hoje</string>
+    <string name="live_tag_live">DIRETO</string>
+    <string name="live_tag_catch_up">VER DE NOVO</string>
+    <string name="live_catch_up_days">Ver de novo: %1$d dias</string>
+    <string name="live_not_started">%1$s ainda não começou</string>
+    <string name="live_no_catch_up">Este programa não pode ser visto novamente</string>
+    <string name="live_catch_up_failed">Não foi possível abrir esta gravação</string>
+    <string name="live_fav_short">★  Favorito</string>
+    <string name="live_unfav_short">☆  Remover favorito</string>
+    <string name="live_categories_hint">Desligue o que nunca vê: TV em direto e Todos os canais deixam essas categorias de fora.</string>
+    <string name="live_browse_preview">Carregue em OK num canal para o ver aqui. OK de novo: ecrã inteiro</string>
+    <string name="search_goal_short">Quando a pesquisa de links termina. Fim do tempo encontra mais links.</string>
 </resources>

@@ -43,7 +43,13 @@ internal object HoldMenu {
         }
         val pill = SlidingFocusPill(rows, views, radius = dp(12).toFloat())
         views.forEach { view -> view.setOnFocusChangeListener { _, focused -> pill.focusChanged(view, focused) } }
-        card.addView(rows, LinearLayout.LayoutParams(-1, -2))
+        // A long menu (many sources) scrolls, keeping the highlighted option in view, instead of running off the screen.
+        val tallest = (context.resources.displayMetrics.heightPixels * 0.82f).toInt() - dp(90)
+        val scroll = object : android.widget.ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
+                super.onMeasure(widthMeasureSpec, android.view.View.MeasureSpec.makeMeasureSpec(tallest, android.view.View.MeasureSpec.AT_MOST))
+        }.apply { isVerticalScrollBarEnabled = false; isFillViewport = false; addView(rows, android.widget.FrameLayout.LayoutParams(-1, -2)) }
+        card.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         dialog.setContentView(card)
         dialog.setCanceledOnTouchOutside(true)
         dialog.window?.apply {

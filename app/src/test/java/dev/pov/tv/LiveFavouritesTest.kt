@@ -110,6 +110,8 @@ class LiveFavouritesTest {
         activity.getSharedPreferences("pov_live_tv", 0).edit()
             .putString("source", savedSource)
             .putString("favourites", """[{"addon":"local","id":"201","name":"Channel 201"}]""")
+            // The cards page (the TV opens Browse unless Cards was picked).
+            .putBoolean("cards-view:local", true)
             .apply()
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "livePage",
             from(Int::class.javaPrimitiveType, -1), from(String::class.java, null))

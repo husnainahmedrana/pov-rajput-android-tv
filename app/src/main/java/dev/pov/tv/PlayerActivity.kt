@@ -256,7 +256,9 @@ class PlayerActivity : Activity() {
                 onPinch = { zoomIn -> setScreenFit(if (zoomIn) PlayerScreenFit.FILL else PlayerScreenFit.FIT, announce = true) })
         }
         buildSplash()
-        openCurtain()
+        // A live channel already playing (Live TV's picture, the mini player) just grows to full screen and back: the
+        // black fade in and out flashed between the two pictures.
+        if (!(intent.getBooleanExtra("reuse_session", false) && intent.getBooleanExtra("live", false) && InAppPlaybackSession.hasActive())) openCurtain()
         // A recreation (font scale, density, ...) keeps the live session: the session plays the picked link, while
         // this intent may still name the first one. Only a fresh launch without the reuse extra starts anew.
         val reuse = shouldReuseSession(
@@ -2217,6 +2219,7 @@ class PlayerActivity : Activity() {
                     sheetOpen = activeDialog?.isShowing == true,
                     controlsVisible = view.isControllerFullyVisible,
                     controlsShownByBack = controlsShownByBack,
+                    live = intent.getBooleanExtra("live", false),
                 )
             ) {
                 // A real sheet (Info, Episodes, tracks, Streams) closes first; the next Back then leaves.

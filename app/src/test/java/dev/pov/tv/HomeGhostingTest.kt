@@ -458,11 +458,12 @@ class HomeGhostingTest {
         call("placeFlixRow", card)
         assertEquals(10, neighbourJobs.jobs.size)
 
+        // A small memory budget keeps the next two titles in the direction of travel (▶ here) before the rows above and below.
         cache().resize(18 * 1024 * 1024)
         call("placeFlixRow", card)
-        assertEquals(previewKeys(above, below), get("neighbourKeys"))
+        assertEquals(previewKeys(next, second), get("neighbourKeys"))
         while (neighbourJobs.jobs.isNotEmpty()) neighbourJobs.runNext()
-        assertEquals(setOf(above.background, below.background, logo(above), logo(below)), fetches.toSet())
+        assertEquals(setOf(next.background, second.background, logo(next), logo(second)), fetches.toSet())
         assertEquals(4, fetches.size)
     }
 

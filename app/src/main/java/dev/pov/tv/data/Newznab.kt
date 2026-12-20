@@ -68,11 +68,11 @@ class Newznab(
             val episode = "&season=${identity.season}&ep=${identity.episode}"
             if ("imdbid" in caps.tv) releases = askAll("t=tvsearch&imdbid=$imdb$episode&cat=5000")
             if (releases.isEmpty() && identity.title.isNotBlank())
-                releases = ask("t=tvsearch&q=${Net.encode(identity.title)}$episode&cat=5000").filter { named(it.title, identity, null) }
+                releases = ask("t=tvsearch&q=${Net.encode(searchWords(identity.title))}$episode&cat=5000").filter { named(it.title, identity, null) }
         } else {
             if ("imdbid" in caps.movie) releases = askAll("t=movie&imdbid=$imdb&cat=2000")
             if (releases.isEmpty() && identity.title.isNotBlank())
-                releases = ask("t=search&q=${Net.encode(listOfNotNull(identity.title, year?.toString()).joinToString(" "))}&cat=2000").filter { named(it.title, identity, year) }
+                releases = ask("t=search&q=${Net.encode(listOfNotNull(searchWords(identity.title), year?.toString()).joinToString(" "))}&cat=2000").filter { named(it.title, identity, year) }
         }
         // The viewer's audio language (Settings → Usenet): releases posted under the title in that language, or tagged
         // with it, are often not linked to the IMDb id, so the id search never returns them. One or two more searches.
@@ -126,7 +126,7 @@ class Newznab(
         val found = try {
             when {
                 "imdbid" in caps.tv -> parse(get(address(indexer, "t=tvsearch&imdbid=$imdb&season=${identity.season}&cat=5000"), agent)).also { noteUsage(it.usage) }.releases
-                identity.title.isNotBlank() -> parse(get(address(indexer, "t=tvsearch&q=${Net.encode(identity.title)}&season=${identity.season}&cat=5000"), agent))
+                identity.title.isNotBlank() -> parse(get(address(indexer, "t=tvsearch&q=${Net.encode(searchWords(identity.title))}&season=${identity.season}&cat=5000"), agent))
                     .also { noteUsage(it.usage) }.releases.filter { packNamed(it.title, identity) }
                 else -> null
             }
@@ -186,7 +186,8 @@ class Newznab(
     /** [searchText] from result [offset] (0, 100, 200…), and whether the indexer's page was full (so there may be more). */
     fun searchTextPage(indexer: NewznabIndexer, query: String, category: String?, offset: Int, agent: String, newsProvider: String = "",
                        noteUsage: (String) -> Unit = {}): Pair<List<SourceItem>, Boolean> {
-        val text = query.trim().take(200)
+        // A hyphen inside a word ("Spider-Man") is a space; one starting a word ("-cam") still leaves it out.
+        val text = query.trim().replace(Regex("(?<=[\\p{L}\\p{N}])-+(?=[\\p{L}\\p{N}])"), " ").take(200)
         if (text.isEmpty()) return emptyList<SourceItem>() to false
         val answer = parse(get(address(indexer, "t=search&q=${Net.encode(text)}" + (category?.let { "&cat=$it" } ?: "") +
             (if (offset > 0) "&offset=$offset" else "")), agent))
@@ -413,3 +414,9 @@ object UsenetLinks {
         return season to number
     }
 }
+
+/**
+ * A title as plain words for an indexer's text search: many read "-word" as "leave this word out" (so "Spider-Man"
+ * searched "Spider" without "Man"), and file names drop the punctuation anyway ("Ocean's" is "Oceans" there).
+ */
+internal fun searchWords(title: String): String = title.replace(Regex("['’]"), "").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
