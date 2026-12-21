@@ -11,7 +11,7 @@ class StartupRestoreTest {
         assertEquals("home", StartupRestore.destinationToRestore(null))
         assertEquals("home", StartupRestore.destinationToRestore(""))
         assertEquals("home", StartupRestore.destinationToRestore("home"))
-        assertEquals("home", StartupRestore.destinationToRestore("live"))
+        assertEquals("live", StartupRestore.destinationToRestore("live"))
     }
 
     @Test fun `the dismissed version is not offered again, a newer one still is`() {

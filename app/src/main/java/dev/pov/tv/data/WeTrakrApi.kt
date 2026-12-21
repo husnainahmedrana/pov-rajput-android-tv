@@ -339,18 +339,32 @@ class WeTrakrApi internal constructor(
         return listOf("movies", "shows", "episodes").joinToString("|") { section ->
             val stamps = activity.optJSONObject(section)
             "${stamps?.optString("last_tracking_watched_at")}/${stamps?.optString("last_tracking_removed_at")}"
-        }
+        } + "|w:" + activity.optJSONObject("shows")?.optString("last_tracking_waiting_at")
     }
 
-    /** Compact rows (ids and numbers only), one page of up to 5,000 each, as WeTrakr asks for library syncs. */
+    /**
+     * Compact rows (ids and numbers only), pages of up to 5,000 walked with WeTrakr's after cursor, as it asks for library
+     * syncs. The play history has one row per play (rewatches too, newest first), so a big account needs several pages.
+     * Shows: fully watched ones plus caught-up ones still airing (waiting), so a show whose every aired episode is
+     * watched gets its ✓ like on WeTrakr with "Show caught-up shows in Watched".
+     */
     override fun watched(): WatchedState {
         fun rows(path: String): List<JSONObject> {
-            val array = try { JSONArray(request("$path${if ('?' in path) "&" else "?"}compact=true&limit=5000")) } catch (error: ApiException) { throw error } catch (_: Exception) { malformed() }
-            return (0 until array.length()).mapNotNull(array::optJSONObject)
+            val records = ArrayList<JSONObject>()
+            var after: String? = null
+            for (page in 0 until 40) {
+                val query = "compact=true&limit=5000" + (after?.let { "&after=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "")
+                val array = try { JSONArray(request("$path${if ('?' in path) "&" else "?"}$query")) } catch (error: ApiException) { throw error } catch (_: Exception) { malformed() }
+                for (index in 0 until array.length()) array.optJSONObject(index)?.let(records::add)
+                val next = Net.lastPaginationNext()
+                if (next == null || next == after || array.length() == 0) break
+                after = next
+            }
+            return records
         }
         fun imdb(ids: JSONObject?) = ids?.optString("imdb")?.takeIf { it.matches(Regex("tt[0-9]{5,12}")) }
         val movies = rows("/sync/tracking/watched/movies").mapNotNull { imdb(it.optJSONObject("ids")) }.toSet()
-        val shows = rows("/sync/tracking/watched/shows").mapNotNull { imdb(it.optJSONObject("ids")) }.toSet()
+        val shows = (rows("/sync/tracking/watched/shows") + rows("/sync/tracking/waiting/shows")).mapNotNull { imdb(it.optJSONObject("ids")) }.toSet()
         val episodes = rows("/sync/tracking/watched/history/episodes").mapNotNull { row ->
             val show = imdb(row.optJSONObject("show_ids")) ?: imdb(row.optJSONObject("show")?.optJSONObject("ids")) ?: return@mapNotNull null
             val season = row.optInt("season_number", -1); val number = row.optInt("number", -1)

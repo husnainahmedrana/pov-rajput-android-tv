@@ -2,6 +2,7 @@
 <resources>
     <string name="ssync_reading">Untertitel wird gelesen…</string>
     <string name="ssync_pick_hint">Zeile gehört? Runter, auswählen, OK wenn sie gesprochen wird</string>
+    <string name="ssync_pick_hint_touch">Zeile gehört? Hinwischen, antippen wenn sie gesprochen wird</string>
     <string name="ssync_lined_up">Ausgerichtet · %1$s</string>
     <string name="ssync_speech">Mit Sprache abgleichen</string>
     <string name="ssync_speech_starting">Höre auf Sprache…</string>

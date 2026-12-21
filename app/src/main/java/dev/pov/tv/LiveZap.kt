@@ -19,4 +19,15 @@ internal object LiveZap {
     }
 
     @Volatile var next: Next? = null
+
+    /** The channel id switched to last in the player (Live TV's page may be rebuilt meanwhile and take it back). */
+    @Volatile var playingChannel = ""
+
+    /**
+     * Finds the next channel's link. Its own thread, not the Live TV page's: on a low-memory box Android closes that
+     * page behind the full-screen player (its workers stop with it), and channel up/down must still work (Bug #24).
+     */
+    val worker: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "pov-live-zap").apply { isDaemon = true }
+    }
 }

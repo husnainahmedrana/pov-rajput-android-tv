@@ -191,7 +191,11 @@ class SimklApi internal constructor(
         val shows = mutableSetOf<String>(); val episodes = mutableSetOf<String>()
         items(request("GET", "/sync/all-items/shows?extended=full"), "shows").forEach { item ->
             val imdb = item.optJSONObject("show")?.let(::imdb) ?: return@forEach
-            if (item.optString("status") == "completed") shows += imdb
+            // Completed, or caught up with a show still airing (Simkl keeps those in watching): every aired episode watched.
+            val watchedCount = item.optInt("watched_episodes_count", -1); val total = item.optInt("total_episodes_count", -1)
+            val notAired = item.optInt("not_aired_episodes_count", 0).coerceAtLeast(0)
+            val caughtUp = watchedCount > 0 && total > 0 && watchedCount >= total - notAired
+            if (item.optString("status") == "completed" || caughtUp) shows += imdb
             val seasons = item.optJSONArray("seasons") ?: return@forEach
             for (s in 0 until seasons.length()) {
                 val season = seasons.optJSONObject(s) ?: continue

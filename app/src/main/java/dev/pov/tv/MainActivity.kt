@@ -425,7 +425,11 @@ class MainActivity : Activity() {
         if (savedInstanceState == null && !publicPreview && !sourcePreview) showSplash()
         if (!publicPreview) refreshWatched()
         dismissedUpdateVersion = savedInstanceState?.getString(StartupRestore.KEY_DISMISSED_UPDATE)
-        shell(); if (sourcePreview) sourceChoiceAudit() else if (StartupRestore.destinationToRestore(savedInstanceState?.getString(StartupRestore.KEY_DESTINATION)) == "settings") settings() else home(); body.post { openLauncherResume(intent); openAddonLink(intent) }; if (!publicPreview) { retrySync(); remindRelink(); checkStartupUpdate() }
+        val restoreTo = StartupRestore.destinationToRestore(savedInstanceState?.getString(StartupRestore.KEY_DESTINATION))
+        val liveSource = savedInstanceState?.getInt(StartupRestore.KEY_LIVE_SOURCE, -1) ?: -1
+        shell(); if (sourcePreview) sourceChoiceAudit() else if (restoreTo == "settings") settings()
+        else if (restoreTo == "live" && DeviceLayout.tv && liveSource >= 0) restoreLiveBrowse(liveSource, savedInstanceState?.getString(StartupRestore.KEY_LIVE_CHANNEL).orEmpty())
+        else home(); body.post { openLauncherResume(intent); openAddonLink(intent) }; if (!publicPreview) { retrySync(); remindRelink(); checkStartupUpdate() }
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener(contentFocusChanged)
         if (!publicPreview) watchSettings(true)
         startLog("onCreate done, ${android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()} ms after the process started")
@@ -659,6 +663,10 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(StartupRestore.KEY_DESTINATION, destination)
+        if (destination == "live" && liveBrowseSource >= 0) {
+            outState.putInt(StartupRestore.KEY_LIVE_SOURCE, liveBrowseSource)
+            outState.putString(StartupRestore.KEY_LIVE_CHANNEL, guideSessionChannel)
+        }
         outState.putString(StartupRestore.KEY_DISMISSED_UPDATE, dismissedUpdateVersion)
     }
 
@@ -712,8 +720,12 @@ class MainActivity : Activity() {
         autoTuneDialog?.dismiss(); autoTuneDialog = null                     // its dismiss stops the test thread
         searchDialog?.dismiss(); authorization?.dismiss(); apiKeyDialog?.dismiss(); miniPlayer?.let(InAppPlaybackSession::detachPlayerView)
         InAppPlaybackSession.removeListener(playbackChanged)
-        StreamChoices.searcher = null
-        PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null; PlayerShowInfo.liveGuide = null
+        // Android closing this page behind the player (a low-memory box; not Back, not a language change): the
+        // player's Streams panel, Info and Episodes go on asking this page until a new one replaces it.
+        if (isFinishing || isChangingConfigurations) {
+            StreamChoices.searcher = null
+            PlayerShowInfo.details = null; PlayerShowInfo.tmdb = null; PlayerShowInfo.liveGuide = null
+        }
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null); cardGuideHandler.removeCallbacksAndMessages(null)
         guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
         worker.shutdownNow(); metadataWorker.shutdownNow(); detailsWarmer.shutdownNow(); nearWarmer.shutdownNow(); pingWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
@@ -3230,9 +3242,34 @@ class MainActivity : Activity() {
      * now and next. OK watches full screen; hold OK opens the channel's guide. Opens on the category and channel last
      * looked at, which starts playing in the picture.
      */
+    /** The Browse page last shown (its source), so a page Android closed behind the player comes back to it. */
+    private var liveBrowseSource = -1
+
+    /**
+     * Android closed this page behind a full-screen channel (a low-memory box): Live TV comes back on the same source,
+     * and the channel still playing returns to its picture (as Back from full screen does when the page stayed).
+     */
+    /** Set by [restoreLiveBrowse]: the Browse page's cards take the still-playing channel into the picture once it is shown. */
+    private var liveRestoreSession = false
+
+    private fun restoreLiveBrowse(source: Int, saved: String) {
+        // A channel switched to in the player since the page was saved is the one playing now.
+        val channel = if (saved.isNotEmpty()) LiveZap.playingChannel.ifEmpty { saved } else ""
+        val playing = channel.isNotEmpty() && InAppPlaybackSession.hasActive()
+        if (playing) guideWatched = channel
+        // The page first, with no channel noted as playing: building a page clears the last Live TV picture, and that
+        // stops a noted channel when the mini player is off (it would stop the one we are bringing back).
+        liveBrowsePage(source)
+        if (!playing) return
+        // Leaving Live TV stops it, as when the page opened it full screen. The cards take it back as they come in
+        // (they load in the background, after this).
+        guideSessionChannel = channel; guideOwnsSession = false; guideSessionPreviewOnly = true; liveRestoreSession = true
+    }
+
     private fun liveBrowsePage(source: Int, pick: String? = null) {
         val sources = liveSources()
         if (source !in sources.indices || !DeviceLayout.tv) { livePage(); return }
+        liveBrowseSource = source
         val (addon, catalog) = sources[source]
         current = { liveBrowsePage(source, pick) }
         destination = "live"; refreshNavigation()
@@ -3279,7 +3316,9 @@ class MainActivity : Activity() {
         val columns = 3; val cardGap = 10
         val cardWidth = (gridWidth - 8 - cardGap * (columns - 1)) / columns
         val cardHeight = cardWidth * 4 / 5
-        val height = resources.displayMetrics.heightPixels - body.paddingTop - body.paddingBottom - dp(40 + 10 - GUIDE_RAISE + 8)
+        // No room for the mini player: this page plays its channel in its own picture. (A page rebuilt behind a playing
+        // channel would otherwise end a third of the way up the screen.)
+        val height = resources.displayMetrics.heightPixels - body.paddingTop - contentBottomPadding(mini = false) - dp(40 + 10 - GUIDE_RAISE + 8)
         val row = LinearLayout(this)
         body.addView(row, LinearLayout.LayoutParams(-1, height.coerceAtLeast(dp(200))))
         // These lists place the focused row themselves with one smooth scroll (the platform's jump to focus stutters).
@@ -3533,6 +3572,11 @@ class MainActivity : Activity() {
                 val card = channelCard(owner, channel)
                 (rowsHost.getChildAt(rowsHost.childCount - 1) as LinearLayout).addView(card, margin(cardWidth, cardHeight, right = cardGap))
                 cards += card
+                // A page Android closed and rebuilt behind the player: its channel, still playing, comes back in the picture.
+                if (liveRestoreSession && channel.id == guideSessionChannel) {
+                    liveRestoreSession = false
+                    rowsHost.post { if (showSession()) focusChannel(key) }
+                }
                 val ring = card.onFocusChangeListener
                 card.setOnFocusChangeListener { view, has ->
                     ring?.onFocusChange(view, has)
@@ -3913,7 +3957,7 @@ class MainActivity : Activity() {
     /** Set while a TV links page is shown: keeps the list drawing only the rows near the screen as it scrolls. */
     private var linkScroll: ((Int) -> Unit)? = null
     private fun stopGuidePreview() {
-        guidePreview?.stop(); guidePreview = null; guideResume = null; guideBack = null; guideHold = null; guideKeys = null
+        guidePreview?.stop(); guidePreview = null; guideResume = null; guideBack = null; guideHold = null; guideKeys = null; liveRestoreSession = false
         guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
         guideSessionDetach?.invoke(); guideSessionDetach = null
         // Leaving the guide with its channel still playing: the floating mini player takes it over, or (mini player
@@ -4462,32 +4506,43 @@ class MainActivity : Activity() {
     private var zapIndex = 0
     /** Set by the TV Guide: opens a channel its own way (reusing the picture's link, following it with focus). */
     private var zapOpen: ((LiveChannel) -> Unit)? = null
+    /** This page's channel switcher, so closing the page clears only its own (not a newer page's). */
+    private var zapNext: LiveZap.Next? = null
     private fun noteZap(addon: CatalogAddon, channel: LiveChannel) {
+        LiveZap.playingChannel = channel.id
         noteRecentChannel(addon, channel)
         val list = liveListing()
         val at = list.indexOfFirst { it.first.id == addon.id && it.second.id == channel.id }
         zapChannels = if (at >= 0) list else emptyList(); zapIndex = at.coerceAtLeast(0)
         LiveZap.enabled = zapChannels.size > 1
-        LiveZap.next = LiveZap.Next { step, named, ready ->
+        zapNext = LiveZap.Next { step, named, ready ->
             val channels = zapChannels
             if (channels.size < 2) return@Next false
             zapIndex = Math.floorMod(zapIndex + step, channels.size)
             val (owner, channel) = channels[zapIndex]
+            LiveZap.playingChannel = channel.id
             named(channel.name)
             noteRecentChannel(owner, channel)
-            // The guide follows along: Back from the player finds this channel, still playing in its picture.
-            if (guideSessionChannel.isNotEmpty()) guideSessionChannel = channel.id
-            guideWatched = channel.id; guideFocusRow = zapIndex
+            // The guide follows along: Back from the player finds this channel, still playing in its picture. (Android
+            // may have closed this page behind the player on a low-memory box: then there is no guide to follow.)
+            if (!isDestroyed) {
+                if (guideSessionChannel.isNotEmpty()) guideSessionChannel = channel.id
+                guideWatched = channel.id; guideFocusRow = zapIndex
+            }
             val identity = channelTarget(owner, channel)
             val target = addonLinkTargets[identityKey(identity)] ?: run { ready(null); return@Next true }
-            worker.execute {
-                val links = runCatching { addonLinks(identity, target) }.getOrNull().orEmpty()
-                val best = links.firstOrNull()
-                val intent = best?.let { liveZapIntent(it, target, liveGuideJson(target, fetch = true), links.drop(1)) }
-                runOnUiThread { ready(intent) }
-            }
+            // Not this page's worker: it stops when Android closes the page, and switching must go on (Bug #24).
+            try {
+                LiveZap.worker.execute {
+                    val links = runCatching { addonLinks(identity, target) }.getOrNull().orEmpty()
+                    val best = links.firstOrNull()
+                    val intent = best?.let { liveZapIntent(it, target, liveGuideJson(target, fetch = true), links.drop(1)) }
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { ready(intent) }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) { ready(null) }
             true
         }
+        LiveZap.next = zapNext
     }
 
     /** Notes the zap list for a live channel whose links were opened by hand (its Streams list): the listing on
@@ -4544,7 +4599,7 @@ class MainActivity : Activity() {
     /** The player's intent for a live channel switched to in the player (channel up/down): what [play] would give it. */
     private fun liveZapIntent(source: SourceItem, target: AddonLinkTarget, guide: String, backups: List<SourceItem> = emptyList()): Intent {
         val account = IptvAccounts.idOf(target.address).orEmpty()
-        return Intent(this, PlayerActivity::class.java).putExtra("url", source.directUrl).putExtra("title", target.playerTitle)
+        return Intent(applicationContext, PlayerActivity::class.java).putExtra("url", source.directUrl).putExtra("title", target.playerTitle)
             .putExtra("key", target.key).putExtra("resume", 0L).putExtra("headers", org.json.JSONObject(source.headers).toString())
             .putExtra("media_name", "${source.title} · ${source.detail}").putExtra("media_size", source.sizeBytes ?: 0L)
             .putExtra("source_addon", source.addon).putExtra("live", true).putExtra("single_connection", true)
@@ -5923,6 +5978,9 @@ class MainActivity : Activity() {
             .flatMap { listOf(backdropFor(it) to true, logoFor(it) to false) }
             .filter { (address, _) -> address.startsWith("https://") || address.startsWith("http://") }
         neighbourKeys = requests.mapTo(mutableSetOf()) { (address, backdrop) -> prefetchKey(address, backdrop) }
+        // Small backdrop copies of every neighbour first (a few KB each): on a slow line moving focus then shows one at
+        // once, instead of waiting behind the big files.
+        requests.forEach { (address, backdrop) -> if (backdrop) prefetchSoft(address) }
         requests.forEach { (address, backdrop) -> prefetch(address, backdrop, nearby = true) }
     }
 
@@ -6535,7 +6593,8 @@ class MainActivity : Activity() {
         host.addView(cell, if (DeviceLayout.tv) navigationIndexes.first() else navigationIndexes.last() + 1, params)
     }
 
-    private fun contentBottomPadding() = dp((if (!publicPreview && InAppPlaybackSession.hasActive()) (if (DeviceLayout.phone) 120 else 184) else 24) +
+    /** [mini]: room for the floating mini player when something plays (Live TV's page shows its channel in its own picture). */
+    private fun contentBottomPadding(mini: Boolean = true) = dp((if (mini && !publicPreview && InAppPlaybackSession.hasActive()) (if (DeviceLayout.phone) 120 else 184) else 24) +
         (if (pillBar != null) BOTTOM_BAR_HEIGHT else 0))
 
 
@@ -10715,12 +10774,15 @@ class MainActivity : Activity() {
     private fun searchStreamsInBackground(identity: PlaybackIdentity, delayMs: Long = 6_000) {
         if (publicPreview || StreamChoices.has(identity)) return
         StreamChoices.begin(identity)
-        window.decorView.postDelayed({
-            worker.execute {
-                runCatching { resolver.search(identity).items }
-                    .onSuccess { found -> runOnUiThread { if (!isDestroyed) StreamChoices.publish(identity, orderForStreams(found, identity)) } }
-                    .onFailure { StreamChoices.fail(identity) }
-            }
+        // Not this page's worker or window: the player may outlive the page (Android closes it on a low-memory box).
+        mainHandler.postDelayed({
+            try {
+                StreamChoices.worker.execute {
+                    runCatching { resolver.search(identity).items.let { found -> orderForStreams(found, identity) } }
+                        .onSuccess { ordered -> mainHandler.post { StreamChoices.publish(identity, ordered) } }
+                        .onFailure { StreamChoices.fail(identity) }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) { StreamChoices.fail(identity) }
         }, delayMs)
     }
 
@@ -17358,8 +17420,8 @@ class MainActivity : Activity() {
                 try {
                     if (!currentRequest()) return@Runnable
                     bitmapCache.get(cacheKey)?.let { cached -> runOnUiThread { if (wanted()) { show(cached, async = true); loaded?.invoke(true) } }; return@Runnable }
-                    // Cinemeta's backdrops (no TMDB) are 1920 px files of ~750 KB: its 480 px one (~25 KB, often already
-                    // fetched for the cards) shows first, and the sharp one replaces it when it arrives.
+                    // Big backdrops (Cinemeta 1920 px ~750 KB, TMDB w780) show a small copy first (metahub 480 px / TMDB w300, often
+                    // already fetched for the cards), and the sharp one replaces it when it arrives.
                     if (backdrop) softBackdrop(address)?.let { soft ->
                         val softKey = "$cacheKey|soft"
                         val quick = bitmapCache.get(softKey) ?: runCatching { fetchBitmap(soft, target, 0, queuedAt) }.getOrNull()
@@ -17383,9 +17445,14 @@ class MainActivity : Activity() {
     }
 
     private val METAHUB_BIG_BACKGROUND = Regex("""^https://images\.metahub\.space/background/(medium|large)/""")
-    /** The small version of a Cinemeta (metahub) backdrop, or null for any other picture. */
-    private fun softBackdrop(address: String) =
-        if (METAHUB_BIG_BACKGROUND.containsMatchIn(address)) address.replace(METAHUB_BIG_BACKGROUND, "https://images.metahub.space/background/small/") else null
+    /** TMDB backdrops bigger than 300 px (w780 / w1280 / original). */
+    private val TMDB_BIG_BACKGROUND = Regex("""^https://image\.tmdb\.org/t/p/(w(?:[4-9]\d\d|\d{4,})|original)/""")
+    /** The small version of a Cinemeta (metahub) or TMDB backdrop (w300, ~15-25 KB), or null for any other picture. */
+    private fun softBackdrop(address: String) = when {
+        METAHUB_BIG_BACKGROUND.containsMatchIn(address) -> address.replace(METAHUB_BIG_BACKGROUND, "https://images.metahub.space/background/small/")
+        TMDB_BIG_BACKGROUND.containsMatchIn(address) -> address.replace(TMDB_BIG_BACKGROUND, "https://image.tmdb.org/t/p/w300/")
+        else -> null
+    }
 
     /** [coverHeight] > 0: scale to exactly cover a [targetWidth] × [coverHeight] card (center-crop) instead of halving steps. */
     private fun fetchBitmap(address: String, targetWidth: Int, coverHeight: Int = 0, queuedAt: Long = 0L): Bitmap? {
@@ -17499,6 +17566,24 @@ class MainActivity : Activity() {
         backdrop && flix && heroBackdrop.layoutParams.width > 0 -> "backdrop-corner:$address"
         backdrop && flix -> "backdrop:$address"
         else -> address
+    }
+
+    /** The small copy of a neighbour's backdrop, under the key the backdrop loader shows first ("<key>|soft"). */
+    private fun prefetchSoft(address: String) {
+        val soft = softBackdrop(address) ?: return
+        val key = prefetchKey(address, true)
+        val softKey = "$key|soft"
+        val shaded = flix
+        val corner = shaded && heroBackdrop.layoutParams.width > 0
+        if (bitmapCache.get(softKey) != null || bitmapCache.get(key) != null || !backdropsInFlight.add(softKey)) return
+        neighbourImages.execute {
+            try {
+                if (key !in neighbourKeys || bitmapCache.get(softKey) != null || bitmapCache.get(key) != null) return@execute
+                fetchBitmap(soft, BACKDROP_WIDTH)?.let { bitmapCache.put(softKey, if (shaded) shadedBackdrop(it, corner) else it) }
+            }
+            catch (_: Exception) { }
+            finally { backdropsInFlight.remove(softKey) }
+        }
     }
 
     /** Warms the cache on threads separate from the selected title's artwork. */

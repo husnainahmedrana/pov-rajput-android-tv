@@ -2,6 +2,7 @@
 <resources>
     <string name="ssync_reading">A ler a legenda…</string>
     <string name="ssync_pick_hint">Ouviu uma fala? Baixo, escolha-a, OK quando for dita</string>
+    <string name="ssync_pick_hint_touch">Ouviu uma fala? Deslize até ela e toque quando for dita</string>
     <string name="ssync_lined_up">Alinhado · %1$s</string>
     <string name="ssync_speech">Sincronizar com a fala</string>
     <string name="ssync_speech_starting">A ouvir a fala…</string>

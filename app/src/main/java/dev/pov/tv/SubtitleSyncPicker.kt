@@ -72,10 +72,12 @@ internal object SubtitleSyncPicker {
         content.addView(list, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         content.addView(listHint, LinearLayout.LayoutParams(-1, -2))
         fun clock(ms: Long): String { val total = (ms.coerceAtLeast(0) / 1000); return if (total >= 3600) String.format(java.util.Locale.US, "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) else String.format(java.util.Locale.US, "%d:%02d", total / 60, total % 60) }
+        var firstShown = 0
         fun renderList() {
             list.removeAllViews()
             if (lines.isEmpty()) return
             val from = (selected - VISIBLE / 2).coerceIn(0, (lines.size - VISIBLE).coerceAtLeast(0))
+            firstShown = from
             for (index in from until minOf(lines.size, from + VISIBLE)) {
                 val line = lines[index]; val on = index == selected && list.hasFocus()
                 val item = LinearLayout(context).apply {
@@ -92,13 +94,58 @@ internal object SubtitleSyncPicker {
             }
         }
         list.setOnFocusChangeListener { _, _ -> renderList() }
+        /** The heard line is being spoken now: it shows from here on. */
+        fun pick(index: Int) {
+            selected = index
+            SubtitleSync.lineUp(lines[index].startMs, positionMs()); update()
+            listHint.text = L10n.tr(R.string.ssync_lined_up, "Lined up · %1\$s", SubtitleSync.label())
+            renderList()
+        }
+        // Touch (phone): drag up/down moves through the lines a row at a time, a tap picks the line tapped.
+        if (!DeviceLayout.tv) {
+            val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+            var downY = 0f; var lastY = 0f; var dragged = false
+            list.setOnTouchListener { view, event ->
+                if (lines.isEmpty()) return@setOnTouchListener false
+                val row = (list.getChildAt(0)?.height ?: dp(34)).coerceAtLeast(1)
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { downY = event.y; lastY = event.y; dragged = false; view.parent?.requestDisallowInterceptTouchEvent(true) }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (kotlin.math.abs(event.y - downY) > slop) dragged = true
+                        val steps = ((event.y - lastY) / row).toInt()
+                        if (dragged && steps != 0) {
+                            // Finger down = earlier lines, like scrolling a list.
+                            val next = (selected - steps).coerceIn(0, lines.lastIndex)
+                            lastY += steps * row
+                            if (next != selected) { selected = next; renderList() }
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        view.parent?.requestDisallowInterceptTouchEvent(false)
+                        if (!dragged) {
+                            var y = list.paddingTop; var hit = -1
+                            for (child in 0 until list.childCount) { val h = list.getChildAt(child).height; if (event.y < y + h) { hit = child; break }; y += h }
+                            if (hit >= 0) { pick(firstShown + hit); view.performClick() }
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> view.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                true
+            }
+        }
         fun nearestLine(): Int {
             val now = positionMs()
             return lines.indexOfFirst { SubtitleSync.shownAtMs(it.endMs) >= now }.let { if (it < 0) lines.lastIndex else it }
         }
+        // The buttons sit between the value and the lines (moved there when the panel shows): Down goes value → buttons → lines.
+        var focusButtons: () -> Boolean = { false }
+        fun focusLines(): Boolean {
+            if (lines.isEmpty() || list.visibility != android.view.View.VISIBLE) return false
+            selected = nearestLine(); list.requestFocus(); renderList(); return true
+        }
         value.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && lines.isNotEmpty()) {
-                if (event.action == KeyEvent.ACTION_DOWN) { selected = nearestLine(); list.requestFocus(); renderList() }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (event.action == KeyEvent.ACTION_DOWN && !focusButtons()) focusLines()
                 return@setOnKeyListener true
             }
             val direction = when (keyCode) { KeyEvent.KEYCODE_DPAD_LEFT -> -1; KeyEvent.KEYCODE_DPAD_RIGHT -> 1; else -> 0 }
@@ -110,14 +157,12 @@ internal object SubtitleSyncPicker {
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
             when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> { if (selected > 0) { selected--; renderList() } else value.requestFocus(); true }
+                KeyEvent.KEYCODE_DPAD_UP -> { if (selected > 0) { selected--; renderList() } else if (!focusButtons()) value.requestFocus(); true }
                 KeyEvent.KEYCODE_DPAD_DOWN -> { if (selected < lines.lastIndex) { selected++; renderList() }; true }
                 KeyEvent.KEYCODE_DPAD_LEFT -> { value.requestFocus(); true }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                     // OK as the line is spoken: it shows now from here on.
-                    SubtitleSync.lineUp(lines[selected].startMs, positionMs()); update()
-                    listHint.text = L10n.tr(R.string.ssync_lined_up, "Lined up · %1\$s", SubtitleSync.label())
-                    value.requestFocus(); renderList(); true
+                    pick(selected); value.requestFocus(); renderList(); true
                 }
                 else -> false
             }
@@ -131,7 +176,8 @@ internal object SubtitleSyncPicker {
                     lines = read
                     if (read.isEmpty()) { listHint.visibility = android.view.View.GONE; return@post }
                     list.visibility = android.view.View.VISIBLE
-                    listHint.text = L10n.tr(R.string.ssync_pick_hint, "Heard a line? Down, pick it, OK as it is spoken")
+                    listHint.text = if (DeviceLayout.tv) L10n.tr(R.string.ssync_pick_hint, "Heard a line? Down, pick it, OK as it is spoken")
+                        else L10n.tr(R.string.ssync_pick_hint_touch, "Heard a line? Swipe to it, tap it as it is spoken")
                     selected = nearestLine(); renderList()
                 }
             }, "pov-subtitle-lines").apply { isDaemon = true }.start()
@@ -158,6 +204,28 @@ internal object SubtitleSyncPicker {
         }
         dialog.setOnDismissListener { InAppPlaybackSession.stopWatchingSpeechSync(listening); dismissed() }
         dialog.setOnShowListener {
+            // Buttons above the subtitle lines: a long subtitle's list never lets Down reach a row below it.
+            val panel = dialog.findViewById<android.view.ViewGroup>(context.resources.getIdentifier("buttonPanel", "id", "android"))
+            val bar = panel?.getChildAt(0)
+            if (panel != null && bar != null) {
+                panel.removeView(bar); panel.visibility = android.view.View.GONE
+                content.addView(bar, content.indexOfChild(list), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+                val buttons = listOf(AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE).mapNotNull { dialog.getButton(it) }
+                focusButtons = {
+                    val target = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.takeIf { it.visibility == android.view.View.VISIBLE && it.isEnabled }
+                        ?: dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    target?.requestFocus() == true
+                }
+                buttons.forEach { button ->
+                    button.setOnKeyListener { _, keyCode, event ->
+                        when (keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP -> { if (event.action == KeyEvent.ACTION_DOWN) value.requestFocus(); true }
+                            KeyEvent.KEYCODE_DPAD_DOWN -> { if (event.action == KeyEvent.ACTION_DOWN) focusLines(); true }
+                            else -> false
+                        }
+                    }
+                }
+            }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { SubtitleSync.reset(); update(); value.requestFocus() }
             if (canListen) dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { button ->
                 // Focus moves to the value first, so the remote never sits on a disabled button.

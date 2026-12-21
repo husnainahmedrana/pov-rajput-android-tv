@@ -492,6 +492,7 @@ class PlayerActivity : Activity() {
         super.onStart()
         stopped = false
         InAppPlaybackSession.addListener(sessionListener)
+        InAppPlaybackSession.notes = sessionNotes
         StreamChoices.addListener(streamsChanged)
         InAppPlaybackSession.attachPlayerView(view)
         resumePendingSeek()
@@ -903,6 +904,9 @@ class PlayerActivity : Activity() {
     private fun switchChannel(next: Intent) {
         failedLiveUrls.clear()
         autoNextTries = 0
+        // Back keeps the channel playing for Live TV's picture as before the switch: the page that built [next] may be
+        // gone (Android closed it behind the player), and its "keep" state with it.
+        if (intent.getBooleanExtra("keep_session", false)) next.putExtra("keep_session", true)
         setIntent(next)
         activeDialog?.dismiss()
         observedError = null
@@ -1147,10 +1151,18 @@ class PlayerActivity : Activity() {
      */
     private fun syncToSpeechInBackground() {
         val app = applicationContext
-        fun bubble(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+        fun bubble(text: String) = if (!isFinishing && !isDestroyed) playerNote(text) else Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
         bubble(getString(R.string.ssync_speech_starting))
+        var said = 0
         InAppPlaybackSession.syncToSpeech(object : InAppPlaybackSession.SpeechSyncListener {
-            override fun progress(heardSeconds: Int, paused: Boolean) {}
+            // A note at 1:00 and 2:00 heard, so the long listen doesn't look stuck.
+            override fun progress(heardSeconds: Int, paused: Boolean) {
+                val minute = heardSeconds / 60
+                if (!paused && minute in 1..2 && minute > said) {
+                    said = minute
+                    bubble(app.getString(R.string.ssync_speech_listening, String.format(java.util.Locale.US, "%d:%02d", minute, 0)))
+                }
+            }
             override fun done(result: dev.pov.tv.data.SpeechAligner.Result?) {
                 when {
                     // Nothing when listening stopped because the player closed or another video started.
@@ -2301,6 +2313,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onStop() {
+        if (InAppPlaybackSession.notes === sessionNotes) InAppPlaybackSession.notes = null
         releaseFrameRate()
         view.removeCallbacks(seekrLookup)
         view.removeCallbacks(skipTicker)
@@ -2325,6 +2338,24 @@ class PlayerActivity : Activity() {
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    /** A short note at the top of the player (clear of subtitles), shown for [ms]: Sync to speech progress and results. */
+    private var noteView: TextView? = null
+    private val hideNote = Runnable { noteView?.visibility = android.view.View.GONE }
+    internal fun playerNote(text: String, ms: Long = 3_000L) {
+        val root = findViewById<FrameLayout>(android.R.id.content) ?: return
+        val note = noteView ?: TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 16f; gravity = Gravity.CENTER
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            background = GradientDrawable().apply { setColor(0xE6202226.toInt()); cornerRadius = dp(22).toFloat() }
+            elevation = dp(8).toFloat(); isFocusable = false
+        }.also { root.addView(it, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(28) }); noteView = it }
+        note.text = text
+        note.visibility = android.view.View.VISIBLE
+        note.bringToFront()
+        note.removeCallbacks(hideNote); note.postDelayed(hideNote, ms)
+    }
+    private val sessionNotes: (String) -> Unit = { text -> if (!isFinishing && !isDestroyed) playerNote(text) }
 
     companion object {
         private const val SEEKR_LOOKUP_MS = 3_000L

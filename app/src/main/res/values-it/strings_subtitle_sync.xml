@@ -2,6 +2,7 @@
 <resources>
     <string name="ssync_reading">Lettura del sottotitolo…</string>
     <string name="ssync_pick_hint">Sentita una battuta? Giù, sceglila, OK quando viene detta</string>
+    <string name="ssync_pick_hint_touch">Sentita una battuta? Scorri fino a lei e toccala quando viene detta</string>
     <string name="ssync_lined_up">Allineato · %1$s</string>
     <string name="ssync_speech">Sincronizza con il parlato</string>
     <string name="ssync_speech_starting">In ascolto del parlato…</string>

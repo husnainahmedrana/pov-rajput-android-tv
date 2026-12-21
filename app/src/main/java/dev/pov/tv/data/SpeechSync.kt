@@ -136,6 +136,12 @@ class SpeechListener(val timeline: SpeechTimeline = SpeechTimeline()) {
     private var mono = FloatArray(4096)
     /** Off unless subtitles are shown or a sync is listening. */
     @Volatile var enabled = false
+    /** Diagnostics for preview logs: buffers and frames fed since the last [takeStats]. */
+    @Volatile private var fedBuffers = 0L
+    @Volatile private var fedFrames = 0L
+    @Volatile private var droppedOff = 0L
+    fun describe(): String = "enc=$encoding ch=$channels rate=$rate detector=${detector != null} enabled=$enabled offsetUs=$streamOffsetUs"
+    fun takeStats(): String { val r = "fed=$fedBuffers buffers/$fedFrames frames, skipped(disabled)=$droppedOff"; fedBuffers = 0; fedFrames = 0; droppedOff = 0; return r }
 
     /** The sink's input format; anything but PCM (passthrough) is not heard. */
     fun configure(pcmEncoding: Int, channelCount: Int, sampleRate: Int) {
@@ -150,13 +156,14 @@ class SpeechListener(val timeline: SpeechTimeline = SpeechTimeline()) {
     /** A buffer the sink was handed; the sink may hand the same one again until it has taken all of it. */
     fun feed(buffer: ByteBuffer, presentationTimeUs: Long) {
         val detector = detector ?: return
-        if (!enabled) return
+        if (!enabled) { droppedOff++; return }
         if (buffer === lastBuffer && presentationTimeUs == lastPtsUs) return
         lastBuffer = buffer; lastPtsUs = presentationTimeUs
         val width = bytesPerSample(encoding)
         val data = buffer.duplicate().order(ByteOrder.nativeOrder())
         val frames = data.remaining() / (width * channels)
         if (frames <= 0) return
+        fedBuffers++; fedFrames += frames
         if (mono.size < frames) mono = FloatArray(frames)
         // Films keep dialogue in the centre (front left, front right, centre, LFE…); stereo is mixed down.
         val centre = channels >= 3
@@ -195,12 +202,22 @@ object SpeechAligner {
      * out: a few minutes of sound can't tell it apart, and a wrong guess would drift by seconds an hour later.
      */
     private val FACTORS = listOf(1.0, 25.0 / 23.976, 23.976 / 25.0, 25.0 / 24.0, 24.0 / 25.0)
-    const val RANGE_MS = 30_000L
+    const val RANGE_MS = 60_000L
     /** At least this much heard sound, and this many subtitle lines inside it, before an answer is trusted. */
     const val MIN_HEARD_MS = 90_000L
     const val MIN_LINES = 15
     /** Answers that place the heard part's lines within this of each other are one answer. */
     private const val SAME_MS = 2_000L
+
+    /** Why the last [align] answered as it did (preview diagnostics). */
+    @Volatile var lastDetail = ""
+    /**
+     * The answer of the last [align] that fell short of the bar but still stood out a little (strength ≥ 2, margin ≥ 0.15),
+     * else null. The same answer several tries running is trusted (noisy stereo mixes rarely clear the bar alone).
+     */
+    @Volatile var lastCandidate: Result? = null
+    /** The leading answer of the last [align], accepted or not: an answer is only taken when the next try agrees. */
+    @Volatile var lastTop: Result? = null
 
     data class Result(val offsetMs: Long, val factor: Double, val strength: Double, val lines: Int)
 
@@ -211,10 +228,11 @@ object SpeechAligner {
      * Null when too little was heard or no answer clearly stands out.
      */
     fun align(lines: List<SubtitleAligner.Line>, heard: SpeechTimeline.Snapshot): Result? {
+        lastCandidate = null; lastTop = null
         val bin = SpeechTimeline.BIN_MS
         val n = heard.bins
         val heardCount = heard.heard.cardinality()
-        if (heardCount * bin < MIN_HEARD_MS) return null
+        if (heardCount * bin < MIN_HEARD_MS) { lastDetail = "too little heard: ${heardCount * bin / 1000} s"; return null }
         val prefixHeard = IntArray(n + 1); val prefixSpeech = IntArray(n + 1)
         for (i in 0 until n) {
             prefixHeard[i + 1] = prefixHeard[i] + if (heard.heard[i]) 1 else 0
@@ -248,24 +266,44 @@ object SpeechAligner {
                 offset += bin
             }
         }
-        val top = tries.maxByOrNull { it.score } ?: return null
-        if (top.lines < MIN_LINES || top.score <= 0) return null
+        // Another speed only once 3 minutes are heard and it beats the best normal-speed answer by half again: with
+        // little speech one of the many sped-up shifts can win by luck, and a wrong speed drifts further every minute.
+        val plainBest = tries.filter { it.factor == 1.0 }.maxByOrNull { it.score }
+        val anyBest = tries.maxByOrNull { it.score }
+        if (anyBest != null && plainBest != null && anyBest.factor != 1.0 &&
+            !(heardCount * bin >= 180_000L && anyBest.score >= 1.5 * plainBest.score)) tries.removeAll { it.factor != 1.0 }
+        val top = tries.maxByOrNull { it.score } ?: run { lastDetail = "no tries (lines=${sorted.size})"; return null }
+        val base = "heard=${heardCount * bin / 1000}s span=${firstHeard / 1000}-${lastHeard / 1000}s speechShare=${"%.2f".format(chance)} lines=${sorted.size} " +
+            "top=${top.offset}ms x${"%.4f".format(top.factor)} score=${"%.1f".format(top.score)} topLines=${top.lines}"
+        if (top.lines < MIN_LINES || top.score <= 0) { lastDetail = "$base -> rejected: lines<$MIN_LINES or score<=0"; return null }
         val scores = tries.map { it.score }
         val mean = scores.average()
         val spread = sqrt(scores.sumOf { (it - mean) * (it - mean) } / scores.size).coerceAtLeast(1e-9)
         // Rivals are answers that put the heard part's lines somewhere else: another speed with nearly the same shift
         // (24 vs 23.976 fps over a few minutes) is the same answer.
-        fun sameAnswer(t: Try) = abs(firstHeard * t.factor + t.offset - (firstHeard * top.factor + top.offset)) <= SAME_MS &&
-            abs(lastHeard * t.factor + t.offset - (lastHeard * top.factor + top.offset)) <= SAME_MS
+        // A few minutes can't tell speeds apart: another speed is the same answer when it puts the middle of the heard part
+        // within 3 s of where this one does.
+        fun sameAnswer(t: Try) = if (t.factor == top.factor) abs(t.offset - top.offset) <= SAME_MS
+            else abs(middle * t.factor + t.offset - (middle * top.factor + top.offset)) <= 5_000L
         // Of the same answer, normal speed wins unless another speed is clearly better: a 0.1% speed taken from a few
         // minutes would drift by seconds an hour later.
         val plain = tries.filter { it.factor == 1.0 && sameAnswer(it) }.maxByOrNull { it.score }
-        val best = if (plain != null && top.score - plain.score <= 0.03 * (top.score - mean)) plain else top
+        val best = if (plain != null && top.score - plain.score <= 0.25 * (top.score - mean)) plain else top
         val runnerUp = tries.filterNot(::sameAnswer).maxOfOrNull { it.score } ?: mean
         val strength = (top.score - mean) / spread
         val margin = (top.score - runnerUp) / (top.score - mean)
         // The answer must stand clear of the typical shift and well clear of any answer that puts the lines elsewhere.
-        if (!(strength >= 4.0 && margin >= 0.15 || strength >= 2.5 && margin >= 0.25)) return null
+        val rival = tries.filterNot(::sameAnswer).maxByOrNull { it.score }
+        val top5 = tries.filter { it.factor == 1.0 }.sortedByDescending { it.score }.fold(ArrayList<Try>()) { acc, t -> if (acc.size < 5 && acc.none { abs(it.offset - t.offset) < 1000 }) acc += t; acc }
+            .joinToString { "${it.offset}ms:${"%.1f".format(it.score)}" }
+        val ok = strength >= 4.0 && margin >= 0.15 || strength >= 2.5 && margin >= 0.25
+        lastTop = Result(best.offset, best.factor, strength, best.lines)
+        lastDetail = "$base mean=${"%.1f".format(mean)} spread=${"%.1f".format(spread)} strength=${"%.2f".format(strength)} margin=${"%.2f".format(margin)} " +
+            "rival=${rival?.let { "${it.offset}ms x${"%.4f".format(it.factor)} ${"%.1f".format(it.score)}" }} best=${best.offset}ms top1x=[$top5] -> ${if (ok) "ACCEPT" else "reject"}"
+        if (!ok) {
+            lastCandidate = if (strength >= 2.0 && margin >= 0.15) Result(best.offset, best.factor, strength, best.lines) else null
+            return null
+        }
         return Result(best.offset, best.factor, strength, best.lines)
     }
 }

@@ -444,6 +444,7 @@ object InAppPlaybackSession {
                         if (encodedRoute) gainProcessor.onEncodedPassthrough()
                         // Speech sync hears decoded sound only (passthrough goes out still encoded).
                         audioSinkConfig.format.let { speech.configure(if (encodedRoute) 0 else it.pcmEncoding, it.channelCount, it.sampleRate) }
+                        dev.pov.tv.DiagLog.i("PovSpeech", "sink configure: mime=${audioSinkConfig.format.sampleMimeType} codecs=${audioSinkConfig.format.codecs} encodedRoute=$encodedRoute decodeForSync=$decodeForSync -> ${speech.describe()}")
                     }
                     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
                         speech.setOutputStreamOffsetUs(outputStreamOffsetUs); super.setOutputStreamOffsetUs(outputStreamOffsetUs)
@@ -1025,6 +1026,7 @@ object InAppPlaybackSession {
         val exo = player ?: return
         if (decodeForSync == decode) return
         decodeForSync = decode
+        dev.pov.tv.DiagLog.i("PovSpeech", "decodeForSync=$decode encodedOutput=$encodedOutput")
         if (decode) { if (encodedOutput) { passthroughParkedForSync = true; rerouteAudio(exo) } }
         else if (passthroughParkedForSync) {
             passthroughParkedForSync = false
@@ -1291,7 +1293,15 @@ object InAppPlaybackSession {
     /** The short note shown when subtitles were moved automatically (not for a change too small to notice). */
     private fun syncedBubble(app: Application, message: Int, offsetMs: Long, factor: Double) {
         if (kotlin.math.abs(offsetMs) < 150 && factor == 1.0) return
-        android.widget.Toast.makeText(app, app.getString(message, SubtitleSync.label()), android.widget.Toast.LENGTH_SHORT).show()
+        note(app, app.getString(message, SubtitleSync.label()))
+    }
+
+    /** Set by the open player: its own 3-second note at the top. Without a player, a plain toast. */
+    @Volatile internal var notes: ((String) -> Unit)? = null
+    private fun note(app: Application, text: String) {
+        val sink = notes
+        if (sink != null) handler.post { sink(text) }
+        else android.widget.Toast.makeText(app, text, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     /** Speech heard in the playing video (see [dev.pov.tv.data.SpeechListener]), fed by the audio sink. */
@@ -1311,6 +1321,10 @@ object InAppPlaybackSession {
         var listenedMs = 0L
         var triedAtHeardMs = -1L
         var busy = false
+        /** Near-misses of the last tries: the same one three tries running is taken. */
+        val candidates = ArrayList<dev.pov.tv.data.SpeechAligner.Result>()
+        /** The previous try's leading answer: a clear answer is taken only when it is the same twice running. */
+        var previousTop: dev.pov.tv.data.SpeechAligner.Result? = null
     }
     private var speechJob: SpeechJob? = null
     private val speechWaiters = ArrayList<SpeechSyncListener>()
@@ -1332,8 +1346,11 @@ object InAppPlaybackSession {
             endSpeechSync(null)
             speechJob = fresh
             handler.post { speechTick(exo, fresh) }
+            // The automatic fallback says it started (a viewer who pressed the button gets the player's own note).
+            if (!manual) application?.let { app -> note(app, app.getString(R.string.ssync_speech_starting)) }
             Thread({
                 val lines = runCatching { dev.pov.tv.data.SubtitleAligner.parse(AutoSubtitleSync.text(url)) }.getOrDefault(emptyList())
+                dev.pov.tv.DiagLog.i("PovSpeech", "subtitle lines parsed: ${lines.size} (first ${lines.firstOrNull()?.startMs} ms, last ${lines.lastOrNull()?.endMs} ms) url=$url")
                 handler.post { if (speechJob === fresh) fresh.lines = lines }
             }, "pov-speech-lines").apply { isDaemon = true }.start()
         }
@@ -1354,6 +1371,7 @@ object InAppPlaybackSession {
         val step = if (job.manual) 1_000L else 10_000L
         if (exo.isPlaying) job.listenedMs += step
         val heardMs = speech.timeline.heardSeconds() * 1000L
+        if (job.listenedMs % 10_000L == 0L) dev.pov.tv.DiagLog.i("PovSpeech", "tick manual=${job.manual} playing=${exo.isPlaying} pos=${exo.currentPosition} listened=${job.listenedMs / 1000}s heard=${heardMs / 1000}s lines=${job.lines?.size} busy=${job.busy} encodedOutput=$encodedOutput sync=${SubtitleSync.label()} | ${speech.describe()} | ${speech.takeStats()}")
         speechWaiters.toList().forEach { it.progress((heardMs / 1000).toInt(), !exo.isPlaying) }
         val lines = job.lines
         // Tried first once 90 s are heard, then again every 15 s (asked) or 30 s (automatic) more.
@@ -1361,8 +1379,24 @@ object InAppPlaybackSession {
         if (lines != null && !job.busy && heardMs >= dev.pov.tv.data.SpeechAligner.MIN_HEARD_MS && again) {
             job.busy = true; job.triedAtHeardMs = heardMs
             Thread({
-                val result = runCatching { dev.pov.tv.data.SpeechAligner.align(lines, speech.timeline.snapshot()) }.getOrNull()
+                val aligned = runCatching { dev.pov.tv.data.SpeechAligner.align(lines, speech.timeline.snapshot()) }.getOrNull()
+                fun same(a: dev.pov.tv.data.SpeechAligner.Result?, b: dev.pov.tv.data.SpeechAligner.Result?) =
+                    a != null && b != null && a.factor == b.factor && kotlin.math.abs(a.offsetMs - b.offsetMs) <= 500
+                val top = dev.pov.tv.data.SpeechAligner.lastTop
+                // A clear answer counts once the try before led with the same one (a lucky shift rarely wins twice).
+                val confirmed = aligned?.takeIf { same(it, job.previousTop) }
+                job.previousTop = top
+                val candidate = aligned ?: dev.pov.tv.data.SpeechAligner.lastCandidate
+                // Three tries in a row agreeing (same speed, within half a second) on a near-miss: that is the answer.
+                val result = confirmed ?: synchronized(job.candidates) {
+                    if (candidate == null) { job.candidates.clear(); null } else {
+                        job.candidates += candidate
+                        val last = job.candidates.takeLast(3)
+                        if (last.size == 3 && last.all { it.factor == candidate.factor && kotlin.math.abs(it.offsetMs - candidate.offsetMs) <= 500 }) candidate else null
+                    }
+                }
                 dev.pov.tv.DiagLog.i("PovSubtitles", "speech sync after ${heardMs / 1000} s heard: ${result ?: "no clear answer yet"}")
+                dev.pov.tv.DiagLog.i("PovSpeech", "align: ${dev.pov.tv.data.SpeechAligner.lastDetail}")
                 handler.post {
                     job.busy = false
                     if (result != null && speechJob === job && isCurrent(exo)) {
@@ -1384,6 +1418,7 @@ object InAppPlaybackSession {
 
     private fun endSpeechSync(result: dev.pov.tv.data.SpeechAligner.Result?) {
         if (speechJob == null) return
+        dev.pov.tv.DiagLog.i("PovSpeech", "end speech sync: result=$result")
         speechJob = null
         setDecodeForSync(false)
         speech.enabled = chosenAddedSubtitleUrl() != null

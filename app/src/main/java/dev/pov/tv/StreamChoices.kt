@@ -28,6 +28,14 @@ internal object StreamChoices {
     /** Starts a search for a title (set by MainActivity), for a player opened without one. */
     @Volatile var searcher: ((PlaybackIdentity) -> Unit)? = null
 
+    /**
+     * The search's own thread, not the home page's: on a low-memory box Android may close that page behind the
+     * player (its workers stop with it), and the player's Streams panel must still get its links.
+     */
+    val worker: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "pov-stream-choices").apply { isDaemon = true }
+    }
+
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val main = Handler(Looper.getMainLooper())
 

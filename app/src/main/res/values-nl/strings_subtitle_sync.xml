@@ -2,6 +2,7 @@
 <resources>
     <string name="ssync_reading">Ondertitel lezen…</string>
     <string name="ssync_pick_hint">Zin gehoord? Omlaag, kies hem, OK als hij wordt gezegd</string>
+    <string name="ssync_pick_hint_touch">Zin gehoord? Veeg ernaartoe, tik erop als hij wordt gezegd</string>
     <string name="ssync_lined_up">Gelijkgezet · %1$s</string>
     <string name="ssync_speech">Gelijkzetten op spraak</string>
     <string name="ssync_speech_starting">Luisteren naar spraak…</string>

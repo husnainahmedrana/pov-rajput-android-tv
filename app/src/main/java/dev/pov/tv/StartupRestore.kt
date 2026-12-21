@@ -9,8 +9,14 @@ internal object StartupRestore {
     const val KEY_DESTINATION = "pov.restore_destination"
     const val KEY_DISMISSED_UPDATE = "pov.dismissed_update_version"
 
-    /** Only Settings is restored; every other page is rebuilt from Home as before. */
-    fun destinationToRestore(saved: String?): String = if (saved == "settings") "settings" else "home"
+    const val KEY_LIVE_SOURCE = "pov.restore_live_source"
+    const val KEY_LIVE_CHANNEL = "pov.restore_live_channel"
+
+    /**
+     * Settings and Live TV are restored; every other page is rebuilt from Home as before. Live TV: Android may close
+     * the page behind a full-screen channel on a low-memory box, and Back must find Live TV with the channel playing on.
+     */
+    fun destinationToRestore(saved: String?): String = when (saved) { "settings", "live" -> saved; else -> "home" }
 
     fun shouldShowUpdate(enabled: Boolean, latestVersion: String?, dismissedVersion: String?): Boolean =
         enabled && !latestVersion.isNullOrBlank() && latestVersion != dismissedVersion

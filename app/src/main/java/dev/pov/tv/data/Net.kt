@@ -93,10 +93,15 @@ object Net {
         throw ApiException(0, L10n.tr(R.string.t_the_service_returned_an_unreadable_response, "The service returned an unreadable response."))
     }
 
+    /** The X-Pagination-Next cursor of this thread's last answer (WeTrakr compact pages are walked with it), else null. */
+    private val paginationNext = ThreadLocal<String?>()
+    fun lastPaginationNext(): String? = paginationNext.get()
+
     private fun request(
         address: String, method: String, headers: Map<String, String>, bytes: ByteArray?, contentType: String,
         publicMetadata: Boolean = false, redirectsLeft: Int = 5, relayed: Boolean = false
     ): String {
+        paginationNext.set(null)
         val routed = if (publicMetadata || relayed) null else apiRoute?.invoke(address, headers, contentType.takeIf { bytes != null })
         if (routed != null) return request(routed.first, method, routed.second, bytes, contentType, redirectsLeft = 0, relayed = true)
         val target = try { URL(address) } catch (_: Exception) {
@@ -172,6 +177,7 @@ object Net {
                 }
                 throw ApiException(status, message, serverError, retry)
             }
+            paginationNext.set(connection.getHeaderField("X-Pagination-Next")?.takeIf { it.isNotBlank() })
             return text
         } catch (e: ApiException) {
             throw e
