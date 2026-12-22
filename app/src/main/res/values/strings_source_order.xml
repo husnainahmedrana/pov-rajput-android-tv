@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="so_title">Source Fallback</string>
+    <string name="so_toggle">Search one type at a time</string>
+    <string name="so_toggle_hint">Usenet, debrid and direct links are searched in your order. The next type is searched only when the ones before it don\'t have enough. Off searches everything at once.</string>
+    <string name="so_next">Search the next type when</string>
+    <string name="so_next_hint">Counts only links you can play and that your filters don\'t hide.</string>
+    <string name="so_direct">Direct</string>
+    <string name="so_also">Also search %1$s</string>
+    <string name="so_kind_off">Off in Links to show, so it is skipped</string>
+    <string name="so_rest_failed">The other types gave no answer.</string>
+    <string name="so_toggle_short">Off searches everything at once.</string>
+    <string name="so_order">Order</string>
+    <string name="so_row_hint">Search one type of link first, and the others only when it doesn\'t have enough.</string>
+    <string name="so_about_usenet">Your indexers and Usenet add-ons</string>
+    <string name="so_about_easynews">Easynews\' own search, without your indexers</string>
+    <string name="so_about_debrid">Torrents and add-ons played through your debrid services</string>
+    <string name="so_about_direct">Add-ons with their own web links (Plavio, PenguPlay, CNCVerse…) and IPTV films</string>
+</resources>

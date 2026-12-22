@@ -1,6 +1,7 @@
 package dev.pov.tv
 
 import android.animation.ArgbEvaluator
+import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -36,8 +37,16 @@ internal class SlidingFocusPill(
     private val scale: Float = 1f,
     /** The part of a child to outline (a Top 10 card's poster beside its rank number); the whole child by default. */
     private val part: ((View) -> View?)? = null,
+    /** How the highlight moves; a shelf that scrolls under it gives its own time and curve, so both stay together. */
+    private val pace: (() -> Pair<Long, TimeInterpolator>)? = null,
+    /**
+     * A shelf that brings every focused card to the same spot: how far (px) it still has to scroll there. The outline
+     * is drawn on that spot from the start and the cards slide in under it.
+     */
+    pinned: (() -> Float)? = null,
 ) {
-    private val pill = PillDrawable(fill, radius, ring)
+    private val pinnedShelf = pinned != null
+    private val pill = PillDrawable(fill, radius, ring, pinned)
     private var motion: ValueAnimator? = null
     private val colours = HashMap<View, ValueAnimator>()
 
@@ -90,7 +99,7 @@ internal class SlidingFocusPill(
         val target = RectF(child.left + cx + (l - cx) * scale, child.top + cy + (t - cy) * scale,
             child.left + cx + (r - cx) * scale, child.top + cy + (b - cy) * scale)
         // Arriving from outside (the seek bar, a season tab, controls just shown): appear in place rather than slide in.
-        if (pill.shown == 0) { motion?.cancel(); pill.rect.set(target) }
+        if (pill.shown == 0 || pinnedShelf) { motion?.cancel(); pill.rect.set(target) }
         animateTo(target, 255)
     }
 
@@ -98,11 +107,15 @@ internal class SlidingFocusPill(
         motion?.cancel()
         val from = RectF(pill.rect); val fromLevel = pill.shown
         motion = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = MOVE_MS; interpolator = DecelerateInterpolator(1.6f)
+            // Only a sideways move goes with the shelf; appearing and fading stay quick.
+            val (time, curve) = pace?.takeIf { from.left != target.left }?.invoke() ?: (MOVE_MS to DecelerateInterpolator(1.6f))
+            duration = time; interpolator = curve
             addUpdateListener {
                 val t = it.animatedValue as Float
-                pill.rect.set(from.left + (target.left - from.left) * t, from.top + (target.top - from.top) * t,
-                    from.right + (target.right - from.right) * t, from.bottom + (target.bottom - from.bottom) * t)
+                // The shelf scrolls in whole pixels: the outline steps with it, or it would shimmer against the card.
+                fun along(a: Float, b: Float) = if (pace != null && t < 1f) a + kotlin.math.floor((b - a) * t) else a + (b - a) * t
+                pill.rect.set(along(from.left, target.left), from.top + (target.top - from.top) * t,
+                    along(from.right, target.right), from.bottom + (target.bottom - from.bottom) * t)
                 pill.shown = (fromLevel + (level - fromLevel) * t).toInt()
                 pill.invalidateSelf()
             }
@@ -127,13 +140,19 @@ internal class SlidingFocusPill(
         if (button is ImageView) button.imageTintList = tint
     }
 
-    private class PillDrawable(private val fill: Int, private val radius: Float?, private val ring: Float?) : Drawable() {
+    private class PillDrawable(private val fill: Int, private val radius: Float?, private val ring: Float?,
+                               private val shift: (() -> Float)?) : Drawable() {
         val rect = RectF()
         /** 0 hidden … 255 fully shown; multiplies the fill colour's own alpha. */
         var shown = 0
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun draw(canvas: Canvas) {
             if (shown <= 0 || rect.isEmpty) return
+            val away = shift?.invoke() ?: 0f
+            if (away == 0f) { outline(canvas); return }
+            val saved = canvas.save(); canvas.translate(away, 0f); outline(canvas); canvas.restoreToCount(saved)
+        }
+        private fun outline(canvas: Canvas) {
             paint.color = fill
             paint.alpha = Color.alpha(fill) * shown / 255
             val r = radius ?: (rect.height() / 2)

@@ -1,24 +1,24 @@
-# Nabrio 0.4.43
+# Nabrio 0.4.44
 
-**A steadier Live TV, fixed watched marks for WeTrakr and Simkl, and sync to speech for bigger delays.**
+**Choose which links are searched first, a much smoother Home on the TV, and a crash fix for the links page.**
 
-## Live TV
+## Source Fallback
 
-- **Fixed a crash** when changing channels.
-- **Low-memory boxes:** Live TV comes back with the channel still playing, and the player's Streams, Info and Episodes keep working.
+- **Your order:** Usenet, Easynews, debrid and direct links can be searched one after another. The next one is searched only when the ones before it don't have enough.
+- Turn it on in **Settings → Sources → Source Fallback**, and move the types into the order you like.
+- It replaces Usenet Fallback. If you used that, your choice is kept.
 
-## Trackers
+## Links page
 
-- **WeTrakr:** fully watched shows and episodes now get their ✓, including long watch histories and shows you've caught up on.
-- **Simkl:** shows you've caught up on get their ✓.
+- **Fixed a crash** while links were still coming in.
+- **Fixed on the phone:** the list could stop after the first few links.
+- **Smoother** while links are still arriving.
 
-## Sync to speech
+## Home on the TV
 
-- **Bigger delays:** fixes subtitles that are up to a minute off, and is more careful not to pick a wrong match.
-- **Status bubble** at the top shows when it's listening and when the subtitles are lined up.
-- **Subtitle sync panel (TV):** Reset, Sync to speech and Done sit above the subtitle lines, so they're easy to reach.
-- **Subtitle sync panel (phone):** swipe through the subtitle lines and tap the one you hear.
+- **Much smoother** when moving between posters and rows, also with quick presses.
+- **Posters load faster**, with smaller picture files.
 
-## Improved
+## Playback
 
-- **Backdrops show sooner** with TMDB too.
+- **Usenet start time:** a short message shows how long each step took.

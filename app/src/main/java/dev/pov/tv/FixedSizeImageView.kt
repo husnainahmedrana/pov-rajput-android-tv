@@ -11,6 +11,23 @@ import android.widget.ImageView
 internal class FixedSizeImageView(context: Context) : ImageView(context) {
     private var swapping = false
 
+    /**
+     * Shown while there is no picture, or under one that is see-through. A solid picture covers it, so it isn't painted
+     * then: a box behind every poster was painted twice on each frame of a slide, and the TV's GPU is the slow part.
+     */
+    var emptyColor = 0
+        set(value) { field = value; invalidate() }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        if (emptyColor != 0 && !covered()) canvas.drawColor(emptyColor)
+        super.onDraw(canvas)
+    }
+
+    private fun covered(): Boolean {
+        val picture = drawable as? android.graphics.drawable.BitmapDrawable ?: return false
+        return scaleType == ScaleType.CENTER_CROP && picture.alpha == 255 && imageAlpha == 255 && picture.bitmap?.hasAlpha() == false
+    }
+
     override fun setImageDrawable(drawable: Drawable?) {
         swapping = true
         try { super.setImageDrawable(drawable) } finally { swapping = false }

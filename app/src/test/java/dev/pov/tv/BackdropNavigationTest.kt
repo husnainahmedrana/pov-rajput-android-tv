@@ -46,6 +46,16 @@ class BackdropNavigationTest {
         image.invoke(activity, *arguments)
     }
 
+    @Test fun postersComeInTheCardsSizeWhateverSizeTheListNames() {
+        val thumbnail = activity.javaClass.getDeclaredMethod("thumbnail", String::class.java, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+        set("posterQuality", "")
+        fun small(size: String, wide: Boolean = false) = thumbnail.invoke(activity, "https://image.tmdb.org/t/p/$size/a.jpg", wide)
+        for (size in listOf("w600_and_h900_bestv2", "w500", "original", "w342")) assertEquals("https://image.tmdb.org/t/p/w342/a.jpg", small(size))
+        assertEquals("https://image.tmdb.org/t/p/w185/a.jpg", small("w185"))
+        assertEquals("https://image.tmdb.org/t/p/h632/a.jpg", small("h632"))
+        assertEquals("https://image.tmdb.org/t/p/w780/a.jpg", small("w1920_and_h800_multi_faces", wide = true))
+    }
+
     @Test fun cachedDetailsForAnotherTitleNeverBlendsThePreviousFeature() {
         @Suppress("UNCHECKED_CAST")
         val cache = activity.javaClass.getDeclaredField("bitmapCache").apply { isAccessible = true }

@@ -98,11 +98,11 @@ object AddonBadges {
             name.contains("altmount", ignoreCase = true) -> ALTMOUNT
             name.contains("streamnzb", ignoreCase = true) -> STREAMNZB
             name.contains("debridio", ignoreCase = true) -> DEBRIDIO
-            Regex("(?i)(?<![a-z])plunder(?![a-z])").containsMatchIn(name) -> PLUNDER
+            Patterns.of("(?i)(?<![a-z])plunder(?![a-z])").containsMatchIn(name) -> PLUNDER
             name.contains("torrentio", ignoreCase = true) -> TORRENTIO
             name.contains("stremthru", ignoreCase = true) -> STREMTHRU
-            Regex("(?i)(?<![a-z])comet(?![a-z])").containsMatchIn(name) -> COMET
-            Regex("(?i)(?<![a-z])meteor(?![a-z])").containsMatchIn(name) -> METEOR
+            Patterns.of("(?i)(?<![a-z])comet(?![a-z])").containsMatchIn(name) -> COMET
+            Patterns.of("(?i)(?<![a-z])meteor(?![a-z])").containsMatchIn(name) -> METEOR
             else -> null
         }
     }

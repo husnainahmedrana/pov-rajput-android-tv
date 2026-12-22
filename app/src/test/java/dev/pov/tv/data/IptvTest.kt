@@ -285,7 +285,8 @@ class IptvTest {
         release.countDown()
         // Wait for the background download to land on disk.
         val until = System.currentTimeMillis() + 10_000
-        while (!file.readText().contains("Queue B8 001") && System.currentTimeMillis() < until) Thread.sleep(20)
+        // Windows replaces a file in two steps: for a moment there is none to read.
+        while (!runCatching { file.readText() }.getOrDefault("").contains("Queue B8 001") && System.currentTimeMillis() < until) Thread.sleep(20)
         assertTrue(file.readText().contains("Queue B8 001"))
         // Reopening in the same run shows the refreshed name, with no second download.
         assertEquals(listOf("Queue B8 001"), iptv.channels(playlist).map { it.name })

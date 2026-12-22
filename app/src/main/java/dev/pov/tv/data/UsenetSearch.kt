@@ -5,16 +5,11 @@ import dev.pov.tv.R
 
 /** The viewer's indexers as searches for the link list. Without a news provider their links couldn't play, so none are offered. */
 object UsenetSearch {
-    /** "true": indexers are searched only when the add-ons (and Easynews) found no links at all. Off by default. */
+    /** Usenet Fallback of versions up to 0.4.43, now part of [SourceOrder], which follows it until it is set itself. */
     const val FALLBACK_ONLY = "usenet.fallbackOnly"
     fun fallbackOnly(store: SecureStore) = store.get(FALLBACK_ONLY) == "true"
-    /**
-     * With [FALLBACK_ONLY]: the indexers are also searched when the other links have nothing at this height (2160, 1080
-     * or 720); 0 (the default) only when they found nothing at all.
-     */
     const val FALLBACK_QUALITY = "usenet.fallbackQuality"
     fun fallbackQuality(store: SecureStore) = store.get(FALLBACK_QUALITY).toIntOrNull()?.takeIf { it in NEXT_TIER_CHOICES } ?: 0
-    private fun fallbackEnough(store: SecureStore): (List<SourceItem>) -> Boolean = fallbackQuality(store).let { quality -> { found -> enough(found, quality) } }
 
     /**
      * With indexer priorities, the next priority is searched only when the links so far have nothing at this height
@@ -170,7 +165,7 @@ object UsenetSearch {
         val tiers = tiers(indexers)
         // One priority and no backups: every indexer is its own search, as before.
         if (tiers.size <= 1) return indexers.map { indexer ->
-            SourceResolver.IndexerSearch("indexer:${indexer.id}", indexer.name, fallback = fallbackOnly(store), enough = fallbackEnough(store)) { identity -> search(indexer, identity) }
+            SourceResolver.IndexerSearch("indexer:${indexer.id}", indexer.name) { identity -> search(indexer, identity) }
         }
         val quality = nextTierQuality(store)
         val backupTier = indexers.any { it.backupOnly }
@@ -178,8 +173,7 @@ object UsenetSearch {
             searchTiers(tiers, backupTier, quality, budgetMs, partial = partial, slow = { indexer ->
                 markDown(indexer.id); Newznab.log("${indexer.name}: no answer in time, skipped for ${DOWN_MS / 60_000} min") }) { indexer -> search(indexer, identity) }
         }
-        return listOf(SourceResolver.IndexerSearch("indexers", L10n.tr(R.string.t_usenet_indexers, "Usenet indexers"), fallback = fallbackOnly(store),
-            enough = fallbackEnough(store), within = byPriority) { identity -> byPriority(identity, 0) {} })
+        return listOf(SourceResolver.IndexerSearch("indexers", L10n.tr(R.string.t_usenet_indexers, "Usenet indexers"), within = byPriority) { identity -> byPriority(identity, 0) {} })
     }
 
     /** The free-text search's categories: a Newznab category, or null for every category the indexer allows. */

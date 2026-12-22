@@ -1125,7 +1125,6 @@
     <string name="t_set_client_id">Imposta Client ID</string>
     <string name="t_sets_the_font_colors_outline_and">Imposta insieme carattere, colori, contorno e sfondo.</string>
     <string name="t_setting_update_now">setting:Update now</string>
-    <string name="t_setting_usenet_fallback">setting:Usenet Fallback</string>
     <string name="t_setting_warm_connections">setting:Warm connections</string>
     <string name="t_setting_your_new_password">Impostazione della nuova password…</string>
     <string name="t_settings">Impostazioni</string>
@@ -1567,7 +1566,6 @@
     <string name="t_used_when_a_video_has_no">Usata quando un video non ha audio nella tua prima lingua, prima dell\'inglese. Es. inglese prima e hindi seconda sceglie l\'hindi invece di telugu o tamil, e i link in hindi compaiono prima delle altre lingue.</string>
     <string name="t_used_when_the_x_s_runtime">Usato quando la durata di %1$s non è nota.</string>
     <string name="t_usenet">Usenet</string>
-    <string name="t_usenet_fallback">Usenet come riserva</string>
     <string name="t_usenet_indexers">Indexer Usenet</string>
     <string name="t_usenet_news_provider">Provider news Usenet</string>
     <string name="t_username">Nome utente</string>
@@ -1988,7 +1986,6 @@
     <string name="t_direct_links">Link diretti</string>
     <string name="t_direct_links_hint">Componenti aggiuntivi che trasmettono link web da soli, senza debrid né Usenet (PenguPlay, CNCVerse…). Disattivato li nasconde; la tua IPTV ha un interruttore suo qui sotto.</string>
     <string name="t_all_link_types_off">Tutti i tipi di link delle tue fonti sono disattivati. Attivane uno in Impostazioni → Fonti → Tipi di link.</string>
-    <string name="t_usenet_fallback_hint">Disattivato: i tuoi indicizzatori vengono cercati insieme a tutto il resto. Altrimenti aspettano e vengono cercati solo quando gli altri link non hanno nulla, o nulla nella qualità indicata.</string>
     <string name="t_solid_menu">Sfondo menu pieno</string>
     <string name="t_solid_menu_hint">Il menu laterale aperto ha uno sfondo nero pieno, così il testo del banner non traspare.</string>
     <string name="t_my_list_nav">La mia lista</string>

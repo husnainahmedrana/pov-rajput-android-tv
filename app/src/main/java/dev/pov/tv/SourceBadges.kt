@@ -114,7 +114,7 @@ internal object SourceBadges {
         if (AddonBadges.usenet(addon)) return listOf(source.indexer, source.provider).filter(String::isNotBlank).joinToString(" · ")
         val found = SOURCE_LINE.find(source.detail)?.groupValues?.get(1) ?: return source.provider
         return found.split('•', '·').map { part ->
-            part.trim().removeSuffix("Provider").replace('[', ' ').replace("]", "").replace(Regex("\\s+"), " ").trim()
+            part.trim().removeSuffix("Provider").replace('[', ' ').replace("]", "").replace(dev.pov.tv.data.Patterns.of("\\s+"), " ").trim()
         }.filter(String::isNotBlank).joinToString(" · ").ifBlank { source.provider }
     }
 
@@ -233,7 +233,7 @@ internal object SourceBadges {
         // Grabs (Usenet links from your indexers): how often others downloaded it, "212 GRABS" or "1.2K GRABS".
         source.grabs?.takeIf { it > 0 }?.let { add(SourceBadge(L10n.tr(R.string.t_x_grabs_badge, "%1\$s GRABS", grabsLabel(it)), SourceBadgeTone.SIZE)) }
         val metadata = "${source.title} ${source.detail}".take(4000)
-        fun has(pattern: String) = Regex("(?i)(?<![a-z0-9])(?:$pattern)(?![a-z0-9])").containsMatchIn(metadata)
+        fun has(pattern: String) = dev.pov.tv.data.Patterns.of("(?i)(?<![a-z0-9])(?:$pattern)(?![a-z0-9])").containsMatchIn(metadata)
         group(buildList {
             if (has("DV|DOVI|DOLBY[ ._-]*VISION")) add("DV")
             when {

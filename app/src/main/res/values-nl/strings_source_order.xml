@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="so_title">Reservebronnen</string>
+    <string name="so_toggle">Eén type tegelijk zoeken</string>
+    <string name="so_toggle_hint">Usenet-, debrid- en directe links worden in jouw volgorde gezocht. Het volgende type wordt alleen gezocht als de vorige niet genoeg opleveren. Uit zoekt alles tegelijk.</string>
+    <string name="so_next">Volgende type zoeken als</string>
+    <string name="so_next_hint">Alleen links die je kunt afspelen en die je filters niet verbergen tellen mee.</string>
+    <string name="so_direct">Direct</string>
+    <string name="so_also">Ook %1$s zoeken</string>
+    <string name="so_kind_off">Uit bij de linktypen, wordt overgeslagen</string>
+    <string name="so_rest_failed">De andere typen gaven geen antwoord.</string>
+    <string name="so_toggle_short">Uit zoekt alles tegelijk.</string>
+    <string name="so_order">Volgorde</string>
+    <string name="so_row_hint">Zoek eerst één type link, en de andere alleen als dat niet genoeg oplevert.</string>
+    <string name="so_about_usenet">Je indexers en Usenet-add-ons</string>
+    <string name="so_about_easynews">De eigen zoekfunctie van Easynews, zonder je indexers</string>
+    <string name="so_about_debrid">Torrents en add-ons via je debriddiensten</string>
+    <string name="so_about_direct">Add-ons met eigen weblinks (Plavio, PenguPlay, CNCVerse…) en IPTV-films</string>
+</resources>

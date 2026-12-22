@@ -88,8 +88,8 @@ internal class GuardedSource : ByteSource {
 }
 
 /**
- * How long each step of the last Usenet start took, from pressing play to the first picture. Preview builds show it on
- * screen (BuildConfig.USENET_TIMES); every build writes it to the Usenet log.
+ * How long each step of the last Usenet start took, from pressing play to the first picture. The player shows it
+ * in a bubble with the first picture, and it is written to the Usenet log.
  */
 internal object UsenetStartTimes {
     @Volatile private var started = 0L

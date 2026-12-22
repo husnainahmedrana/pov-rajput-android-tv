@@ -128,6 +128,68 @@ internal class TvFocusController(
             .filter { (_, bounds) -> onSameLine(from, bounds) && if (right) bounds.left + bounds.right > from.left + from.right else bounds.left + bounds.right < from.left + from.right }
             .minByOrNull { (_, bounds) -> kotlin.math.abs(bounds.left + bounds.right - from.left - from.right) }?.first
     }
+    /**
+     * The card beside the focused one on its shelf, found from the shelf alone; null at its ends, or when focus isn't on
+     * a shelf's own card. [next] searches the whole page: on Home (thousands of views) that held the TV up for ~50 ms on
+     * every ◀/▶, and a row already sliding visibly stopped for it.
+     */
+    fun beside(direction: Int): View? {
+        val card = body.findFocus() ?: return null
+        val row = card.parent as? LinearLayout ?: return null
+        if (row.orientation != LinearLayout.HORIZONTAL || row.parent !is android.widget.HorizontalScrollView) return null
+        val step = when (direction) { View.FOCUS_RIGHT -> 1; View.FOCUS_LEFT -> -1; else -> return null }
+        var index = row.indexOfChild(card) + step
+        while (index in 0 until row.childCount) {
+            val view = row.getChildAt(index)
+            if (view.visibility == View.VISIBLE) {
+                if (view.isFocusable && view.isEnabled) return view
+                // Something else that can take focus sits here: the full search decides.
+                if (view.hasFocusable()) return null
+            }
+            index += step
+        }
+        return null
+    }
+    /**
+     * ▲/▼ from a shelf's card to the first card of the next shelf, found by looking only at what stands beside the shelf
+     * ([next] and [select] walk the whole page three times). False when it isn't that simple: [move] decides then.
+     */
+    fun stepShelf(direction: Int): Boolean {
+        val card = body.findFocus() ?: return false
+        val shelf = shelfOf(card) ?: return false
+        val down = direction == View.FOCUS_DOWN
+        var node = shelf.parent as? View ?: return false
+        var found: View? = null
+        while (found == null && node !== body) {
+            val parent = node.parent as? ViewGroup ?: return false
+            var index = parent.indexOfChild(node) + if (down) 1 else -1
+            while (found == null && index in 0 until parent.childCount) {
+                found = edgeLeaf(parent.getChildAt(index), first = down)
+                index += if (down) 1 else -1
+            }
+            node = parent
+        }
+        // Shelf to shelf only: buttons, grids and the page's ends keep the full rules.
+        val row = shelfOf(found ?: return false) ?: return false
+        val target = edgeLeaf(row, first = true)?.takeIf { it.parent === row } ?: return false
+        if (!target.requestFocus()) return false
+        lastKey = key(target); lastOccurrence = 0
+        // Which copy of a card shown on several shelves this is needs the whole page: once the move is over.
+        body.postDelayed({ if (target.isFocused) { lastKey = key(target); lastOccurrence = occurrenceOf(target, lastKey) } }, 700)
+        return true
+    }
+    /** The row of a sideways shelf [card] stands in directly, or null. */
+    private fun shelfOf(card: View): LinearLayout? = (card.parent as? LinearLayout)
+        ?.takeIf { it.orientation == LinearLayout.HORIZONTAL && it.parent is android.widget.HorizontalScrollView }
+    /** The first or last focus target of [view]'s branch, itself included, in the order of [leaves]. */
+    private fun edgeLeaf(view: View, first: Boolean): View? {
+        if (view.visibility != View.VISIBLE) return null
+        val own = view.takeIf { it.isFocusable && it.isEnabled }
+        if (first && own != null) return own
+        if (view is ViewGroup) for (n in 0 until view.childCount)
+            edgeLeaf(view.getChildAt(if (first) n else view.childCount - 1 - n), first)?.let { return it }
+        return own
+    }
     private fun onSameLine(from: Rect, to: Rect) = to.height() > 0 && to.top < from.bottom && from.top < to.bottom
     private fun boundsInBody(view: View): Rect {
         val rect = Rect()

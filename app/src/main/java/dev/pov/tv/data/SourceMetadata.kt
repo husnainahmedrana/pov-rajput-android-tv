@@ -22,14 +22,14 @@ object SourceMetadata {
         val text = stream.optString("description").ifBlank { stream.optString("title") }
         // A whole torrent/pack size must not be presented as the selected video's size.
         for (line in text.lineSequence()) {
-            if (Regex("(?i)\\b(?:pack|torrent|total|season)\\s+size\\b").containsMatchIn(line)) continue
+            if (Patterns.of("(?i)\\b(?:pack|torrent|total|season)\\s+size\\b").containsMatchIn(line)) continue
             val match = size.find(line) ?: continue
             val unit = match.groupValues[2].uppercase(Locale.ROOT)
             val power = when (unit.first()) { 'K' -> 1; 'M' -> 2; 'G' -> 3; 'T' -> 4; else -> 0 }
             val scale = BigDecimal(if (unit.contains('I')) 1024 else 1000).pow(power)
             try {
                 val raw = match.groupValues[1]
-                val normalized = if (raw.contains('.') || Regex("^\\d{1,3}(,\\d{3})+$").matches(raw)) raw.replace(",", "") else raw.replace(',', '.')
+                val normalized = if (raw.contains('.') || Patterns.of("^\\d{1,3}(,\\d{3})+$").matches(raw)) raw.replace(",", "") else raw.replace(',', '.')
                 // Human-readable metadata is already rounded (e.g. 2.42 GiB).
                 val bytes = BigDecimal(normalized).multiply(scale).setScale(0, RoundingMode.HALF_UP).longValueExact()
                 if (bytes > 0) return bytes
@@ -54,9 +54,9 @@ object SourceMetadata {
     fun qualityHeight(text: String): Int? {
         resolution.find(text)?.let { return it.groupValues[1].toInt() }
         dimensions.find(text)?.let { return it.groupValues[1].toInt() }
-        if (Regex("(?i)(?<![a-z0-9])8k(?![a-z0-9])").containsMatchIn(text)) return 4320
-        if (Regex("(?i)(?<![a-z0-9])(?:4k|uhd)(?![a-z0-9])").containsMatchIn(text)) return 2160
-        if (Regex("(?i)(?<![a-z0-9])(?:fhd|full[ ._-]?hd)(?![a-z0-9])").containsMatchIn(text)) return 1080
+        if (Patterns.of("(?i)(?<![a-z0-9])8k(?![a-z0-9])").containsMatchIn(text)) return 4320
+        if (Patterns.of("(?i)(?<![a-z0-9])(?:4k|uhd)(?![a-z0-9])").containsMatchIn(text)) return 2160
+        if (Patterns.of("(?i)(?<![a-z0-9])(?:fhd|full[ ._-]?hd)(?![a-z0-9])").containsMatchIn(text)) return 1080
         return text.trim().toIntOrNull()?.takeIf { it in setOf(4320, 2160, 1440, 1080, 720, 576, 480, 360, 240) }
     }
 

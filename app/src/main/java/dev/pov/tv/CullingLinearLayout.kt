@@ -40,10 +40,13 @@ internal class CullingLinearLayout(context: Context, private val overscan: Int) 
         if (shelfClipTop == Int.MIN_VALUE || child.tag == "featured-hero")
             return super.drawChild(canvas, child, drawingTime)
         val saved = canvas.save()
-        val clip = canvas.clipBounds
-        canvas.clipOutRect(clip.left, clip.top, clip.right, shelfClipTop)
+        // One plain rectangle below the line, open at the sides (shelves bleed past them): cutting the area above out
+        // instead gives the GPU a compound clip to work through on every rounded card, every frame of the slide.
+        canvas.clipRect(-OPEN, shelfClipTop, OPEN, OPEN)
         val drawn = super.drawChild(canvas, child, drawingTime)
         canvas.restoreToCount(saved)
         return drawn
     }
+
+    private companion object { const val OPEN = 1_000_000 }
 }

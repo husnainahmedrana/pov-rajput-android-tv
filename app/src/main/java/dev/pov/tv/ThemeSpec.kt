@@ -32,7 +32,7 @@ enum class ThemeSpec(
             headerHeightDp = 0, heroHeightDp = 300, cardWidthDp = 190, cardHeightDp = 107,
             cardGapDp = 9, cornerRadiusDp = 8, titleSizeSp = 46,
             titleTypeface = "sans-serif-black", titleLetterSpacing = 0f,
-            sectionTitleSizeSp = 15, focusScale = 1.09f,
+            sectionTitleSizeSp = 15, focusScale = 1.05f,
         ),
     );
 

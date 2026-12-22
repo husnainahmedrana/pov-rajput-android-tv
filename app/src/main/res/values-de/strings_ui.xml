@@ -1125,7 +1125,6 @@
     <string name="t_set_client_id">Client-ID festlegen</string>
     <string name="t_sets_the_font_colors_outline_and">Setzt Schrift, Farben, Umriss und Hintergrund zusammen.</string>
     <string name="t_setting_update_now">setting:Update now</string>
-    <string name="t_setting_usenet_fallback">setting:Usenet Fallback</string>
     <string name="t_setting_warm_connections">setting:Warm connections</string>
     <string name="t_setting_your_new_password">Neues Passwort wird gesetzt…</string>
     <string name="t_settings">Einstellungen</string>
@@ -1567,7 +1566,6 @@
     <string name="t_used_when_a_video_has_no">Wird genutzt, wenn ein Video kein Audio in deiner ersten Sprache hat, vor Englisch. Z. B. Englisch zuerst, Hindi als zweite wählt Hindi statt Telugu oder Tamil, und Hindi-Links stehen vor anderen Sprachen.</string>
     <string name="t_used_when_the_x_s_runtime">Wird genutzt, wenn die Laufzeit von %1$s unbekannt ist.</string>
     <string name="t_usenet">Usenet</string>
-    <string name="t_usenet_fallback">Usenet als Ersatz</string>
     <string name="t_usenet_indexers">Usenet-Indexer</string>
     <string name="t_usenet_news_provider">Usenet-News-Anbieter</string>
     <string name="t_username">Benutzername</string>
@@ -1988,7 +1986,6 @@
     <string name="t_direct_links">Direkte Links</string>
     <string name="t_direct_links_hint">Add-ons, die Weblinks selbst streamen, ohne Debrid oder Usenet (PenguPlay, CNCVerse…). Aus blendet sie aus; dein IPTV hat unten einen eigenen Schalter.</string>
     <string name="t_all_link_types_off">Alle Linkarten deiner Quellen sind ausgeschaltet. Schalte eine unter Einstellungen → Quellen → Linkarten ein.</string>
-    <string name="t_usenet_fallback_hint">Aus: Deine Indexer werden mit allem anderen durchsucht. Sonst warten sie und werden nur durchsucht, wenn die anderen Links gar nichts oder nichts in der angezeigten Qualität haben.</string>
     <string name="t_solid_menu">Menü mit festem Hintergrund</string>
     <string name="t_solid_menu_hint">Das geöffnete Seitenmenü bekommt einen schwarzen Hintergrund, damit kein Bannertext durchscheint.</string>
     <string name="t_my_list_nav">Meine Liste</string>

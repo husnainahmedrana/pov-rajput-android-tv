@@ -113,7 +113,7 @@ class FocusEdgeTest {
                     assertTrue("$size rank $rank took focus", tile.requestFocus())
                     looper.idleFor(settleFocus)
                     val poster = tile.findViewWithTag<View>("rank-poster")
-                    assertEquals("$size rank $rank poster zoom", 1.07f, tile.scaleX * poster.scaleX, 0.001f)
+                    assertEquals("$size rank $rank poster zoom", 1.05f, tile.scaleX * poster.scaleX, 0.001f)
                     val focused = leftmostRankInk(tile)
                     if (focused < 0) overhangs += "$size rank $rank focused starts at x=$focused (rest x=$atRest)"
                     assertTrue(focusParking.requestFocus())

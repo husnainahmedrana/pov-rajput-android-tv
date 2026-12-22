@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="so_title">Sources de secours</string>
+    <string name="so_toggle">Chercher un type à la fois</string>
+    <string name="so_toggle_hint">Les liens Usenet, debrid et directs sont cherchés dans votre ordre. Le type suivant n\'est cherché que si les précédents ne suffisent pas. Désactivé, tout est cherché en même temps.</string>
+    <string name="so_next">Chercher le type suivant quand</string>
+    <string name="so_next_hint">Seuls comptent les liens que vous pouvez lire et que vos filtres ne masquent pas.</string>
+    <string name="so_direct">Directs</string>
+    <string name="so_also">Chercher aussi %1$s</string>
+    <string name="so_kind_off">Désactivé dans les types de liens, ignoré</string>
+    <string name="so_rest_failed">Les autres types n\'ont pas répondu.</string>
+    <string name="so_toggle_short">Désactivé, tout est cherché en même temps.</string>
+    <string name="so_order">Ordre</string>
+    <string name="so_row_hint">Cherche d\'abord un type de lien, et les autres seulement s\'il ne suffit pas.</string>
+    <string name="so_about_usenet">Vos indexeurs et extensions Usenet</string>
+    <string name="so_about_easynews">La recherche propre à Easynews, sans vos indexeurs</string>
+    <string name="so_about_debrid">Torrents et extensions lus via vos services debrid</string>
+    <string name="so_about_direct">Extensions avec leurs propres liens web (Plavio, PenguPlay, CNCVerse…) et films IPTV</string>
+</resources>

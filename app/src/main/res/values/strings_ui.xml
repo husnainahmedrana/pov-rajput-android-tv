@@ -1125,7 +1125,6 @@
     <string name="t_set_client_id">Set Client ID</string>
     <string name="t_sets_the_font_colors_outline_and">Sets the font, colors, outline and background together.</string>
     <string name="t_setting_update_now">setting:Update now</string>
-    <string name="t_setting_usenet_fallback">setting:Usenet Fallback</string>
     <string name="t_setting_warm_connections">setting:Warm connections</string>
     <string name="t_setting_your_new_password">Setting your new password…</string>
     <string name="t_settings">Settings</string>
@@ -1567,7 +1566,6 @@
     <string name="t_used_when_a_video_has_no">Used when a video has no audio in your first language, before English. E.g. English first, Hindi second picks Hindi over Telugu or Tamil, and Hindi links are listed before other languages.</string>
     <string name="t_used_when_the_x_s_runtime">Used when the %1$s\'s runtime is unknown.</string>
     <string name="t_usenet">Usenet</string>
-    <string name="t_usenet_fallback">Usenet Fallback</string>
     <string name="t_usenet_indexers">Usenet indexers</string>
     <string name="t_usenet_news_provider">Usenet news provider</string>
     <string name="t_username">Username</string>
@@ -1988,7 +1986,6 @@
     <string name="t_direct_links">Direct links</string>
     <string name="t_direct_links_hint">Add-ons that stream web links themselves, without debrid or Usenet (PenguPlay, CNCVerse…). Off hides them; your IPTV has its own switch below.</string>
     <string name="t_all_link_types_off">Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Link types.</string>
-    <string name="t_usenet_fallback_hint">Off: your indexers are searched with everything else. Otherwise they wait, and are searched only when the other links have nothing at all, or nothing at the quality shown.</string>
     <string name="t_solid_menu">Solid menu background</string>
     <string name="t_solid_menu_hint">The open side menu gets a solid black background, so the banner text doesn\'t show through.</string>
     <string name="t_my_list_nav">My List</string>

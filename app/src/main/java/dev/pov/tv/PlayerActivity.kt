@@ -665,7 +665,7 @@ class PlayerActivity : Activity() {
         if (previewPrep != null) return                                   // previews are being made on the splash
         val state = player?.playbackState
         if (state == Player.STATE_READY) {
-            if (!everReady) UsenetStartTimes.firstPicture()?.let { if (BuildConfig.USENET_TIMES) Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+            if (!everReady) UsenetStartTimes.firstPicture()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
             // Once ever, on a phone: the first Usenet link that shows a picture says it can be cast to a TV.
             if (!everReady && DeviceLayout.phone && InAppPlaybackSession.sourceAddon?.substringBefore('|') == PlaybackDebrid.USENET) {
                 val tips = getSharedPreferences("pov_tips", MODE_PRIVATE)

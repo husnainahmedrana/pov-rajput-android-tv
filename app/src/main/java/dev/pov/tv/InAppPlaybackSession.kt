@@ -491,7 +491,7 @@ object InAppPlaybackSession {
                 // MKVs that list their seek index only through a second seek head get it pointed at, or can't seek.
                 MkvChainedIndex.Factory(
                 // Easynews links get the saved login inside the player; it is never in the link or the intent.
-                EasynewsRoutingDataSource.Factory(fast, { if (easynewsSingle) 1 else dev.pov.tv.data.Easynews.connections(secureStore) },
+                EasynewsRoutingDataSource.Factory(TailAhead.Factory(fast), { if (easynewsSingle) 1 else dev.pov.tv.data.Easynews.connections(secureStore) },
                     usenet = { address -> UsenetPlayback.session(address, secureStore, application?.cacheDir) { note -> UsenetLog.i("failure: $note") } }) { dev.pov.tv.data.Easynews.credentials(secureStore)?.let { (user, password) ->
                     runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } }))))
         // Every byte the player gets is counted for Show download speed (Settings → Playback).
@@ -499,6 +499,9 @@ object InAppPlaybackSession {
         // Debrid and direct files keep their opening bytes; Usenet has its own memory budget, and live channels never
         // re-read the same bytes, so nothing is kept for either.
         StartBytes.reset(if (liveStream || dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url)
+        // A debrid file's end (its seek index) is fetched while its start opens; other servers may allow one connection only.
+        TailAhead.begin(routed.url.takeIf { !liveStream && !routed.proxied && debridService in dev.pov.tv.data.DebridServices.IDS &&
+            !dev.pov.tv.data.UsenetLinks.isNzb(playing) && PlaybackConnections.count(application!!) > 1 }, routed.headers)
         val mediaSources = DefaultMediaSourceFactory(PlaybackSpeed.counting(playerSources))
             // A Usenet link already found unplayable fails straight away instead of being asked three more times.
             .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {

@@ -28,18 +28,19 @@ class SourceResolver internal constructor(
     private val seenKinds: (SourceProvider, String) -> Set<String>? = { _, _ -> null },
     private val rememberKinds: (SourceProvider, String, Set<String>) -> Unit = { _, _, _ -> },
     /** P2P streaming when the viewer turned it on (null when off): plays a torrent with the app's own engine. */
-    private val p2p: () -> ((SourceItem, PlaybackIdentity) -> PreparedSource)? = { null }
+    private val p2p: () -> ((SourceItem, PlaybackIdentity) -> PreparedSource)? = { null },
+    /** The kinds of link to search one after another (null: all at once), and the kinds an add-on is known to give. */
+    private val order: () -> SourceOrder.Plan? = { null },
+    private val givenKinds: (SourceProvider) -> Set<String> = { emptySet() },
 ) {
     class IndexerSearch(val id: String, val name: String,
-                        /** Searched only when every other source has answered (or run out of time) with no links at all. */
-                        val fallback: Boolean = false,
-                        /** For a fallback search: whether the links found without it are enough (by default, any at all). */
-                        val enough: (List<SourceItem>) -> Boolean = { it.isNotEmpty() },
                         /**
                          * The search told how long it has (ms, 0 = no limit), so it can answer with what it has in time, and
                          * handed a callback for the links found so far, shown before it is done; used over [search] when set.
                          */
                         val within: ((PlaybackIdentity, Long, (List<SourceItem>) -> Unit) -> List<SourceItem>)? = null,
+                        /** The kind of link it finds ([SourceKinds]), for its turn in the viewer's search order. */
+                        val kind: String = SourceKinds.USENET,
                         val search: (PlaybackIdentity) -> List<SourceItem>)
 
     constructor(store: SecureStore, torbox: TorBoxApi) : this({ store.get("sources.endpoint") }, object : SourceTorBox {
@@ -64,12 +65,16 @@ class SourceResolver internal constructor(
             val legacy = SourceKinds.SEEN + provider.id
             if (store.has(legacy)) store.remove(legacy)
         },
-        p2p = { if (P2p.enabled(store) && SourceKinds.enabled(store, SourceKinds.DEBRID)) { source, identity -> P2pEngine.prepare(source, identity, P2p.cacheMb(store)) } else null })
+        p2p = { if (P2p.enabled(store) && SourceKinds.enabled(store, SourceKinds.DEBRID)) { source, identity -> P2pEngine.prepare(source, identity, P2p.cacheMb(store)) } else null },
+        order = { SourceOrder.plan(store) },
+        givenKinds = { provider -> SourceKindsStore(store.applicationContext()).given(provider.id).ifEmpty { SourceOrder.known(provider.address, provider.name) } })
     fun sources(identity: PlaybackIdentity): List<SourceItem> = search(identity).items
 
     internal data class SearchResult(val items: List<SourceItem>, val unavailableProviders: List<String>, val lateProviders: List<String> = emptyList(),
                                      /** Stop early (enough good links) ended the search, not the time limit. */
-                                     val stoppedEarly: Boolean = false)
+                                     val stoppedEarly: Boolean = false,
+                                     /** With a search order: the kinds never reached, and links of those kinds found along the way. */
+                                     val skippedKinds: List<String> = emptyList(), val heldBack: List<SourceItem> = emptyList())
 
     /** One step of a search: what has arrived so far, how many add-ons answered, and which are still being waited for. */
     /** An arrival that is not an answer: a search reported the links it found so far. */
@@ -87,6 +92,10 @@ class SourceResolver internal constructor(
     internal fun search(identity: PlaybackIdentity, timeLimitMs: Long = 0, timing: ((SourceProvider, Long?) -> Unit)? = null,
                         /** An add-on's own time limit in ms (by provider id, "easynews" for Easynews), replacing [timeLimitMs]; 0 or null = follow it. */
                         ownLimitMs: (String) -> Long? = { null },
+                        /** Of the links found, the ones the viewer would see and could play: only those can make the next kind unnecessary. */
+                        usable: (List<SourceItem>) -> List<SourceItem> = { it },
+                        /** Only what a search in order left out: the searches of these kinds ([SearchResult.skippedKinds]), all at once. */
+                        onlyKinds: List<String>? = null,
                         progress: ((SearchProgress) -> Boolean)? = null): SearchResult {
         validateIdentity(identity)
         // A link is about to be chosen: the player's one-time setup runs now instead of after pressing play.
@@ -99,11 +108,17 @@ class SourceResolver internal constructor(
         // never skips it: the kinds it gives can differ by title.
         // IPTV sources are always asked: they follow the IPTV switch themselves (and once counted as direct, so an old
         // "direct" seen for them mustn't skip them).
-        val providers = configured.filter { provider ->
+        val inOrder = order()
+        val askable = configured.filter { provider ->
             IptvAccounts.idOf(provider.address) != null || (seenKinds(provider, id)?.takeIf { it.isNotEmpty() }?.any(kindOn) ?: true)
         }
         // Searches that are not add-ons: Easynews' own search, then each Usenet indexer.
-        val extras = listOfNotNull(easynews()?.let { api -> IndexerSearch("easynews", "Easynews", search = api::search) }) + indexers()
+        val searches = listOfNotNull(easynews()?.let { api -> IndexerSearch("easynews", "Easynews", kind = SourceOrder.EASYNEWS, search = api::search) }) + indexers()
+        // The rest of a search in order: only what waited for a turn that never came; the others have answered already.
+        val firstLeft = if (inOrder == null || onlyKinds == null) 0 else onlyKinds.minOfOrNull(inOrder::turn) ?: 0
+        val providers = if (firstLeft == 0) askable else askable.filter { inOrder!!.turn(givenKinds(it)) >= firstLeft }
+        val extras = if (firstLeft == 0) searches else searches.filter { inOrder!!.turn(it.kind) >= firstLeft }
+        if (firstLeft > 0 && providers.isEmpty() && extras.isEmpty()) return SearchResult(emptyList(), emptyList())
         require(configured.isNotEmpty() || extras.isNotEmpty()) { "Add or enable a source provider in Settings before searching for links." }
         // Sources are on, but every kind of link they give is switched off: nothing is asked, and that isn't a failure to reach them.
         check(providers.isNotEmpty() || extras.isNotEmpty()) {
@@ -112,7 +127,9 @@ class SourceResolver internal constructor(
         // Validate before starting any requests; an empty legacy endpoint has the same setup guidance.
         val endpoints = providers.map { SourceProviders.endpoint(it.address) }
         val names = providers.map { it.name } + extras.map { it.name }
-        val executor = java.util.concurrent.Executors.newFixedThreadPool(maxOf(1, names.size))
+        // Dozens of answers are read at the same time: a little below the threads that show the links already found.
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(maxOf(1, names.size)) { task ->
+            Thread { runCatching { android.os.Process.setThreadPriority(SEARCH_PRIORITY) }; task.run() } }
         // Answers arrive here; a search that reports links before it is done ([IndexerSearch.within]) puts a wake-up
         // here too (index [PARTIAL]), straight into the queue: every pool thread may be busy searching.
         val arrivals = java.util.concurrent.LinkedBlockingQueue<java.util.concurrent.Future<Triple<Int, List<SourceItem>?, Long?>>>()
@@ -128,20 +145,42 @@ class SourceResolver internal constructor(
         val checked = mutableSetOf<String>()
         val started = System.nanoTime()
         var stoppedEarly = false
-        fun results(): List<SourceItem> = deduplicate(answers.filterNotNull().flatten()).map { source ->
+        // The searches in turns. In the viewer's order: each kind's together, the next kind only when the ones before
+        // fall short. Otherwise all at once.
+        val turns: List<List<Int>> = when {
+            inOrder == null || onlyKinds != null -> listOf(names.indices.toList())
+            else -> { val turnOf = names.indices.map { index -> providers.getOrNull(index)?.let { inOrder.turn(givenKinds(it)) } ?: inOrder.turn(extras[index - providers.size].kind) }
+                inOrder.order.indices.map { turn -> names.indices.filter { turnOf[it] == turn } } }
+        }
+        var turn = 0
+        /** An add-on giving several kinds is asked once, with the first of them; its other links wait for their kind's turn. */
+        fun waits(index: Int, source: SourceItem) = inOrder != null && onlyKinds == null &&
+            extras.getOrNull(index - providers.size)?.kind != SourceOrder.EASYNEWS && inOrder.turn(SourceKinds.of(source)) > turn
+        fun results(waiting: Boolean = false): List<SourceItem> = deduplicate(answers.flatMapIndexed { index, found -> found.orEmpty().filter { waits(index, it) == waiting } }).map { source ->
             val on = services.filter { source.infoHash in cachedOn.getValue(it) }
             val unavailable = if (source.infoHash.isNotBlank()) failedServices.map { L10n.tr(R.string.t_x_cache_unavailable, "%1\$s cache unavailable", DebridServices.name(it)) } else emptyList()
             source.copy(cached = on.isNotEmpty(), cachedServices = on,
                 detail = (listOf(source.detail) + unavailable).filter { it.isNotBlank() }.joinToString(" · "))
         }.sortedByDescending { it.cached }
-        val pending = names.indices.toMutableSet()
+        val pending = turns[0].toMutableSet()
+        /** The searches started so far: in the viewer's order the later kinds only count once their turn comes. */
+        fun asked() = turns.take(turn + 1).sumOf { it.size }
+        fun answered() = asked() - pending.size
+        /** Whether what was found makes the next turn unnecessary. */
+        fun enough(): Boolean {
+            if (inOrder == null || turn >= turns.lastIndex) return true
+            // A torrent known not to be cached can't play now, so it doesn't count.
+            val anyTorrent = p2p() != null || failedServices.isNotEmpty() || services.any { it in LinkDebrids.CHECK_ON_PLAY }
+            val playable = results().filter { if (it.directUrl.isNotEmpty()) it.addonCached != false else it.cached || anyTorrent }
+            return UsenetSearch.enough(usable(playable), inOrder.quality)
+        }
         val ids = providers.map { it.id } + extras.map { it.id }
         // Each add-on's deadline: its own limit, else the search time limit, else none.
         val deadlines = ids.map { id -> (ownLimitMs(id)?.takeIf { it > 0 } ?: timeLimitMs.takeIf { it > 0 }) ?: Long.MAX_VALUE }.toMutableList()
         val expired = mutableListOf<Int>()
         fun timedAs(index: Int) = providers.getOrNull(index) ?: SourceProvider(ids[index], names[index], "")
         try {
-            providers.forEachIndexed { index, provider -> done.submit {
+            fun ask(index: Int) { val provider = providers[index]; done.submit {
                 val began = System.nanoTime()
                 // A subtitles-only add-on (installed for its subtitles) has no links to give and isn't "unavailable".
                 val known = AddonManifests.peek(endpoints[index])
@@ -177,29 +216,27 @@ class SourceResolver internal constructor(
                 }
                 Triple(providers.size + offset, items, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
             } }
-            // Fallback searches (Usenet indexers, when the viewer chose "only when nothing else is found") wait.
-            val held = extras.indices.filter { extras[it].fallback }.toMutableList()
-            extras.indices.filter { it !in held }.forEach(::launch)
+            fun start(index: Int) = if (index < providers.size) ask(index) else launch(index - providers.size)
+            turns[0].forEach(::start)
             // Named at once: "waiting for NinjaCentral, Usenet indexers…" from the start, not from the first answer.
-            fun announce() { progress?.invoke(SearchProgress(results(), names.size - pending.size - held.size, names.size,
+            fun announce() { progress?.invoke(SearchProgress(results(), answered(), asked(),
                 pending.sorted().map { names[it] }.distinct(), failures.toList(), false)) }
-            pending -= held.map { providers.size + it }.toSet()
             announce()
             while (true) {
                 if (pending.isEmpty()) {
-                    // Everything else is done. Not enough found (nothing, or nothing at the quality asked for): now ask the
-                    // fallback searches, each with its own time.
-                    val found = results()
-                    if (held.isEmpty() || held.all { extras[it].enough(found) }) break
+                    // This turn is done. Not enough found (nothing, or nothing at the quality asked for): the next one now,
+                    // each search with its own time.
+                    if (enough()) break
+                    turn++
                     val now = (System.nanoTime() - started) / 1_000_000
-                    held.forEach { offset -> val index = providers.size + offset
-                        pending += index; deadlines[index] = if (deadlines[index] == Long.MAX_VALUE) Long.MAX_VALUE else now + deadlines[index]; launch(offset) }
-                    held.clear(); announce()
+                    turns[turn].forEach { index ->
+                        pending += index; if (deadlines[index] != Long.MAX_VALUE) deadlines[index] += now; start(index) }
+                    announce()
                 }
                 val elapsed = (System.nanoTime() - started) / 1_000_000
                 // Add-ons past their deadline stop being waited for; the rest keep going.
                 pending.filter { deadlines[it] <= elapsed }.forEach { index -> pending -= index; expired += index }
-                if (pending.isEmpty()) continue                           // done, or time for the fallback searches
+                if (pending.isEmpty()) continue                           // done, or time for the next turn
                 val nearest = pending.minOf { deadlines[it] }
                 val next = (if (nearest == Long.MAX_VALUE) done.take() else done.poll(nearest - elapsed, java.util.concurrent.TimeUnit.MILLISECONDS)) ?: continue
                 val (index, found, answerMs) = try { next.get() }
@@ -218,7 +255,7 @@ class SourceResolver internal constructor(
                             cachedOn[result.service]?.addAll(result.hashes); if (result.failed) failedServices += result.service
                         }
                     }
-                    if (changed && progress?.invoke(SearchProgress(results(), names.size - pending.size, names.size,
+                    if (changed && progress?.invoke(SearchProgress(results(), answered(), asked(),
                             pending.sorted().map { names[it] }.distinct(), failures.toList(), false)) == true) { stoppedEarly = true; break }
                     continue
                 }
@@ -238,10 +275,10 @@ class SourceResolver internal constructor(
                 if (fresh.isNotEmpty()) checkCaches(services, fresh).forEach { result ->
                     cachedOn[result.service]?.addAll(result.hashes); if (result.failed) failedServices += result.service
                 }
-                val stop = progress?.invoke(SearchProgress(results(), names.size - pending.size, names.size,
+                val stop = progress?.invoke(SearchProgress(results(), answered(), asked(),
                     pending.sorted().map { names[it] }.distinct(), failures.toList(),
-                    // Not finished while fallback searches are still to be asked because nothing was found.
-                    pending.isEmpty() && (held.isEmpty() || results().isNotEmpty()))) == true
+                    // Not finished while another turn is still to come because too little was found.
+                    pending.isEmpty() && enough())) == true
                 if (stop) { stoppedEarly = true; break }
             }
         } finally { executor.shutdownNow() }
@@ -254,7 +291,11 @@ class SourceResolver internal constructor(
             else L10n.tr(R.string.t_the_enabled_source_providers_could_not, "The enabled source providers could not be reached. Try again or check source providers in Settings.")
         }
         val results = results()
-        return SearchResult(results, failures, late, stoppedEarly && pending.isNotEmpty())
+        // Every kind had its turn: nothing left to offer.
+        val skipped = if (inOrder == null || onlyKinds != null) emptyList() else inOrder.order.drop(turn + 1)
+        val heldBack = results(waiting = true)
+        return SearchResult(results, failures, late, stoppedEarly && pending.isNotEmpty(),
+            skipped.filter { kind -> turns[inOrder!!.turn(kind)].isNotEmpty() || heldBack.any { inOrder.turn(SourceKinds.of(it)) == inOrder.turn(kind) } }, heldBack)
     }
 
     /**
@@ -510,6 +551,22 @@ class SourceResolver internal constructor(
         return prepareWith(downloadService, source.copy(cached = false), identity)
     }
 
+    /**
+     * The service [source] would play on, when asking it for the link leaves nothing on the account (Offcloud's and
+     * Premiumize's cached links); null for the others, which add the torrent first.
+     */
+    fun aheadService(source: SourceItem): String? =
+        if (!source.cached || source.directUrl.isNotBlank() || source.downloadService != null || !HASH.matches(source.infoHash.lowercase(Locale.ROOT))) null
+        else DebridServices.playOrder(activeServices(), source.cachedServices).firstOrNull()?.takeIf { it in NO_TRACE }
+
+    /** The top link got ready before it is picked, on [aheadService]. Never starts a download. */
+    fun prepareAhead(service: String, source: SourceItem, identity: PlaybackIdentity): PreparedSource {
+        validateIdentity(identity)
+        require(service in NO_TRACE && source.cached)
+        require(identity.type != "series" || !EpisodeFilename.isExplicitMismatch(source.title, identity.season, identity.episode))
+        return prepareWith(service, source, identity)
+    }
+
     private fun prepareWith(service: String, source: SourceItem, identity: PlaybackIdentity): PreparedSource = when (service) {
         "offcloud" -> checkNotNull(offcloud()) { L10n.tr(R.string.t_connect_offcloud_in_settings_first, "Connect Offcloud in Settings first.") }.prepare(source, identity)
         "torbox" -> prepareTorBox(source, identity)
@@ -563,7 +620,8 @@ class SourceResolver internal constructor(
     private fun prepareTorBox(source: SourceItem, identity: PlaybackIdentity): PreparedSource.Files {
         val hash = source.infoHash.lowercase(Locale.ROOT)
         require(HASH.matches(hash)) { "The selected source has no valid torrent hash." }
-        if (hash in torbox.cached(listOf(hash))) return torbox.prepareCached(source, identity)
+        // A link just found cached goes straight on: prepareCached checks it once more itself.
+        if (source.cached || hash in torbox.cached(listOf(hash))) return torbox.prepareCached(source, identity)
         check(!source.cached) { L10n.tr(R.string.t_this_source_is_no_longer_cached_3, "This source is no longer cached. Refresh sources before starting a cloud download.") }
         val transfer = torbox.addMagnet(hash)
         // Cached transfers normally expose files immediately. Uncached transfers stay in TorBox;
@@ -640,7 +698,11 @@ class SourceResolver internal constructor(
     } catch (_: Exception) { false }
 
     private companion object {
+        /** Threads reading providers' answers: under the link list's own (Android: higher is lower; 10 is "background"). */
+        private const val SEARCH_PRIORITY = 6
         val HASH = Regex("[a-f0-9]{40}")
+        /** Services whose cached link can be asked for without adding anything to the account. */
+        private val NO_TRACE = setOf("offcloud", "premiumize")
         val IMDB_ID = Regex("tt[0-9]{5,12}")
     }
 }
@@ -687,14 +749,14 @@ internal object EpisodeFilename {
      * share nothing with the title (other languages, other scripts) and season packs are never hidden.
      */
     fun namesAnotherShow(name: String, showTitle: String): Boolean {
-        fun plain(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-            .lowercase(Locale.ROOT).replace("&", " and ").replace(Regex("['’]"), "").replace(Regex("[^a-z0-9]+"), " ").trim()
+        fun plain(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replace(Patterns.of("\\p{M}+"), "")
+            .lowercase(Locale.ROOT).replace("&", " and ").replace(Patterns.of("['’]"), "").replace(Patterns.of("[^a-z0-9]+"), " ").trim()
         val title = plain(showTitle).split(' ').filter { it.isNotBlank() }
         if (title.isEmpty()) return false
         val release = plain(name)
-        val marker = Regex("(?:^| )s\\d{1,2} ?e\\d{1,3}(?!\\d)").find(release) ?: return false
+        val marker = Patterns.of("(?:^| )s\\d{1,2} ?e\\d{1,3}(?!\\d)").find(release) ?: return false
         val lead = release.substring(0, marker.range.first).trim().split(' ').filter { it.isNotBlank() }
-            .dropLastWhile { it.matches(Regex("(?:19|20)\\d\\d")) || it in REGIONS }
+            .dropLastWhile { it.matches(Patterns.of("(?:19|20)\\d\\d")) || it in REGIONS }
         if (lead.isEmpty() || lead == title) return false
         val titleHasThe = title.first() == "the"
         if (!titleHasThe && lead == listOf("the") + title) return true
@@ -779,7 +841,7 @@ internal object EpisodeFilename {
     }
 
     private fun filenameKey(value: String): String = value.substringAfterLast('/').substringAfterLast('\\')
-        .replace(videoExtension, "").lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        .replace(videoExtension, "").lowercase(Locale.ROOT).replace(Patterns.of("[^\\p{L}\\p{N}]+"), " ").trim()
 
     private fun episodes(name: String): Set<Pair<Int, Int>> {
         val found = mutableSetOf<Pair<Int, Int>>()

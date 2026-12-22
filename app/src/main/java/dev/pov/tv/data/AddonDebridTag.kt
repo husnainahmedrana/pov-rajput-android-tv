@@ -41,7 +41,7 @@ object AddonDebridTag {
         val service = FULL.firstOrNull { it.first.containsMatchIn(name) }?.second ?: return null
         return Tag(service, when {
             "⚡" in name || "+" in name -> true
-            "⏳" in name || "⬇" in name || Regex("(?i)download|uncached").containsMatchIn(name) -> false
+            "⏳" in name || "⬇" in name || Patterns.of("(?i)download|uncached").containsMatchIn(name) -> false
             else -> null
         })
     }

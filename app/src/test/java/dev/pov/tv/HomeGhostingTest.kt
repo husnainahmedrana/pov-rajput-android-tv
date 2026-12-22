@@ -126,6 +126,7 @@ class HomeGhostingTest {
         val card = row.getChildAt(0)
         assertTrue(card.requestFocus())
         call("scheduleFeature", selected, card)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(420))
         assertNull(art.drawable)
         assertEquals(2, featureJobs.jobs.size)
 
@@ -290,11 +291,13 @@ class HomeGhostingTest {
         }
     }
 
-    @Test fun titleAndHeroTagChangeDuringTheFocusCall() {
+    @Test fun titleAndHeroTagChangeTogetherAfterTheSlide() {
         val selected = item("new")
         val card = View(activity)
         val title = hero.findViewWithTag<TextView>("feature-title").apply { text = "Old" }
         call("scheduleFeature", selected, card)
+        assertEquals("the shelf slides first", "Old", title.text.toString())
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(420))
         assertEquals(selected.title, title.text.toString())
         assertEquals(View.VISIBLE, title.visibility)
         assertSame(selected, hero.getTag(R.id.pov_feature_item))
@@ -351,12 +354,12 @@ class HomeGhostingTest {
         assertEquals(listOf(selected.background), fetches)
         assertSame(cache().get(key(selected)), (art.drawable as BitmapDrawable).bitmap)
         assertEquals(0f, art.alpha, 0f)
-        assertEquals(220L, art.animate().duration)
+        assertEquals(400L, art.animate().duration)
         assertTrue(art.hasTransientState())
         val frame = ShadowChoreographer.getFrameDelay()
         repeat(8) { mainLooper.idleFor(frame) }
         assertTrue("Mid-fade alpha was ${art.alpha}", art.alpha > 0f && art.alpha < 1f)
-        repeat(16) { mainLooper.idleFor(frame) }
+        repeat(20) { mainLooper.idleFor(frame) }
         assertEquals(1f, art.alpha, 0f)
     }
 
@@ -420,6 +423,19 @@ class HomeGhostingTest {
         assertEquals(Color.BLUE, pixels.getPixel(40, 10))
     }
 
+    @Test fun anEmptyCardShowsItsColourAndASolidPictureHidesIt() {
+        val view = FixedSizeImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; emptyColor = Color.RED }
+        view.layout(0, 0, 20, 30)
+        fun pixel(): Int = Bitmap.createBitmap(20, 30, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }.getPixel(10, 15)
+        assertEquals(Color.RED, pixel())
+        view.setImageBitmap(Bitmap.createBitmap(20, 30, Bitmap.Config.ARGB_8888))
+        assertEquals("a see-through picture keeps the colour under it", Color.RED, pixel())
+        view.setImageBitmap(Bitmap.createBitmap(20, 30, Bitmap.Config.RGB_565).apply { eraseColor(Color.BLUE) })
+        assertEquals(Color.BLUE, pixel())
+        view.setImageDrawable(null)
+        assertEquals(Color.RED, pixel())
+    }
+
     @Test fun visibleShelfIsOpaqueImmediatelyAndHiddenShelvesStayHidden() {
         shelf(item("above"))
         shelf(item("selected"))
@@ -453,6 +469,9 @@ class HomeGhostingTest {
         assertTrue(card.requestFocus())
         cache().resize(64 * 1024 * 1024)
         call("placeFlixRow", card)
+        // The shelf's own titles at once; the rows above and below only when the slide is over (finding them is slow).
+        assertEquals(previewKeys(previous, next, second), get("neighbourKeys"))
+        mainLooper.idleFor(Duration.ofMillis(750))
         assertEquals(previewKeys(above, below, previous, next, second), get("neighbourKeys"))
         assertEquals(10, neighbourJobs.jobs.size)
         call("placeFlixRow", card)

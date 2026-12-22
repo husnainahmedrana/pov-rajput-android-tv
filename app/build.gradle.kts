@@ -13,10 +13,10 @@ android {
         manifestPlaceholders["appLabel"] = providers.gradleProperty("povAppLabel").orElse("Nabrio").get()
         minSdk = 26
         targetSdk = 35
-        versionCode = 109
+        versionCode = 110
         // Test builds can raise it (-PpovVersionCode=…) so a TV launcher reloads a changed icon; releases leave it alone.
         providers.gradleProperty("povVersionCode").orNull?.toIntOrNull()?.let { versionCode = it }
-        versionName = "0.4.43-rajput"
+        versionName = "0.4.44-rajput"
         testInstrumentationRunner = providers.gradleProperty("povTestRunner")
             .orElse("dev.pov.tv.PlaybackAuditInstrumentation").get()
     }
@@ -36,8 +36,6 @@ android {
     val appShort = providers.gradleProperty("povAppShortName").orElse(appName).get()
     defaultConfig.buildConfigField("String", "APP_NAME", "\"${appName.replace("\"", "")}\"")
     defaultConfig.buildConfigField("String", "APP_SHORT", "\"${appShort.replace("\"", "")}\"")
-    // Test builds (installed beside the app) show how long each step of a Usenet start took.
-    defaultConfig.buildConfigField("boolean", "USENET_TIMES", (providers.gradleProperty("povAppIdSuffix").orNull != null).toString())
     // Failed tracker scrobbles go to logcat (tag PovTracker) only in side-by-side preview builds, never in releases.
     defaultConfig.buildConfigField("boolean", "TRACKER_LOGS", (providers.gradleProperty("povAppIdSuffix").orNull != null).toString())
     // Start-time and speed diagnostics (logcat PovStart / PovSpeed) only in side-by-side preview builds, never in releases.

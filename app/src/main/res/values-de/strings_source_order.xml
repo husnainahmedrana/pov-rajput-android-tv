@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="so_title">Quellen-Ersatz</string>
+    <string name="so_toggle">Einen Typ nach dem anderen suchen</string>
+    <string name="so_toggle_hint">Usenet-, Debrid- und Direktlinks werden in deiner Reihenfolge gesucht. Der nächste Typ kommt nur dran, wenn die vorherigen nicht genug liefern. Aus sucht alles gleichzeitig.</string>
+    <string name="so_next">Nächsten Typ suchen, wenn</string>
+    <string name="so_next_hint">Zählt nur Links, die du abspielen kannst und die deine Filter nicht ausblenden.</string>
+    <string name="so_direct">Direkt</string>
+    <string name="so_also">Auch %1$s suchen</string>
+    <string name="so_kind_off">In den angezeigten Linkarten aus, wird übersprungen</string>
+    <string name="so_rest_failed">Die anderen Typen haben nicht geantwortet.</string>
+    <string name="so_toggle_short">Aus sucht alles gleichzeitig.</string>
+    <string name="so_order">Reihenfolge</string>
+    <string name="so_row_hint">Zuerst einen Linktyp suchen, die anderen nur, wenn er nicht genug liefert.</string>
+    <string name="so_about_usenet">Deine Indexer und Usenet-Add-ons</string>
+    <string name="so_about_easynews">Die eigene Suche von Easynews, ohne deine Indexer</string>
+    <string name="so_about_debrid">Torrents und Add-ons über deine Debrid-Dienste</string>
+    <string name="so_about_direct">Add-ons mit eigenen Weblinks (Plavio, PenguPlay, CNCVerse…) und IPTV-Filme</string>
+</resources>

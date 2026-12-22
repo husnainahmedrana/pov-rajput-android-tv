@@ -563,14 +563,14 @@ object TorznabSearch {
         // One priority and no backups: every indexer is two searches, each answering as soon as it can: the main one,
         // and its season packs and other names, so a slow pack search doesn't hold back the links already found.
         if (tiers.size <= 1) return indexers.flatMap { indexer -> listOf(
-            SourceResolver.IndexerSearch("torznab:${indexer.id}", indexer.name) { identity ->
+            SourceResolver.IndexerSearch("torznab:${indexer.id}", indexer.name, kind = SourceKinds.DEBRID) { identity ->
                 client.searchMain(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, limit) },
-            SourceResolver.IndexerSearch("torznab:${indexer.id}:more", indexer.name) { identity ->
+            SourceResolver.IndexerSearch("torznab:${indexer.id}:more", indexer.name, kind = SourceKinds.DEBRID) { identity ->
                 client.searchExtra(indexer, identity, EasynewsApi.cinemetaYear(identity), agent, limit) })
         }
         val quality = TorznabIndexers.nextTierQuality { store.get(it) }
         val backupTier = indexers.any { it.backupOnly }
-        return listOf(SourceResolver.IndexerSearch("torznab", "Torznab") { identity ->
+        return listOf(SourceResolver.IndexerSearch("torznab", "Torznab", kind = SourceKinds.DEBRID) { identity ->
             UsenetSearch.searchTiers(tiers, backupTier, quality) { indexer -> search(indexer, identity) }
         })
     }

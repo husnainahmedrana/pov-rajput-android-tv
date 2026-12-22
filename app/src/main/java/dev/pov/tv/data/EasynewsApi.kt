@@ -62,8 +62,8 @@ class EasynewsApi internal constructor(
      * "Spider" without "Man" and found no Spider-Man film. Punctuation goes (file names drop it too).
      */
     internal fun words(title: String): String = java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").replace("&", " and ").replace(Regex("['’]"), "")
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        .replace(Patterns.of("\\p{M}+"), "").replace("&", " and ").replace(Patterns.of("['’]"), "")
+        .replace(Patterns.of("[^\\p{L}\\p{N}]+"), " ").trim()
 
     /**
      * Typed search words: a hyphen inside a word ("Spider-Man", "X-Men") is a space, as it would otherwise leave out the
@@ -140,21 +140,21 @@ class EasynewsApi internal constructor(
             when { candidate == title -> ""; candidate.startsWith("$title ") -> candidate.substring(title.length + 1); else -> null }
         } ?: return false
         if (identity.type == "series") {
-            val episode = Regex("^(?:(?:19|20)\\d\\d )?s(\\d{1,2}) ?e(\\d{1,3})(?!\\d)").find(rest) ?: return false
+            val episode = Patterns.of("^(?:(?:19|20)\\d\\d )?s(\\d{1,2}) ?e(\\d{1,3})(?!\\d)").find(rest) ?: return false
             return episode.groupValues[1].toInt() == identity.season && episode.groupValues[2].toInt() == identity.episode
         }
-        val named = Regex("^((?:19|20)\\d\\d)(?!\\d)").find(rest)?.groupValues?.get(1)?.toInt()
+        val named = Patterns.of("^((?:19|20)\\d\\d)(?!\\d)").find(rest)?.groupValues?.get(1)?.toInt()
         return when {
             named != null -> year == null || kotlin.math.abs(named - year) <= 1
             // No year right after the title: accept only when the name has no year at all and goes straight to the quality.
-            Regex("(?<!\\d)(?:19|20)\\d\\d(?!\\d)").containsMatchIn(rest) -> false
-            else -> rest.isEmpty() || Regex("^(?:\\d{3,4}p|4k|uhd)\\b").containsMatchIn(rest)
+            Patterns.of("(?<!\\d)(?:19|20)\\d\\d(?!\\d)").containsMatchIn(rest) -> false
+            else -> rest.isEmpty() || Patterns.of("^(?:\\d{3,4}p|4k|uhd)\\b").containsMatchIn(rest)
         }
     }
 
     private fun normalize(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT).replace("&", " and ").replace(Regex("['’]"), "")
-        .replace(Regex("[^a-z0-9]+"), " ").trim()
+        .replace(Patterns.of("\\p{M}+"), "").lowercase(Locale.ROOT).replace("&", " and ").replace(Patterns.of("['’]"), "")
+        .replace(Patterns.of("[^a-z0-9]+"), " ").trim()
 
     internal fun parse(json: JSONObject): List<SourceItem> {
         val data = json.optJSONArray("data") ?: throw ApiException(0, L10n.tr(R.string.t_easynews_returned_an_unsupported_search_response, "Easynews returned an unsupported search response. Its website may have changed."))
@@ -177,7 +177,7 @@ class EasynewsApi internal constructor(
             if (item.has("type") && item.optString("type").uppercase(Locale.ROOT) != "VIDEO") return@mapNotNull null
             // Skip samples and clips: anything under six minutes.
             val runtime = runtime(item)
-            if (Regex("^\\d+s|^[0-5]m").containsMatchIn(runtime)) return@mapNotNull null
+            if (Patterns.of("^\\d+s|^[0-5]m").containsMatchIn(runtime)) return@mapNotNull null
             // 2.0 numbers its fields; 3.0 may name them (hash, fn, extension, rawSize, runtime…).
             val hash = text(item, "hash", "0"); val name = text(item, "fn", "10")
             val ext = text(item, "extension", "ext", "11").let { if (it.isEmpty() || it.startsWith(".")) it else ".$it" }
@@ -224,7 +224,7 @@ class EasynewsApi internal constructor(
     private fun languages(codes: org.json.JSONArray?): List<String> {
         if (codes == null) return emptyList()
         return (0 until minOf(codes.length(), 12)).mapNotNull { index ->
-            val code = codes.optString(index).trim().lowercase(Locale.ROOT).takeIf { it.matches(Regex("[a-z]{2,3}")) } ?: return@mapNotNull null
+            val code = codes.optString(index).trim().lowercase(Locale.ROOT).takeIf { it.matches(Patterns.of("[a-z]{2,3}")) } ?: return@mapNotNull null
             val name = Locale.forLanguageTag(ISO3_ALIASES[code] ?: code).getDisplayLanguage(Locale.ENGLISH)
             name.takeIf { it.isNotBlank() && !it.equals(code, true) } ?: code
         }.distinct()

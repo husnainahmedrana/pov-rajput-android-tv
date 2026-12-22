@@ -36,7 +36,7 @@ object BackupSnapshot {
         // Which debrid services are on, and the Usenet choices that hold no login (the providers and indexers
         // themselves, with their on/off, order and priorities, hold passwords and keys, so they stay with the secrets).
         "debrid.off.", "usenet.warm", "usenet.via", "usenet.nextTierQuality", "usenet.fallbackOnly", "usenet.fallbackQuality", "usenet.header.",
-        "torznab.nextTierQuality", "torznab.resultLimit", "torznab.torrentLookup", "sources.kind_off.")
+        "torznab.nextTierQuality", "torznab.resultLimit", "torznab.torrentLookup", "sources.kind_off.", "sources.order")
     /** Never backed up: the account's own keys, caches, and per-device daily counters (indexer searches and grabs today). */
     private val EXCLUDED_PREFIXES = listOf("account.", "wetrakr.continue_cache", "playback.last_links", "offcloud.transfers",
         "usenet.searches.", "usenet.grabs.", "usenet.usage.", "sources.kinds_seen.", "torznab.prowlarrSyncedAt")

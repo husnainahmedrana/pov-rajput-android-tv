@@ -10,6 +10,7 @@ import android.content.Context
  */
 internal class SourceKindsStore(context: Context, private val max: Int = MAX) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private val overall = context.applicationContext.getSharedPreferences(OVERALL, Context.MODE_PRIVATE)
 
     init { require(max > 0) }
 
@@ -18,10 +19,15 @@ internal class SourceKindsStore(context: Context, private val max: Int = MAX) {
         prefs.getString(key(providerId, identityId), null)?.substringBefore('@')
             ?.split(',')?.filter { it in SourceKinds.ALL }?.toSet()?.takeIf { it.isNotEmpty() }
 
+    /** Every kind [providerId] has given for any title (empty: none yet): decides its turn in [SourceOrder]. One value per add-on. */
+    fun given(providerId: String): Set<String> = overall.getStringSet(providerId, null)?.filter { it in SourceKinds.ALL }?.toSet().orEmpty()
+
     /** Keeps what [providerId] gave for [identityId]; beyond [max] pairs the oldest are forgotten. */
     fun remember(providerId: String, identityId: String, kinds: Set<String>) {
         val value = SourceKinds.ALL.filter { it in kinds }.joinToString(",")
         if (value.isEmpty()) return
+        val before = given(providerId)
+        if (!before.containsAll(value.split(','))) overall.edit().putStringSet(providerId, before + value.split(',')).apply()
         val name = key(providerId, identityId)
         val editor = prefs.edit().putString(name, "$value@${System.currentTimeMillis()}")
         val all = prefs.all
@@ -39,6 +45,7 @@ internal class SourceKindsStore(context: Context, private val max: Int = MAX) {
 
     companion object {
         private const val FILE = "pov_source_kinds"
+        private const val OVERALL = "pov_addon_kinds"
         const val MAX = 400
     }
 }
