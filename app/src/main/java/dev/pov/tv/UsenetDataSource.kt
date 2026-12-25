@@ -264,6 +264,9 @@ internal object UsenetPlayback {
                         log = { UsenetLog.i("${provider.name}: $it") }, keepOpen = if (index == 0) minOf(warm, provider.connections) else 0)
                 }, mains = providers.count { !it.backup }, totalLimit = NewsProviders.total { store.get(it) })
                 val names = providers.map { it.name }
+                chain.pools.forEach { it.adapt() }
+                ProviderSpeeds.load(cache, providers.map { it.host }, chain.pools)
+                if (BuildConfig.DIAG_LOGS) { chain.names = names; chain.trace = { UsenetLog.i(it) }; chain.jumped() }
                 var grabbed = false
                 try {
                     // All of them: one connection to a far server can carry only 1–1.5 Mbit/s, so a video starts on time only
@@ -322,11 +325,13 @@ internal object UsenetPlayback {
                     PlaybackStatus.step(null)
                     PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
                     val mainProviders = providers.take(chain.mains)
+                    // The opening asked each provider for an article or two, so their speeds are known by now.
+                    chain.leadMs = ProviderChain.LEAD_MS; chain.jumped()
                     UsenetLog.i("Streaming from ${mainProviders.joinToString(" + ") { "${it.name} (${it.connections})" }} · ${chain.connections} connections · pipeline ${providers[0].pipelineDepth} · ${opened.kind}" +
                         (if (chain.mains > 1) " · shared across ${chain.mains} main providers, ${chain.limitText()}" else "") +
                         if (providers.size > chain.mains) " · ${providers.size - chain.mains} backup" else "")
                     outcome(dev.pov.tv.usenet.UsenetStats.Outcome.PLAYED)
-                    UsenetSessions.Session(key, chain, guard, finish = { recordProviders(names, chain.pools) }, names = names)
+                    UsenetSessions.Session(key, chain, guard, finish = { recordProviders(names, chain.pools); ProviderSpeeds.save(cache, providers.map { it.host }, chain.pools) }, names = names)
                 } catch (error: Exception) {
                     chain.close(); recordProviders(names, chain.pools)
                     // The release's fault, not a passing one (network, cancelled, the provider's login): counted against its indexer.
@@ -380,6 +385,22 @@ internal object UsenetPlayback {
     }
 
     /** Adds a finished (or failed) stream's figures per provider to the Usenet stats; each counter is taken once. */
+    /** How quick each news provider usually is ([NntpPool.usualRate]), kept on this device so a new play starts with the quickest. */
+    private object ProviderSpeeds {
+        private fun file(cache: java.io.File) = java.io.File(cache, "usenet-speeds.txt")
+        private fun read(cache: java.io.File): Map<String, Long> = runCatching { file(cache).readLines() }.getOrDefault(emptyList())
+            .mapNotNull { line -> line.split('\t').takeIf { it.size == 2 }?.let { (host, rate) -> rate.toLongOrNull()?.let { host to it } } }.toMap()
+        @Synchronized fun load(cache: java.io.File?, hosts: List<String>, pools: List<NntpPool>) {
+            val known = read(cache ?: return)
+            hosts.forEachIndexed { index, host -> known[host]?.let { pools[index].rememberRate(it) } }
+        }
+        @Synchronized fun save(cache: java.io.File?, hosts: List<String>, pools: List<NntpPool>) {
+            val known = read(cache ?: return).toMutableMap()
+            hosts.forEachIndexed { index, host -> pools[index].usualRate.takeIf { it > 0 }?.let { known[host] = it } }
+            runCatching { file(cache).writeText(known.entries.joinToString("\n") { "${it.key}\t${it.value}" }) }
+        }
+    }
+
     internal fun recordProviders(names: List<String>, pools: List<NntpPool>) = pools.forEachIndexed { index, pool ->
         dev.pov.tv.usenet.UsenetStats.provider(names.getOrElse(index) { "?" }, pool.statArticles.getAndSet(0), pool.statMissing.getAndSet(0),
             pool.statRescued.getAndSet(0), pool.statBytes.getAndSet(0), pool.statBestRate)

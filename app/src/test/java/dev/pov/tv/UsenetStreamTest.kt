@@ -33,6 +33,8 @@ class UsenetStreamTest {
         @Volatile var pauseMidArticleMs = 0L
         /** A server that doesn't answer whether an article exists. */
         @Volatile var noStat = false
+        /** These articles trickle: a tenth of the body every second (one bad connection among good ones). */
+        @Volatile var crawling: Set<String> = emptySet()
         private class Article(val file: ByteArray, val begin: Int, val size: Int, val part: Int, val total: Int, val name: String)
         private val articles = HashMap<String, Article>()
         private var posted = 0
@@ -97,7 +99,11 @@ class UsenetStreamTest {
                                 // returned overlapped the next article on slow machines (CI saw 4 with a limit of 3).
                                 var counted = true
                                 try {
-                                    if (pauseMidArticleMs > 0) {
+                                    if (key in crawling) {
+                                        val step = body.size / 10
+                                        for (part in 0 until 9) { out.write(body, part * step, step); out.flush(); Thread.sleep(1_000) }
+                                        out.write(body, 9 * step, body.size - 9 * step - 1)
+                                    } else if (pauseMidArticleMs > 0) {
                                         out.write(body, 0, body.size / 2); out.flush(); Thread.sleep(pauseMidArticleMs)
                                         out.write(body, body.size / 2, body.size - body.size / 2 - 1)
                                     } else out.write(body, 0, body.size - 1)
@@ -779,6 +785,62 @@ BODY evil</segment>
         assertEquals(40_000, whole(held))
     }
 
+    @Test fun `after a jump the quickest main provider brings everything, then the others join`() {
+        val file = Random(94).nextBytes(4_800_000)
+        val slow = server().also { it.pauseMidArticleMs = 120 }
+        // Three times quicker, not a thousand: sharing gives a provider far slower than the other nothing at all.
+        val quick = server().also { it.pauseMidArticleMs = 40 }
+        val posted = slow.post(file, even(file.size, 120_000), "a.mkv")
+        quick.post(file, even(file.size, 120_000), "a.mkv")
+        val chain = dev.pov.tv.usenet.ProviderChain(listOf(pool(slow, 3), pool(quick, 3)), mains = 2, totalLimit = 6)
+        fun fetch(range: IntRange) = posted.segments.slice(range).map { chain.fetch(it.messageId) }.forEach { fetch ->
+            val end = System.nanoTime() + 20_000_000_000L
+            while (fetch.result == null) { fetch.await(500); assertTrue("article never came", System.nanoTime() < end) }
+        }
+        chain.jumped()
+        assertEquals(-1, chain.leading())                       // off unless the player turned it on
+        fetch(0..11)
+        val before = chain.shares.map { it.get() }
+        assertTrue("shares $before", before.all { it > 0 })
+        chain.leadMs = 60_000; chain.jumped()
+        assertEquals(1, chain.leading())
+        fetch(12..23)
+        assertEquals(before[0], chain.shares[0].get())
+        assertEquals(before[1] + 12, chain.shares[1].get())
+        chain.leadMs = 1; chain.jumped(); Thread.sleep(20)
+        // Alone while the player has enough loaded, together when it runs low, alone again once it is well ahead.
+        fun loaded(ms: Long): Int { dev.pov.tv.usenet.PlayerBuffer.tell(ms); return chain.leading() }
+        assertEquals(1, loaded(8_000)); assertEquals(1, loaded(4_000)); assertEquals(-1, loaded(2_000)); assertEquals(-1, loaded(8_000)); assertEquals(1, loaded(12_000))
+        assertEquals(-1, loaded(1_000))
+        fetch(24..39)
+        assertTrue("shares ${chain.shares.map { it.get() }}", chain.shares[0].get() > before[0])
+    }
+
+    @Test fun `only the connections the line needs download until the player runs low`() {
+        val file = Random(96).nextBytes(60 * 120_000)
+        val server = server().also { it.pauseMidArticleMs = 100 }
+        val posted = server.post(file, even(file.size, 120_000), "a.mkv")
+        val pool = pool(server, 24)
+        fun busiest(range: IntRange): Int {
+            val fetches = posted.segments.slice(range).map { pool.fetch(it.messageId) }
+            var most = 0; val end = System.nanoTime() + 20_000_000_000L
+            while (fetches.any { it.result == null }) { most = maxOf(most, server.sendingHere.get()); Thread.sleep(2); assertTrue("articles never came", System.nanoTime() < end) }
+            return most
+        }
+        assertEquals(24, pool.inUse())                          // off unless the player turned it on
+        pool.adapt()
+        assertEquals(10, pool.inUse())
+        val few = busiest(0..29)
+        assertTrue("busiest $few", few in 1..minOf(pool.connections - 1, 12))
+        // Settled after the jump and running low: all of them; well ahead: few again.
+        dev.pov.tv.usenet.PlayerBuffer.tell(1_000)
+        assertTrue(dev.pov.tv.usenet.PlayerBuffer.low(false)); assertTrue(pool.inUse() <= 12)   // not within a jump's first seconds
+        dev.pov.tv.usenet.PlayerBuffer.tell(8_000)
+        assertTrue(dev.pov.tv.usenet.PlayerBuffer.low(true)); assertTrue(!dev.pov.tv.usenet.PlayerBuffer.low(false))
+        assertTrue(busiest(30..59) in 1..13)
+        assertArrayEquals(file.copyOfRange(0, 120_000), pool.fetch(posted.segments[0].messageId).await(10_000)!!.data.copyOf(120_000))
+    }
+
     @Test fun `a main provider that slows down is given fewer articles`() {
         val file = Random(85).nextBytes(2_400_000)
         val quick = server()
@@ -1066,6 +1128,22 @@ BODY evil</segment>
         assertArrayEquals(file.copyOfRange(400_000, 400_000 + count), head.copyOf(count))
         // The rest still reads back exactly, once it has come.
         assertArrayEquals(file.copyOfRange(400_000, 800_000), readAll(stream, 400_000, 400_000))
+    }
+
+    @Test fun `an article that trickles in gets a second copy from another provider`() {
+        val file = Random(95).nextBytes(20 * 700_000)
+        val first = server(); val second = server()
+        val posted = first.post(file, even(file.size, 700_000), "a.mkv")
+        second.post(file, even(file.size, 700_000), "a.mkv")
+        // Reached by reading on, and the one the player lands next to after a jump.
+        first.crawling = setOf("f1-p13@test")
+        val chain = dev.pov.tv.usenet.ProviderChain(listOf(pool(first, 8), pool(second, 8)))
+        val stream = UsenetStream(chain, posted.segments, windowBytes = 8_400_000)
+        stream.prepare()
+        val started = System.nanoTime()
+        assertArrayEquals(file.copyOfRange(10 * 700_000, 14 * 700_000), readAll(stream, 10L * 700_000, 4 * 700_000))
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertTrue("the trickling article held the player for $ms ms", ms < 5_000)
     }
 
     @Test fun `read-ahead leaves free connections so a seek's article starts at once`() {

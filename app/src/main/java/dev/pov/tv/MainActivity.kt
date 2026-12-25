@@ -1117,6 +1117,9 @@ class MainActivity : Activity() {
         scroller = TvScrollView(this) { !(flix && (featurePage || titlePanelOn && panelBlock(body.findFocus()) != null)) }.apply { isFillViewport = true; isVerticalScrollBarEnabled = false; clipChildren = false; clipToPadding = false }
         val shelves = CullingLinearLayout(this, resources.displayMetrics.heightPixels / 2).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
         body = shelves
+        shelves.addOnLayoutChangeListener { view, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop && flixScrollTarget >= 0) view.post(::realignShelf)
+        }
         scroller.addView(body)
         focusController = TvFocusController(body, scroller, ::placeFlixRow) {
             val rect = android.graphics.Rect()
@@ -6119,10 +6122,29 @@ class MainActivity : Activity() {
             val index = row.indexOfChild(card)
             glideRow(strip, (0 until index).sumOf { shelfSlot(row.getChildAt(it)) })
         } else glideRow(strip, (card.left - row.paddingLeft).coerceAtLeast(0))
-        val parent = strip.parent as ViewGroup
+        actions?.animate()?.alpha(0f)?.setDuration(160)?.start()
+        lineUpShelf(strip, row)
+        return true
+    }
+
+    /**
+     * Home's page grew or shrank under the focused shelf: it is lined up again. A Home drawn anew gives focus back while
+     * its later rows are still being added, one a frame: the page was too short to scroll to the shelf's place, which left
+     * it low on the screen, its posters cut off, until the next key press. A row above that fills in late moves it too.
+     */
+    private fun realignShelf() {
+        if (!flix || !featurePage || !isHome || titlePanelOn || flixScrollTarget < 0 || isDestroyed) return
+        var strip = body.findFocus() as? View
+        while (strip != null && strip !== body && strip !is HorizontalScrollView) strip = strip.parent as? View
+        val row = (strip as? HorizontalScrollView)?.getChildAt(0) as? ViewGroup ?: return
+        lineUpShelf(strip, row)
+    }
+
+    /** Scrolls the page so the focused shelf [strip] sits at its line, and hides the shelves around it. */
+    private fun lineUpShelf(strip: HorizontalScrollView, row: ViewGroup) {
+        val parent = strip.parent as? ViewGroup ?: return
         val header = parent.getChildAt(parent.indexOfChild(strip) - 1)?.takeIf { it !is HorizontalScrollView }
         val top = topInBody(header ?: strip)
-        actions?.animate()?.alpha(0f)?.setDuration(160)?.start()
         // The last shelves cannot rise all the way to the line, so hide only what would really sit under the feature copy.
         // The shelf's cards end the same distance above the screen's foot whatever their size: smaller cards sit lower
         // instead of leaving a tall empty band beneath them (big posters keep the line under the feature text).
@@ -6144,7 +6166,6 @@ class MainActivity : Activity() {
         flixShelfTop = if (first.parent === body) first.top else Int.MIN_VALUE
         fadeShelvesAbove(maxOf(target + featureCopyBottom(), flixShelfTop), flixShelfBottom)
         scrollHomeTo(target)
-        return true
     }
 
     private fun warmFeatureNeighbours(row: ViewGroup, card: View, leftward: Boolean, vertical: Boolean) {

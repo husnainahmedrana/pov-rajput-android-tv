@@ -36,6 +36,10 @@ interface ArticleSource : Closeable {
     fun lineRate(): Long = 0
     /** The news server's round trip in ms; 0 before it is known. */
     fun pingMs(): Long = 0
+    /** The most articles to ask for at once right after a jump. */
+    val jumpMost: Int get() = Int.MAX_VALUE
+    /** The player jumped (or started): preview builds log which provider brings each of the next articles. */
+    fun jumped() {}
 }
 
 /** One article being fetched. [await] blocks until it is decoded or has failed. */
@@ -49,6 +53,14 @@ class Fetch internal constructor(val messageId: String) {
     /** The copy came from a backup provider (ProviderChain), not the main one: for the log. */
     @Volatile var fromBackupProvider = false; internal set
     internal var attempts = 0
+    /** When a connection took it (nanoTime), 0 while it waits its turn: how long an article is overdue, see [UsenetStream]. */
+    @Volatile internal var takenAt = 0L; private set
+    /** A chain's article this one fetches for: taken when this is. */
+    private var parent: Fetch? = null
+    internal fun taken() { takenAt = System.nanoTime(); parent?.takenAt = takenAt }
+    internal fun fetchesFor(outer: Fetch) { parent = outer; if (takenAt > 0) outer.takenAt = takenAt }
+    /** From taken to here (ms); 0 until it came. */
+    @Volatile internal var tookMs = 0L; private set
     /** Diagnostics for urgent fetches (a seek's article): when it was sent, how long its connection had been idle,
      *  and when the answer and its first [NntpPool.FIRST_PIECE] bytes came (ms since sent; 0: not yet). */
     internal var sentAt = 0L
@@ -112,7 +124,7 @@ class Fetch internal constructor(val messageId: String) {
     internal fun complete(value: Segment) { finish { segment = value } }
     internal fun fail(error: IOException) { finish { failure = error } }
     private fun finish(set: () -> Unit) {
-        val told = synchronized(lock) { if (done) return; set(); lock.notifyAll(); listener.also { listener = null } }
+        val told = synchronized(lock) { if (done) return; tookMs = if (takenAt == 0L) 1 else ((System.nanoTime() - takenAt) / 1_000_000).coerceAtLeast(1); set(); lock.notifyAll(); listener.also { listener = null } }
         told?.invoke(this)
     }
     /** Calls [block] once when this fetch ends (at once when it already has), on whichever thread ended it. */
@@ -157,6 +169,44 @@ class NntpPool(
     private var closing = 0
     init { require(connections > 0 && depth in 1..MAX_DEPTH) }
     override val requestCapacity: Int get() = connections * depth
+    override val jumpConnections: Int get() = minOf(connections, inUse())
+    override val jumpMost: Int get() = if (adaptive) inUse() else Int.MAX_VALUE
+    /** Requests out at once with [inUse] connections downloading. */
+    internal val requestsInUse: Int get() = minOf(connections, inUse()) * depth
+
+    /** Whether only as many connections download at once as the line needs ([inUse]); set for playback ([adapt]). */
+    @Volatile private var adaptive = false
+    @Volatile private var settledAt = 0L
+    /** Half as many again download: the video was about to run out. */
+    @Volatile private var hungry = false
+    @Volatile private var lowSince = 0L
+    /** What one connection brings when they don't crowd each other: the best middle value of the last [RATE_SAMPLES] articles. */
+    @Volatile private var clearRate = 0L
+    private val rates = ArrayDeque<Long>()
+
+    fun adapt() { adaptive = true; jumped() }
+    override fun jumped() { settledAt = System.nanoTime() + SETTLE_MS * 1_000_000; hungry = false }
+
+    /**
+     * How many connections download at once. More than fill the line only share it, and every article takes longer: the
+     * same provider and file started in 12.3 s with 20 connections and 7.7 s with 10, seeks took 4–5 s against 2–3 s
+     * (55 Mbit/s line, 5–6 Mbit/s a connection; onn, 2026-12-26). So: enough for [PLENTY], never fewer than
+     * [LEAST_IN_USE]. A server far away, whose connections bring little each, gets as many as that takes. When the
+     * player runs low even so, half as many again. Not by the line's measured speed: a full buffer topping up read as
+     * 81 Mbit/s on that line, and all 60 connections let loose when 4 s were left made the next seek take 9 s.
+     */
+    internal fun inUse(): Int {
+        if (!adaptive || connections <= LEAST_IN_USE) return connections
+        // Low for a while, not just the moment after a seek: more connections are opened then, and those start slowly.
+        val now = System.nanoTime()
+        if (now < settledAt || !PlayerBuffer.low(hungry)) { lowSince = 0L; hungry = false }
+        else if (lowSince == 0L) lowSince = now
+        else if (now - lowSince >= HUNGRY_AFTER_MS * 1_000_000) hungry = true
+        // Measured in this play only: what is kept from earlier ones was measured with the line crowded.
+        val each = clearRate.takeIf { it > 0 } ?: return LEAST_IN_USE.coerceAtMost(connections)
+        val wanted = maxOf((PLENTY + each - 1) / each, LEAST_IN_USE.toLong())
+        return (if (hungry) wanted * 3 / 2 else wanted).coerceIn(LEAST_IN_USE.toLong(), connections.toLong()).toInt()
+    }
     private val queue = ArrayDeque<Fetch>()
     private val lock = Object()
     /** Questions which articles exist ([missing]), answered by a connection with nothing in flight. */
@@ -184,11 +234,27 @@ class NntpPool(
      * at random (evenings, routes), so [ProviderChain] gives more of the work to whichever is quicker at the moment.
      */
     @Volatile var connectionRate = 0L; private set
+    /**
+     * The same over about the last [USUAL_SMOOTHING] articles, and kept between plays: which provider is usually the
+     * quicker one. The last few articles swing too much for that: the leader after a seek changed almost at random, and
+     * seeks led by the slower two took 6–9 s against 4–5 s with the quickest (onn, 2026-12-26).
+     */
+    @Volatile var usualRate = 0L; private set
+    private var usualCount = 0L
+    /** What an earlier play measured ([usualRate]), as a starting point this play's articles soon outweigh. */
+    fun rememberRate(rate: Long) { if (rate > 0) synchronized(arrivals) { usualRate = rate; usualCount = USUAL_SMOOTHING / 2 } }
 
     private fun noteBodyRate(size: Int, nanos: Long) {
         if (nanos <= 0 || size < MIN_RATE_ARTICLE) return
         val rate = size * 1_000_000_000L / nanos
         connectionRate = if (connectionRate == 0L) rate else (connectionRate * (RATE_SMOOTHING - 1) + rate) / RATE_SMOOTHING
+        synchronized(arrivals) {
+            // A plain average until enough articles have come, so one odd first article doesn't stick.
+            val weight = if (usualRate == 0L) 1L else minOf(usualCount + 1, USUAL_SMOOTHING)
+            usualRate = (usualRate * (weight - 1) + rate) / weight; usualCount = weight
+            rates.addLast(rate); if (rates.size > RATE_SAMPLES) rates.removeFirst()
+            if (rates.size >= 2) clearRate = maxOf(clearRate, rates.sorted()[(rates.size - 1) / 2])
+        }
     }
 
     /** Signed-in connections waiting for work, less the urgent articles already queued for them: how soon an urgent one starts. */
@@ -255,7 +321,7 @@ class NntpPool(
     fun prestart(count: Int) {
         synchronized(lock) {
             if (closed) return
-            val target = minOf(count, limit)
+            val target = minOf(count, mostOpen())
             while (workers < target) {
                 workers++
                 Thread({ work() }, "nntp-${workers}").apply { isDaemon = true }.start()
@@ -280,7 +346,7 @@ class NntpPool(
         synchronized(lock) {
             if (closed || limit == 0) throw IOException("No connection for the check.")
             checks.addLast(check)
-            if (idle == 0 && workers < limit) {
+            if (idle == 0 && workers < mostOpen()) {
                 workers++
                 Thread({ work() }, "nntp-${workers}").apply { isDaemon = true }.start()
             } else lock.notify()
@@ -303,12 +369,19 @@ class NntpPool(
             if (regrowAt in 1..now && limit < connections) { limit++; regrowAt = if (limit < connections) now + REGROW_MS else 0 }
             if (urgent) { fetch.urgent = true; queue.addFirst(fetch) } else queue.addLast(fetch)
             // Another connection when none is free, or when only the seek reserve is ([reserve]: read-ahead leaves it).
-            if (idle <= (if (urgent) 0 else reserve()) && workers < limit) {
+            if (idle <= (if (urgent) 0 else reserve()) && workers < mostOpen()) {
                 workers++
                 Thread({ work() }, "nntp-${workers}").apply { isDaemon = true }.start()
             } else lock.notify()
         }
     }
+
+    /**
+     * How many connections may be open: no more than are used ([inUse]). With 20 open and 10 downloading the work went
+     * round all of them, and one that has rested starts slowly again: 13 % of a seek's articles went out on a connection
+     * just used, against 60 % with 10 open, and each took 2.3 s instead of 1.3 s (onn, 2026-12-26).
+     */
+    private fun mostOpen() = minOf(limit, inUse())
 
     /** Free connections kept for a seek's articles while streaming (Fix I); none on a small account. */
     private fun reserve() = if (limit >= RESERVE_FROM) SEEK_RESERVE else 0
@@ -333,7 +406,9 @@ class NntpPool(
                     // what a seek suddenly needs, which then starts at once: in 6769 a seek let go of the busy connections
                     // and waited ~1.2 s for them to sign in again before anything downloaded (2026-11-29).
                     if (block && !front.urgent && idle < reserve()) break
-                    return queue.pollFirst()
+                    // Enough connections downloading for the line: this one waits, ready for what a seek needs.
+                    if (block && !front.urgent && workers - idle - closing > inUse()) break
+                    return queue.pollFirst()?.also { it.taken() }
                 }
                 if (!block) return null
                 val left = (deadline - System.nanoTime()) / 1_000_000
@@ -346,7 +421,8 @@ class NntpPool(
                     return null
                 }
                 idle++
-                try { lock.wait(left) } finally { idle-- }
+                // Looked at again soon while held back: the player may run low ([inUse]).
+                try { lock.wait(if (adaptive && queue.isNotEmpty()) minOf(left, HELD_BACK_MS) else left) } finally { idle-- }
             }
         }
     }
@@ -528,7 +604,7 @@ class NntpPool(
                 workers--
                 if (closing > 0) closing--
                 // Work that arrived while this worker was on its way out still needs a connection.
-                if (!closed && queue.isNotEmpty() && idle == 0 && workers < limit) {
+                if (!closed && queue.isNotEmpty() && idle == 0 && workers < mostOpen()) {
                     workers++
                     Thread({ work() }, "nntp-r").apply { isDaemon = true }.start()
                 }
@@ -549,6 +625,14 @@ class NntpPool(
         private const val PING_SAMPLES = 20
         /** [connectionRate] moves 1/this of the way to each new article's speed (about the last 4 articles). */
         private const val RATE_SMOOTHING = 4L
+        private const val USUAL_SMOOTHING = 40L
+        /** [inUse]: the speed always provided for (60 Mbit/s, a big 4K file with room to spare), and the fewest connections. */
+        private const val PLENTY = 60_000_000L / 8
+        private const val LEAST_IN_USE = 10
+        private const val RATE_SAMPLES = 12
+        private const val SETTLE_MS = 10_000L
+        private const val HELD_BACK_MS = 500L
+        private const val HUNGRY_AFTER_MS = 5_000L
         /** Articles smaller than this (a file's last piece) say little about a connection's speed. */
         private const val MIN_RATE_ARTICLE = 100 * 1024
         /** Connections kept free for a seek, and the account size from which they are ([reserve]). */
@@ -598,15 +682,65 @@ class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private 
     /** How many of [pools] are main providers (at least one: the first is main even when all were marked backup). */
     val mains: Int = mains.coerceIn(1, pools.size)
     private val mainPools = pools.subList(0, this.mains)
+    /** Preview builds: the first articles of a start and after each jump, one line each (provider, wait, size). */
+    @Volatile var trace: ((String) -> Unit)? = null
+    @Volatile var names: List<String> = emptyList()
+    private val traced = AtomicInteger()
+    @Volatile private var tracedFrom = System.nanoTime()
+    private fun nameOf(index: Int) = names.getOrNull(index) ?: "provider ${index + 1}"
+    /**
+     * How long one main provider leads after a start or a seek, 0 = never. All of them at once were slower than one alone:
+     * the same 4K file seeked in 8–10 s with two or three providers and in 3–4 s with one (onn 4K, 2026-12-26). 40 articles
+     * on 52 connections shared the line and came in any order, the ones the player needed next up to 8.6 s later. So for
+     * the first seconds the quickest one brings everything, as if it were the only one; then the others join in.
+     */
+    @Volatile var leadMs = 0L
+    @Volatile private var leader = -1
+    @Volatile private var leadUntil = 0L
+    /** The others joined because the video was about to run out ([PlayerBuffer]); they step back once it is well ahead. */
+    @Volatile private var joined = false
+    /**
+     * The main provider leading now, -1 when they share. After [leadMs] it carries on alone while the player has enough
+     * loaded: the others joining in brought no more on a line one provider fills, and the next seek then took 7–8 s
+     * instead of 4 with all of them in the way (onn, 2026-12-26). A player that doesn't say how much it has: they join.
+     */
+    internal fun leading(): Int {
+        val current = leader
+        if (current < 0) return -1
+        if (System.nanoTime() < leadUntil) return current
+        val ahead = PlayerBuffer.aheadMs()
+        val before = joined
+        joined = PlayerBuffer.low(joined)
+        if (joined != before) trace?.invoke(if (joined) "the others join: ${ahead / 1000} s loaded" else "${nameOf(current)} leads alone again: ${ahead / 1000} s loaded")
+        return if (joined) -1 else current
+    }
+
+    override fun jumped() {
+        pools.forEach { it.jumped() }
+        if (mains > 1 && leadMs > 0) {
+            // The quickest by what its connections bring (a few more or fewer connections don't matter past [LEAD_CONNECTIONS]);
+            // none measured yet: the viewer's first.
+            leader = (0 until mains).maxByOrNull { mainPools[it].usualRate * minOf(mainPools[it].connections, LEAD_CONNECTIONS) } ?: 0
+            leadUntil = System.nanoTime() + leadMs * 1_000_000; joined = false
+        }
+        val log = trace ?: return
+        traced.set(0); tracedFrom = System.nanoTime()
+        log("connections downloading at once: " + (0 until mains).joinToString(" | ") { "${nameOf(it)} ${pools[it].inUse()} of ${pools[it].connections}" })
+        if (leading() >= 0) log("${nameOf(leading())} leads")
+        if (mains > 1) log("providers: " + (0 until mains).joinToString(" | ") {
+            "${nameOf(it)} ${shares[it].get()} asked, %.1f Mbit/s each (usually %.1f), ping ${pools[it].pingMs()} ms".format(java.util.Locale.ROOT, pools[it].connectionRate * 8 / 1e6, pools[it].usualRate * 8 / 1e6) } + " · ${limitText()}")
+    }
+
     /** Articles each pool is fetching for this chain now, for picking the least busy main provider. */
     private val load = Array(pools.size) { AtomicInteger() }
     override fun stats(): String = if (mains == 1) pools[0].stats()
         else mainPools.joinToString(" | ") { pool -> pool.stats() + pool.connectionRate.takeIf { it > 0 }?.let { " · %.1f Mbit/s each".format(java.util.Locale.ROOT, it * 8 / 1e6) }.orEmpty() }
     /** Main providers download side by side, so their speeds add up. */
-    override fun lineRate(): Long = maxOf(mainPools.sumOf { it.lineRate() }, pools.maxOf { it.lineRate() })
+    override fun lineRate(): Long = leading().takeIf { it >= 0 }?.let { mainPools[it].lineRate() } ?: maxOf(mainPools.sumOf { it.lineRate() }, pools.maxOf { it.lineRate() })
     override fun pingMs(): Long = mainPools.map { it.pingMs() }.filter { it > 0 }.minOrNull() ?: 0
     override val connections: Int get() = mainPools.sumOf { it.connections }
-    override val jumpConnections: Int get() = mainPools.maxOf { it.connections }
+    override val jumpConnections: Int get() = leading().takeIf { it >= 0 }?.let { mainPools[it].jumpConnections } ?: mainPools.maxOf { it.jumpConnections }
+    override val jumpMost: Int get() = leading().takeIf { it >= 0 }?.let { mainPools[it].jumpMost } ?: mainPools.maxOf { it.jumpMost }
     override val requestCapacity: Int get() = if (mains == 1) maxOf(mainPools.sumOf { it.requestCapacity }, pools.maxOf { it.requestCapacity }) else limit()
 
     /**
@@ -618,11 +752,18 @@ class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private 
      */
     internal fun limit(): Int {
         val all = mainPools.sumOf { it.requestCapacity }
-        val single = mainPools.maxOf { it.requestCapacity }
+        val single = mainPools.maxOf { it.requestsInUse }
         if (totalLimit > 0) return totalLimit.coerceIn(1, all)
         val rate = mainPools.sumOf { it.lineRate() }
         val fits = if (rate > 0) (rate * AUTO_TARGET_MS / 1000 / ARTICLE_BYTES).toInt() else 0
         return maxOf(single, fits).coerceAtMost(all)
+    }
+
+    /** Read-ahead articles out at once now: [limit], or while one provider leads what its line brings in soon, at least [LEAD_ARTICLES]. */
+    private fun room(): Int {
+        val pool = mainPools[leading().takeIf { it >= 0 } ?: return limit()]
+        val fits = (pool.lineRate() * AUTO_TARGET_MS / 1000 / ARTICLE_BYTES).toInt()
+        return minOf(maxOf(LEAD_ARTICLES, fits), pool.requestsInUse, limit())
     }
 
     /** For the log: the limit and how it was chosen. */
@@ -659,6 +800,7 @@ class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private 
      */
     private fun pickMain(urgent: Boolean): Int {
         if (mains == 1) return 0
+        leading().let { if (it >= 0) return it }
         if (urgent) {
             var best = -1; var bestRate = -1.0
             for (index in 0 until mains) {
@@ -696,7 +838,7 @@ class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private 
         // limit was passed (a test saw 5 at once under a limit of 3). An urgent article (what the player waits on)
         // never waits for room: the cap is for read-ahead.
         val first = synchronized(load) {
-            if (mains > 1 && !urgent && (waiting.isNotEmpty() || mainLoad() >= limit())) { waiting.addLast(outer to urgent); -1 }
+            if (mains > 1 && !urgent && (waiting.isNotEmpty() || mainLoad() >= room())) { waiting.addLast(outer to urgent); -1 }
             else pickMain(urgent).also { load[it].incrementAndGet() }
         }
         if (first < 0) {
@@ -723,7 +865,7 @@ class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private 
             var picked = -1
             val next = synchronized(load) {
                 while (waiting.isNotEmpty() && waiting.first().first.cancelled) waiting.removeFirst()
-                if (waiting.isNotEmpty() && mainLoad() < limit()) waiting.removeFirst().also { picked = pickMain(it.second); load[picked].incrementAndGet() } else null
+                if (waiting.isNotEmpty() && mainLoad() < room()) waiting.removeFirst().also { picked = pickMain(it.second); load[picked].incrementAndGet() } else null
             } ?: return
             dispatch(next.first, next.second, picked)
         }
@@ -739,13 +881,23 @@ class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private 
         val pool = pools[index]
         val attempt = Attempt(index, pool.fetch(outer.messageId, urgent))
         val inner = attempt.inner
+        if (first >= 0) inner.fetchesFor(outer)
         inner.onProgress = { it.partial?.let { layout -> outer.progressFrom(layout, it.partialReady) } }
         current[outer] = attempt
         // Cancelled while this was being set up: the cancel may have missed this attempt.
         if (outer.cancelled) { current.remove(outer); inner.cancel(); attempt.release(); return }
+        val log = trace
+        val number = if (log == null) 0 else traced.incrementAndGet()
+        val asked = System.nanoTime()
         inner.listen { ended ->
             attempt.release()
             val segment = ended.result
+            if (log != null && number in 1..TRACED) {
+                val now = System.nanoTime()
+                log("  piece $number ${if (urgent) "WAITED ON" else "ahead"}${if (first < 0) " (second copy)" else ""}: ${nameOf(index)} · asked at +${(asked - tracedFrom) / 1_000_000} ms, " +
+                    (if (segment != null) "here after ${(now - asked) / 1_000_000} ms, ${segment.size / 1024} KB" else if (outer.cancelled || inner.cancelled) "not needed any more after ${(now - asked) / 1_000_000} ms"
+                        else "failed after ${(now - asked) / 1_000_000} ms: ${ended.error?.javaClass?.simpleName}"))
+            }
             fun end() { current.remove(outer, attempt); if (first >= 0 && mains > 1) firstAsked.remove(outer.messageId, first) }
             when {
                 segment != null -> {
@@ -793,17 +945,38 @@ class ProviderChain(internal val pools: List<NntpPool>, mains: Int = 1, private 
         for (index in 1 until mains) pools[index].prestart(pools[index].connections)
         if (pools.size > mains) pools[mains].prestart(minOf(BACKUP_PRESTART, pools[mains].connections))
     }
-    private companion object {
-        const val BACKUP_PRESTART = 2
+    companion object {
+        /** [leadMs] while playing: starts and seeks took 3–8 s, so playback is under way before the others join. */
+        const val LEAD_MS = 10_000L
+        private const val LEAD_CONNECTIONS = 12
+        /** What 12 connections with two requests each carried in the quick seeks (2026-12-26). */
+        private const val LEAD_ARTICLES = 24
+        private const val BACKUP_PRESTART = 2
+        /** Articles logged per start or jump ([trace]). */
+        private const val TRACED = 30
         /** Automatic [limit]: what the line brings in about this long, so the article asked last still comes soon. */
-        const val AUTO_TARGET_MS = 2_000L
+        private const val AUTO_TARGET_MS = 2_000L
         /** A typical article (700 KB) for turning the line's speed into a number of articles. */
-        const val ARTICLE_BYTES = 716_800L
+        private const val ARTICLE_BYTES = 716_800L
         /** The smallest share a slow main provider keeps, so its speed is still measured and it's used again once it recovers. */
-        const val MIN_SPEED_SHARE = 0.15
+        private const val MIN_SPEED_SHARE = 0.15
     }
     /** When the first main provider connection was signed in, 0 until then. */
     val firstConnectedAt: Long get() = mainPools.map { it.firstConnectedAt }.filter { it > 0 }.minOrNull() ?: 0L
+}
+
+/** How much video the player has loaded past the picture, told by its loading control as it loads. */
+object PlayerBuffer {
+    @Volatile private var ahead = -1L
+    @Volatile private var at = 0L
+    fun tell(aheadMs: Long) { ahead = aheadMs; at = System.nanoTime() }
+    /** Less than this loaded is low; it stays low until [WELL_AHEAD_MS]. */
+    private const val LOW_MS = 3_000L
+    private const val WELL_AHEAD_MS = 10_000L
+    /** Whether the video may run out ([was]: the last answer). Yes when no player says how much it has. */
+    internal fun low(was: Boolean): Boolean = aheadMs().let { it < if (was) WELL_AHEAD_MS else LOW_MS }
+    /** -1 when no player has said so lately (mpv, nothing playing). */
+    internal fun aheadMs(): Long = if (ahead >= 0 && System.nanoTime() - at < 30_000_000_000L) ahead else -1
 }
 
 /**

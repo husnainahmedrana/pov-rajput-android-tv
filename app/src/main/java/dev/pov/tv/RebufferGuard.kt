@@ -128,7 +128,11 @@ internal class RebufferGuard(
         return if (windowScratch.isLive || windowScratch.isDynamic || durationUs <= 0L) 0L else durationUs
     }
 
-    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean = delegate.shouldContinueLoading(parameters)
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        // Several news providers: whether the quickest one alone keeps up ([dev.pov.tv.usenet.ProviderChain]).
+        dev.pov.tv.usenet.PlayerBuffer.tell(parameters.bufferedDurationUs / 1000)
+        return delegate.shouldContinueLoading(parameters)
+    }
     override fun shouldContinuePreloading(playerId: PlayerId, timeline: Timeline, mediaPeriodId: MediaSource.MediaPeriodId, bufferedDurationUs: Long): Boolean =
         delegate.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
     override fun onPrepared(playerId: PlayerId) { waitingSince = 0L; highStartWaitingSince = 0L; delegate.onPrepared(playerId) }

@@ -488,7 +488,7 @@ class PlayerActivity : Activity() {
             button.setOnFocusChangeListener { _, focused -> pill.focusChanged(button, focused) }
         }
         // Jump buttons: straight to 30 minutes, 1 hour, 1h 30m or 2 hours (shown when the video is that long).
-        JUMPS.forEach { id -> view.findViewById<View>(id).setOnClickListener { button -> (button.tag as? Long)?.let { at -> player?.seekTo(at); controls.userInteraction() } } }
+        JUMPS.forEach { id -> view.findViewById<View>(id).setOnClickListener { button -> (button.tag as? Long)?.let { at -> jumpTo(at); controls.userInteraction() } } }
         view.findViewById<View>(R.id.pov_audio).setOnClickListener { showTracks(C.TRACK_TYPE_AUDIO) }
         view.findViewById<View>(R.id.pov_subtitles).setOnClickListener { showTracks(C.TRACK_TYPE_TEXT) }
         speedButton = view.findViewById(R.id.pov_speed)
@@ -2225,6 +2225,17 @@ class PlayerActivity : Activity() {
         }
     }
 
+    /** A Jump button: lands on the keyframe nearest to [target], as a long seek does ([finishSeek]). */
+    private fun jumpTo(target: Long) {
+        val exo = player ?: return
+        val far = farSnapMs(kotlin.math.abs(target - exo.currentPosition)) * 1000
+        (exo as? ExoPlayer)?.setSeekParameters(androidx.media3.exoplayer.SeekParameters(far, far))
+        exo.seekTo(target)
+        (exo as? ExoPlayer)?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+    }
+
+    private fun farSnapMs(distance: Long) = minOf(SEEK_FAR_SNAP_MS, distance / 8)
+
     private fun finishSeek(cancelled: Boolean = false, restorePlayback: Boolean = true) {
         view.removeCallbacks(commitSeek)
         if (!seekPreview.active) return
@@ -2248,11 +2259,17 @@ class PlayerActivity : Activity() {
                 val distance = kotlin.math.abs(target - from)
                 val short = minOf(SEEK_SHORT_OF_MS, (distance - SEEK_KEEP_MOVING_MS).coerceAtLeast(0)) * 1000
                 val beyond = SEEK_SNAP_MS * 1000
-                (exo as? ExoPlayer)?.setSeekParameters(if (target >= from) androidx.media3.exoplayer.SeekParameters(short, beyond)
-                    else androidx.media3.exoplayer.SeekParameters(beyond, short))
+                val near = if (target >= from) androidx.media3.exoplayer.SeekParameters(short, beyond)
+                    else androidx.media3.exoplayer.SeekParameters(beyond, short)
+                // A long jump may land further off: with keyframes ~10 s apart none was inside the window, and the whole
+                // stretch from the one before had to load first (23 MB more, 5.6-9.9 s instead of 2-4 s; 2026-12-26).
+                val far = farSnapMs(distance) * 1000
+                (exo as? ExoPlayer)?.setSeekParameters(if (far > beyond) androidx.media3.exoplayer.SeekParameters(far, far) else near)
                 if (target >= from - ReadAheadPreferences.BACK_BUFFER_MS && target <= exo.bufferedPosition)
                     quietSeekUntil = android.os.SystemClock.uptimeMillis() + QUIET_SEEK_MS
                 exo.seekTo(target)
+                // Skip intro and other exact jumps use what was set last: never the wide window.
+                (exo as? ExoPlayer)?.setSeekParameters(near)
             }
             if (restorePlayback && resume) exo.play()
             if (target != null) view.announceForAccessibility(DpadSeekPreview.time(target))
@@ -2569,6 +2586,8 @@ class PlayerActivity : Activity() {
         private const val LINK_WAITS = 20; private const val LINK_WAIT_MS = 500L
         /** A seek may land up to this far past its target, on a keyframe. */
         const val SEEK_SNAP_MS = 6_000L
+        /** The furthest a long jump may land from its target, and never more than an eighth of the jump. */
+        const val SEEK_FAR_SNAP_MS = 12_000L
         /** ...or up to this far short of it, but never back past where playback was. */
         const val SEEK_SHORT_OF_MS = 5_000L
         const val SEEK_KEEP_MOVING_MS = 500L

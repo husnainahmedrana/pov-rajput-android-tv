@@ -167,6 +167,8 @@ object InAppPlaybackSession {
     private const val QUIET_RETRY_WINDOW_MS = 15_000L
     private const val QUIET_RETRY_DELAY_MS = 1_500L
     private const val MAX_QUIET_RETRIES = 3
+    /** The furthest a resume may start before where the viewer left off. */
+    private const val RESUME_SNAP_MS = 12_000L
     private const val SOURCE_RETRY_DELAY_MS = 1_000L
     private const val MAX_SOURCE_RETRIES = 2
     /** A live channel: quiet re-opens in a row (reset once it plays again) before an error shows, each waiting longer. */
@@ -246,6 +248,9 @@ object InAppPlaybackSession {
     /** The last seek's time and target, for the "seek … playing after" line in the Usenet log. */
     private var seekStartedAt = 0L
     private var seekTargetMs = 0L
+    /** A resume still to be moved to its keyframe ([snapResume]), or 0. */
+    private var snapResumeAt = 0L
+    private var resumeSnapping = false
     /** The Usenet player's load control, told of seeks so resuming there needs less buffered (null: not Usenet). */
     private var loadGuard: RebufferGuard? = null
     private var quietRetries = 0
@@ -622,9 +627,12 @@ object InAppPlaybackSession {
                     saveLocal(); sync("pause")
                 }
             }
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                if (isCurrent(exo)) snapResume(exo, timeline)
+            }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (!isCurrent(exo) || reason != Player.DISCONTINUITY_REASON_SEEK) return
-                seekStartedAt = android.os.SystemClock.elapsedRealtime(); seekTargetMs = newPosition.positionMs
+                if (!resumeSnapping) { seekStartedAt = android.os.SystemClock.elapsedRealtime(); seekTargetMs = newPosition.positionMs }
                 // Only a seek once the video has played: the jump to the resume point at a start keeps the start's buffer.
                 if (lastLinkSaved) { loadGuard?.seeked(alreadyReady = exo.playbackState == Player.STATE_READY); dev.pov.tv.usenet.UsenetStream.seekPending = true }
             }
@@ -639,7 +647,7 @@ object InAppPlaybackSession {
                     val took = android.os.SystemClock.elapsedRealtime() - seekStartedAt
                     seekStartedAt = 0L
                     if (took < 120_000 && dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl))
-                        UsenetLog.i("seek to ${seekTargetMs / 60_000}:${"%02d".format(java.util.Locale.ROOT, seekTargetMs / 1000 % 60)}: playing after ${"%.1f".format(java.util.Locale.ROOT, took / 1000.0)} s")
+                        UsenetLog.i("seek to ${seekTargetMs / 60_000}:${"%02d".format(java.util.Locale.ROOT, seekTargetMs / 1000 % 60)}: playing after ${"%.1f".format(java.util.Locale.ROOT, took / 1000.0)} s, landed ${"%+.1f".format(java.util.Locale.ROOT, (exo.currentPosition - seekTargetMs) / 1000.0)} s off, ${"%.1f".format(java.util.Locale.ROOT, (exo.bufferedPosition - exo.currentPosition) / 1000.0)} s loaded")
                 }
                 if (state == Player.STATE_READY && !lastLinkSaved) {
                     lastLinkSaved = true
@@ -765,6 +773,8 @@ object InAppPlaybackSession {
             .setMediaId(identity?.let { LauncherResumeLink.uri(application!!, it).toString() } ?: MediaItem.DEFAULT_MEDIA_ID)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build())
         exo.seekTo(position)
+        // Usenet only: another host would have to answer a second request, which costs what this saves.
+        snapResumeAt = if (position > RESUME_SNAP_MS && quality <= 0 && mpvServer == null && dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) position else 0L
         exo.prepare()
         if (DeviceLayout.tv && inBackground && mpvFallback) {
             exo.playWhenReady = false
@@ -823,6 +833,29 @@ object InAppPlaybackSession {
     private fun resumeAfterRendererRecovery(exo: Player) {
         if (DeviceLayout.phone) { exo.play(); return }
         tvRecovery.rendererReady(exo, inBackground) { resumeAfterBackground = it }
+    }
+
+    /**
+     * A resumed Usenet film starts on the keyframe before the resume point, once the file's index is known: starting at the
+     * exact second, everything from that keyframe on had to load first, and only then the start buffer (7-10 s on the
+     * onn, 2026-12-26). The viewer sees a few seconds again.
+     */
+    private fun snapResume(exo: Player, timeline: androidx.media3.common.Timeline) {
+        val at = snapResumeAt
+        if (at <= 0L || timeline.isEmpty) return
+        val window = timeline.getWindow(exo.currentMediaItemIndex, androidx.media3.common.Timeline.Window())
+        if (window.isPlaceholder) return
+        snapResumeAt = 0L
+        val player = exo as? ExoPlayer ?: return
+        // Not when the viewer moved on already, or the picture is there.
+        if (!window.isSeekable || window.isLive || lastLinkSaved || exo.playbackState != Player.STATE_BUFFERING || kotlin.math.abs(exo.currentPosition - at) > 1_000) return
+        val before = player.seekParameters
+        resumeSnapping = true
+        try {
+            player.setSeekParameters(androidx.media3.exoplayer.SeekParameters(RESUME_SNAP_MS * 1000, 0))
+            player.seekTo(at)
+            player.setSeekParameters(before)
+        } finally { resumeSnapping = false }
     }
 
     private fun retrySource(exo: Player, atLiveEdge: Boolean = false) {

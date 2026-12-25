@@ -365,10 +365,11 @@ class UsenetStream(
             //    the server's round trip ([jumpBatch]), until the one the player waits on has come: the line is shared by everything in flight,
             //    and with 40 read-ahead articles out on a 30 Mbit/s line the awaited one took 5–9 s; with 3 the next
             //    ones came too late (6765). A fast line asks the whole window at once. Then the window opens ([read]).
+            if (!near && index > 1 && !PeekReads.active) pool.jumped()
             val ahead = when {
                 !near && index > 1 && !force -> {
                     firstPending = index; jumpedAt = index; jumpedFast = pool.lineRate() >= FAST_LINE
-                    jumpBatch(pool.lineRate(), pool.pingMs(), partSize, window, pool.jumpConnections)
+                    minOf(jumpBatch(pool.lineRate(), pool.pingMs(), partSize, window, pool.jumpConnections), pool.jumpMost)
                 }
                 // Two places read in turn share the window, so the line carries no more at once than with one.
                 widened || back != null -> if (interleaved) maxOf(JUMP_WINDOW, window / 2) else window
@@ -380,7 +381,7 @@ class UsenetStream(
                 // while the articles after it had long arrived (6762, 2026-11-29).
                 early.values.forEach { it.cancel() }; early.clear()
                 if (!PeekReads.active) for (next in index + 1..minOf(last, index + EARLY_COPIES)) early[next] = pool.fetchBackup(segments[next].messageId)
-                jumpIndex = index; jumpAt = System.nanoTime()
+                jumpIndex = index; jumpAt = System.nanoTime(); waitedFor = -1
                 log("jump to article ${index + 1} of ${segments.size}${if (name.isNotEmpty()) " ($name)" else ""}: asking $ahead ahead" +
                     " (${if (firstPending == index) "first batch, line ${pool.lineRate() * 8 / 1_000_000} Mbit/s, ping ${pool.pingMs()} ms" else if (widened) "full window" else "small"}) · ${pool.stats()}")
             }
@@ -405,7 +406,40 @@ class UsenetStream(
                 // 6768 +2…+4 came 6 s after +1, queued behind downloads). Asked last to first: each goes to the front.
                 for (next in minOf(last, index + allowed) downTo index + 1) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId, urgent = true)
             } else for (next in index + 1..minOf(last, index + allowed)) if (next !in slots) slots[next] = pool.fetch(segments[next].messageId)
+            if (near) rescueAhead(index)
             noteHeld()
+        }
+    }
+
+    /** How long the player has waited on article [waitedFor] over all its reads (ns), and whether its second copy went out. */
+    private var waitedFor = -1
+    private var waited = 0L
+    private var waitHedged = false
+
+    /** Many articles after [index] are here and it isn't: its own connection is the slow part, not the line. Under [lock]. */
+    private fun overtaken(index: Int, overdueMs: Long): Boolean {
+        val age = slots[index]?.takeIf { !it.done }?.takeIf { it.takenAt > 0 }?.let { (System.nanoTime() - it.takenAt) / 1_000_000 } ?: return false
+        if (age < overdueMs) return false
+        val came = slots.filter { (key, fetch) -> key > index && key <= index + window && fetch.done }.map { it.value.tookMs }.sorted()
+        // Slow next to the others, too: on a busy line they all take 3–4 s, and copying those only crowds it more. Its
+        // time on a connection only: with the wait for one counted in, two slow articles passed for normal ones and a
+        // seek took 9.9 s (onn, 2026-12-26).
+        return came.size >= OVERTAKEN_BY && age * 10 >= 17 * came[came.size / 2]
+    }
+
+    /**
+     * The next few articles the player comes to: one that many later ones have overtaken gets a second copy now, before
+     * the player reaches it (two such articles took 7–10 s after a seek and playback stopped there). Under [lock].
+     */
+    private fun rescueAhead(index: Int, overdueMs: Long = AHEAD_OVERDUE_MS) {
+        early.keys.filter { it < index || it > index + window }.forEach { early.remove(it)?.cancel() }
+        if (PeekReads.active) return
+        for (next in index + 1..minOf(last, index + RESCUE_AHEAD)) {
+            if (early.size >= MAX_RESCUES) return
+            if (next !in early && overtaken(next, overdueMs)) {
+                log("article ${next + 1} is slow while later ones came: asking a second copy")
+                early[next] = pool.fetchBackup(segments[next].messageId)
+            }
         }
     }
 
@@ -438,6 +472,15 @@ class UsenetStream(
         // An early second copy asked at the jump ([schedule]) is the backup already.
         var backup: Fetch? = synchronized(lock) { early.remove(index) }
         var hedged = backup != null
+        // The wait so far counts across reads: each one takes what little of a crawling article has come (Fix H), which
+        // started the delay anew every time, so an article that took 11.9 s never got its second copy (onn, 2026-12-26).
+        val before = synchronized(lock) {
+            if (waitedFor != index) { waitedFor = index; waited = 0L; waitHedged = false }
+            if (waitHedged) hedged = true
+            waited
+        }
+        fun soFar() = before + (System.nanoTime() - started)
+        fun leave() = synchronized(lock) { if (waitedFor == index) { waited = soFar(); waitHedged = hedged } }
         while (true) {
             if (closed) throw IOException(L10n.tr(R.string.t_the_stream_is_closed, "The stream is closed."))
             backup?.let { spare ->
@@ -460,7 +503,8 @@ class UsenetStream(
                 if (known != null && !known.cancelled) { if (!known.done) pool.hurry(known); known }
                 else pool.fetch(segments[index].messageId, urgent = true).also { slots[index] = it }
             }
-            if (!hedged && !fetch.done && System.nanoTime() - started >= hedgeMs * 1_000_000) {
+            if (!hedged && !fetch.done && (soFar() >= hedgeMs * 1_000_000 ||
+                    synchronized(lock) { overtaken(index, WAITED_OVERDUE_MS) })) {
                 hedged = true                                      // one backup per wait
                 backup = pool.fetchBackup(segments[index].messageId)
             }
@@ -471,9 +515,15 @@ class UsenetStream(
             if (got != null) {
                 // A partial piece leaves the backup running: the first copy may still crawl for the rest.
                 if (fetch.done) backup?.takeIf { !it.done }?.cancel()
+                // Kept for the next read of this article, which uses it if it is there first.
+                else backup?.let { spare -> synchronized(lock) { if (closed) spare.cancel() else early[index] = spare } }
+                leave()
                 return got
             }
             if (System.nanoTime() > deadline) { backup?.cancel(); throw SlowArticleException() }
+            // While the player waits here, the slow ones right after this get their copies too: two slow articles in a
+            // row were replaced one after the other, and the second stopped the picture (onn, 2026-12-26).
+            synchronized(lock) { if (!closed && index == scheduled) rescueAhead(index, WAITED_OVERDUE_MS) }
         }
     }
 
@@ -488,6 +538,15 @@ class UsenetStream(
         /** Set by the player on a seek; the next far jump (not the seek index) gets the full window ([schedule]). */
         @Volatile var seekPending = false
         private const val AWAIT_MS = 60_000L; private const val STALL_MS = 12_000L; private const val HEDGE_MS = 3_500L
+        /** An article this many later ones have overtaken is stuck on a slow connection. */
+        private const val OVERTAKEN_BY = 6
+        /**
+         * And only once it is overdue (on its connection this long, and 1.7 times the middle one of the others). Without
+         * this every slightly late one was copied: 70 copies in two minutes, 57 of them for nothing (2026-12-26).
+         */
+        private const val WAITED_OVERDUE_MS = 1_500L; private const val AHEAD_OVERDUE_MS = 2_500L
+        /** How far ahead of the player such articles are looked for, and how many second copies are out at once. */
+        private const val RESCUE_AHEAD = 6; private const val MAX_RESCUES = 2
         private const val MAX_PINNED = 40; private const val START_WINDOW = 2
         /** What of a volume's first article an archive's header reads wait for: the RAR marker and first header. */
         private const val HEADER_BYTES = 4096
