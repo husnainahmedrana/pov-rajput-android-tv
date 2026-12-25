@@ -124,8 +124,14 @@ class Fetch internal constructor(val messageId: String) {
 
     /** The decoded article, or its failure; null when [timeoutMs] passes first. */
     fun await(timeoutMs: Long): Segment? {
+        val end = System.nanoTime() + timeoutMs * 1_000_000
         synchronized(lock) {
-            if (segment == null && failure == null) lock.wait(timeoutMs)
+            // Bytes arriving wake it too ([progress]): it goes on waiting for the whole article.
+            while (segment == null && failure == null) {
+                val left = (end - System.nanoTime()) / 1_000_000
+                if (left <= 0) break
+                lock.wait(left)
+            }
             failure?.let { throw it }
             return segment
         }
@@ -153,6 +159,11 @@ class NntpPool(
     override val requestCapacity: Int get() = connections * depth
     private val queue = ArrayDeque<Fetch>()
     private val lock = Object()
+    /** Questions which articles exist ([missing]), answered by a connection with nothing in flight. */
+    private class Check(val ids: List<String>) { val answer = java.util.concurrent.CompletableFuture<List<String>>() }
+    private val checks = ArrayDeque<Check>()
+    /** What [take] gives a worker when a [Check] waits instead of an article. */
+    private val checkTurn = Fetch("")
     @Volatile private var closed = false
     private var workers = 0
     /** How many connections the server has let us have; drops when it refuses one. */
@@ -258,6 +269,28 @@ class NntpPool(
         return fetch
     }
 
+    /**
+     * Which of [ids] the server doesn't have, asked on one of this pool's own connections between articles: a separate
+     * sign-in is one too many for an account whose connections are all streaming (TorBox: 10), so it was refused and
+     * the check never got an answer. Throws when none is free within [timeoutMs] or the server can't say.
+     */
+    fun missing(ids: List<String>, timeoutMs: Long = CHECK_TIMEOUT_MS): List<String> {
+        if (ids.isEmpty()) return ids
+        val check = Check(ids)
+        synchronized(lock) {
+            if (closed || limit == 0) throw IOException("No connection for the check.")
+            checks.addLast(check)
+            if (idle == 0 && workers < limit) {
+                workers++
+                Thread({ work() }, "nntp-${workers}").apply { isDaemon = true }.start()
+            } else lock.notify()
+        }
+        try { return check.answer.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        catch (error: java.util.concurrent.ExecutionException) { throw error.cause as? IOException ?: IOException(error.cause) }
+        catch (_: java.util.concurrent.TimeoutException) { throw IOException("No connection was free for the check.") }
+        finally { synchronized(lock) { checks.remove(check) } }
+    }
+
     override fun hurry(fetch: Fetch) {
         synchronized(lock) { if (queue.remove(fetch)) { fetch.urgent = true; queue.addFirst(fetch); lock.notify() } }
     }
@@ -286,6 +319,9 @@ class NntpPool(
             var deadline = System.nanoTime() + idleCloseMs * 1_000_000
             while (true) {
                 if (closed) return null
+                if (block && checks.isNotEmpty() && queue.none { it.urgent && !it.cancelled }) return checkTurn
+                // Every connection is busy: stop topping up, so the first one to finish its articles answers the check.
+                if (!block && checks.isNotEmpty() && idle == 0) return null
                 while (true) {
                     // Priority lane: what the player waits on goes only to a connection with nothing in flight, so it
                     // never queues behind other articles in a pipeline (5-10 s each on a slow line). Busy connections
@@ -395,9 +431,16 @@ class NntpPool(
                 }
                 // Top up the requests in flight; block for work only when nothing is in flight.
                 var wrote = false
+                var checkBroke: IOException? = null
                 if (flying.isEmpty() && wasBusy) { quietSince = System.nanoTime(); wasBusy = false }
                 while (flying.size < depth) {
                     val next = take(block = flying.isEmpty()) ?: break
+                    if (next === checkTurn) {
+                        val check = synchronized(lock) { checks.pollFirst() } ?: continue
+                        try { check.answer.complete(checkNotNull(connection).missing(check.ids)) }
+                        catch (error: IOException) { check.answer.completeExceptionally(error); if (error !is CheckRefusedException) { checkBroke = error; break } }
+                        continue
+                    }
                     if (flying.isEmpty()) { probe = next; probeAt = System.nanoTime() } else if (probe != null && probe !in flying) probe = null
                     // A copy of an article this connection is already fetching (a backup request) belongs on another
                     // connection: here it would only wait behind the first one.
@@ -413,6 +456,13 @@ class NntpPool(
                     flying.addLast(next); wrote = true
                     next.onCancel = abandon
                 }
+                checkBroke?.let { error ->
+                    // The connection was lost during the check: nothing was in flight, so it only signs in again.
+                    log("connection $number dropped during the check (${error.message})")
+                    connection?.let { it.close(); sockets -= it; live.decrementAndGet() }
+                    connection = null; signedIn.set(null)
+                }
+                if (checkBroke != null) { if (closed || ++failures >= 6) return else continue }
                 if (flying.isEmpty()) break                               // idle for long enough, or closed
                 wasBusy = true
                 val current = checkNotNull(connection)
@@ -490,6 +540,7 @@ class NntpPool(
         /** Most requests one connection keeps in flight (Settings → Usenet → provider → Pipeline depth). */
         const val MAX_DEPTH = 20
         private const val REGROW_MS = 60_000L
+        private const val CHECK_TIMEOUT_MS = 20_000L
         /** Pause between letting a connection go on purpose and signing it in again. */
         private const val LET_GO_RECONNECT_DELAY_MS = 300L
         /** The stretch [lineRate] measures over, and how long its best value is kept. */
@@ -509,10 +560,16 @@ class NntpPool(
     }
 
     private fun failAll(error: IOException) {
+        failChecks(error)
         synchronized(lock) { while (true) { val fetch = queue.pollFirst() ?: break; fetch.fail(error) } }
     }
 
+    private fun failChecks(error: IOException) {
+        synchronized(lock) { while (true) { val check = checks.pollFirst() ?: break; check.answer.completeExceptionally(error) } }
+    }
+
     override fun close() {
+        failChecks(IOException("The stream was closed."))
         synchronized(lock) {
             closed = true
             while (true) { val fetch = queue.pollFirst() ?: break; fetch.fail(IOException(L10n.tr(R.string.t_the_news_connection_is_closed, "The news connection is closed."))) }

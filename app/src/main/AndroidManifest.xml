@@ -26,7 +26,7 @@
     <application android:name=".NabrioApplication" android:allowBackup="false" android:largeHeap="true"
         android:fullBackupContent="@xml/backup_exclusions"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:icon="@drawable/pov_icon"
+        android:icon="@mipmap/pov_launcher"
         android:label="${appLabel}" android:banner="@drawable/pov_banner"
         android:theme="@style/AppTheme" android:usesCleartextTraffic="true"
         android:supportsRtl="true" android:localeConfig="@xml/locales_config">

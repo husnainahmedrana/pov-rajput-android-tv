@@ -71,7 +71,7 @@ object SourceOrder {
 
     /** The kind a well-known add-on gives, until its own answers say (see [SourceKindsStore.given]); empty when unknown. */
     fun known(address: String, name: String): Set<String> = when (AddonBadges.of(address, name)) {
-        AddonBadges.PENGUPLAY, AddonBadges.CNCVERSE, AddonBadges.PLAVIO, AddonBadges.IPTV, AddonBadges.PLUNDER -> setOf(SourceKinds.DIRECT)
+        AddonBadges.PENGUPLAY, AddonBadges.CNCVERSE, AddonBadges.PLAVIO, AddonBadges.MOVIEZZ, AddonBadges.IPTV, AddonBadges.PLUNDER -> setOf(SourceKinds.DIRECT)
         AddonBadges.ALTMOUNT, AddonBadges.STREAMNZB -> setOf(SourceKinds.USENET)
         AddonBadges.TORRENTIO, AddonBadges.COMET, AddonBadges.METEOR, AddonBadges.DEBRIDIO -> setOf(SourceKinds.DEBRID)
         else -> emptySet()

@@ -45,6 +45,19 @@ class TmdbCatalogTest {
         assertTrue(requests.any { (url, _) -> "/movie/now_playing?region=PK&language=en-US&api_key=abc123" in url })
     }
 
+    @Test fun `a film series is in release order with undated films last`() {
+        fun part(id: Int, date: String) = """{"id":$id,"title":"Part $id","release_date":"$date","poster_path":"/p$id.jpg"}"""
+        fun series(vararg parts: String) = TmdbCatalog("k", "PK", MemoryIds()) { url, _ ->
+            if ("/collection/7" in url) """{"name":"The Series","parts":[${parts.joinToString(",")}]}"""
+            else """{"imdb_id":"tt00000${url.substringAfter("/movie/").substringBefore('/')}"}"""
+        }.collection(7)
+        val found = series(part(13, "2012-07-16"), part(14, ""), part(11, "2005-06-10"), part(12, "2008-07-16"))!!
+        assertEquals("The Series", found.name)
+        assertEquals(listOf("Part 11", "Part 12", "Part 13", "Part 14"), found.items.map { it.title })
+        assertEquals("2008-07-16", found.dates["tt0000012"]); assertEquals(null, found.dates["tt0000014"])
+        assertEquals(null, series(part(11, "2005-06-10")))
+    }
+
     @Test fun `ids are looked up once and read access tokens use a bearer header`() {
         val ids = MemoryIds()
         val first = mutableListOf<Pair<String, Map<String, String>>>()

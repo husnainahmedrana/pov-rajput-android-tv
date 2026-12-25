@@ -17,6 +17,8 @@ internal object PlaybackDebrid {
     const val TORBOX_USENET = "torboxusenet"
     /** An indexer's Usenet link played from Deepbrid (NZB uploaded): Deepbrid's logo and a DEEPBRID USENET badge. */
     const val DEEPBRID_USENET = "deepbridusenet"
+    /** An indexer's Usenet link played from Offcloud (NZB uploaded): Offcloud's logo and an OFFCLOUD USENET badge. */
+    const val OFFCLOUD_USENET = "offcloudusenet"
     const val PENGUPLAY = AddonBadges.PENGUPLAY
     const val CNCVERSE = AddonBadges.CNCVERSE
     const val PLAVIO = AddonBadges.PLAVIO
@@ -28,7 +30,7 @@ internal object PlaybackDebrid {
     fun addon(source: SourceItem): String? = source.addon ?: if (source.directUrl.isNotEmpty()) AddonBadges.of("", source.provider) else null
     /** A logo id's name; unknown ids give the id itself. */
     fun describe(id: String) = label(id)
-    private fun label(id: String) = when (id) { EASYNEWS -> "Easynews"; P2P -> "P2P"; dev.pov.tv.data.MediaFlowProxy.LOGO -> "MediaFlow Proxy"; PENGUPLAY -> "PenguPlay"; CNCVERSE -> "CNCVerse"; AddonBadges.IPTV -> "IPTV"; PLAVIO -> "PlavioHD"; AIOSTREAMS -> "AIOStreams"; AddonBadges.ALTMOUNT -> "AltMount"; AddonBadges.STREAMNZB -> "StreamNZB"; AddonBadges.DEBRIDIO -> "Debridio"; AddonBadges.TORRENTIO -> "Torrentio"; AddonBadges.COMET -> "Comet"; AddonBadges.METEOR -> "Meteor"; AddonBadges.STREMTHRU -> "StremThru"; AddonBadges.PLUNDER -> "Plunder"; AddonBadges.JACKETT -> "Jackett"; AddonBadges.PROWLARR_TORZNAB -> "Prowlarr";in AddonBadges.NEWS_PROVIDER_IDS -> AddonBadges.NEWS_PROVIDERS.first { it.first == id }.second
+    private fun label(id: String) = when (id) { EASYNEWS -> "Easynews"; P2P -> "P2P"; dev.pov.tv.data.MediaFlowProxy.LOGO -> "MediaFlow Proxy"; PENGUPLAY -> "PenguPlay"; CNCVERSE -> "CNCVerse"; AddonBadges.IPTV -> "IPTV"; PLAVIO -> "PlavioHD"; AddonBadges.MOVIEZZ -> "Moviezz"; AIOSTREAMS -> "AIOStreams"; AddonBadges.ALTMOUNT -> "AltMount"; AddonBadges.STREAMNZB -> "StreamNZB"; AddonBadges.ZILEAN -> "Zilean"; AddonBadges.BITMAGNET -> "bitmagnet"; AddonBadges.DEBRIDIO -> "Debridio"; AddonBadges.TORRENTIO -> "Torrentio"; AddonBadges.COMET -> "Comet"; AddonBadges.METEOR -> "Meteor"; AddonBadges.STREMTHRU -> "StremThru"; AddonBadges.PLUNDER -> "Plunder"; AddonBadges.JACKETT -> "Jackett"; AddonBadges.PROWLARR_TORZNAB -> "Prowlarr";in AddonBadges.NEWS_PROVIDER_IDS -> AddonBadges.NEWS_PROVIDERS.first { it.first == id }.second
         in AddonBadges.INDEXER_NAMES -> AddonBadges.INDEXER_NAMES.getValue(id)
         // Never crash on a logo id without a name (it only feeds the spoken description).
         else -> if (id in DebridServices.IDS) DebridServices.name(id) else id }
@@ -49,6 +51,7 @@ internal object PlaybackDebrid {
         CNCVERSE -> R.drawable.pov_cncverse_logo
         AddonBadges.IPTV -> R.drawable.pov_iptv_logo
         PLAVIO -> R.drawable.pov_plavio_logo
+        AddonBadges.MOVIEZZ -> R.drawable.pov_moviezz_logo
         AIOSTREAMS -> R.drawable.pov_aiostreams_logo
         AddonBadges.ALTMOUNT -> R.drawable.pov_altmount_logo
         AddonBadges.STREAMNZB -> R.drawable.pov_streamnzb_logo
@@ -59,6 +62,8 @@ internal object PlaybackDebrid {
         AddonBadges.STREMTHRU -> R.drawable.pov_stremthru_logo
         AddonBadges.PLUNDER -> R.drawable.pov_plunder_logo
         AddonBadges.JACKETT -> R.drawable.pov_jackett_logo
+        AddonBadges.ZILEAN -> R.drawable.pov_zilean_logo
+        AddonBadges.BITMAGNET -> R.drawable.pov_bitmagnet_logo
         AddonBadges.PROWLARR_TORZNAB -> R.drawable.pov_prowlarr_logo
         AddonBadges.NEWSHOSTING -> R.drawable.pov_newshosting_logo
         "eweka" -> R.drawable.pov_eweka_logo
@@ -203,7 +208,7 @@ internal object PlaybackDebrid {
         val label = if (id == null) "" else label(id)
         root.findViewById<TextView>(R.id.pov_debrid_name).apply {
             // Scrapers (Debridio, Torrentio, Comet…), Plunder and IPTV: their logo alone, no name (the viewer asked for that).
-            text = label; visibility = if (wordmark(id) || logosOnly || id in AddonBadges.SCRAPERS || id == AddonBadges.PLUNDER || id == AddonBadges.IPTV) View.GONE else View.VISIBLE
+            text = label; visibility = if (wordmark(id) || logosOnly || id in AddonBadges.SCRAPERS || id == AddonBadges.PLUNDER || id == AddonBadges.IPTV || id == AddonBadges.MOVIEZZ) View.GONE else View.VISIBLE
         }
         val density = root.resources.displayMetrics.density
         root.findViewById<ImageView>(R.id.pov_debrid_logo).apply {

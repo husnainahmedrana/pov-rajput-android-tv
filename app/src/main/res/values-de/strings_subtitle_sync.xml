@@ -5,9 +5,9 @@
     <string name="ssync_pick_hint_touch">Zeile gehört? Hinwischen, antippen wenn sie gesprochen wird</string>
     <string name="ssync_lined_up">Ausgerichtet · %1$s</string>
     <string name="ssync_speech">Mit Sprache abgleichen</string>
-    <string name="ssync_speech_starting">Höre auf Sprache…</string>
-    <string name="ssync_speech_listening">Höre auf Sprache… %1$s gehört</string>
-    <string name="ssync_speech_paused">Spiele das Video ab, damit Nabrio die Sprache hören kann</string>
+    <string name="ssync_speech_starting">Untertitel werden an die Sprache im Video angepasst…</string>
+    <string name="ssync_speech_listening">Untertitel werden an die Sprache im Video angepasst… %1$s geprüft</string>
+    <string name="ssync_speech_paused">Spiele das Video ab, damit Nabrio die Sprache abgleichen kann</string>
     <string name="ssync_speech_done">An Sprache angepasst · %1$s</string>
     <string name="ssync_speech_failed">Keine eindeutige Übereinstimmung. Versuche es in einer Szene mit Dialog erneut oder wähle eine gehörte Zeile.</string>
 </resources>

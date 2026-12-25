@@ -271,7 +271,7 @@ internal object UsenetPlayback {
                     // playback had already caught up with the download and stalled at 0:03).
                     chain.prestart(providers[0].connections)
                     // The viewer's own name for the indexer the link came from, when it is one of theirs.
-                    PlaybackStatus.stage(linkIndexer?.name?.takeIf { it.isNotBlank() }
+                    PlaybackStatus.step(linkIndexer?.name?.takeIf { it.isNotBlank() }
                         ?.let { name -> L10n.tr(R.string.t_status_getting_nzb_from, "Getting the NZB from %1\$s", name) }
                         ?: L10n.tr(R.string.t_status_getting_nzb, "Getting the NZB from the indexer"))
                     val text = try { nzbText(address, sha1(UsenetLinks.nzbKey(address)), store, cache) } catch (error: Exception) {
@@ -283,15 +283,15 @@ internal object UsenetPlayback {
                     val nzb = Nzb.parse(text)
                     if (nzb.files.isEmpty()) throw IOException(L10n.tr(R.string.t_the_indexer_sent_an_empty_article, "The indexer sent an empty article list for this link."))
                     val healthKey = sha1(key + store.get(NewsProviders.KEY))
-                    // The availability check runs beside the opening and playback no longer waits for it: it signs in
-                    // on its own connection, which made it the slowest step of a start. When it finds the release taken
+                    // The availability check runs beside the opening and playback no longer waits for it: it is
+                    // asked on one of the stream's own connections, between articles. When it finds the release taken
                     // down, the stream fails with that reason (before or soon after the first picture).
                     val guard = GuardedSource()
                     val health: java.util.concurrent.FutureTask<Unit>? = if (healthCache.contains(healthKey)) {
                         UsenetLog.i("health: reusing a recent successful check"); null
                     } else java.util.concurrent.FutureTask {
                         try {
-                            if (checkHealth(nzb, providers)) healthCache.remember(healthKey)
+                            if (checkHealth(nzb, chain)) healthCache.remember(healthKey)
                             UsenetStartTimes.mark("check")
                         } catch (error: dev.pov.tv.usenet.ReleaseIncompleteException) {
                             UsenetLog.w("health check found the release incomplete", error)
@@ -299,7 +299,7 @@ internal object UsenetPlayback {
                             if (guard.attached) UsenetSessions.giveUp(key, error.message.orEmpty(), releaseFault = true)
                         }
                     }.also { Thread(it, "usenet-health").apply { isDaemon = true }.start() }
-                    PlaybackStatus.stage(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers.take(chain.mains).let { mains ->
+                    PlaybackStatus.step(L10n.tr(R.string.t_status_opening_release_x, "Opening the release on %1\$s", providers.take(chain.mains).let { mains ->
                         // One provider: its full name. Several: the speed line's short names ("NH + EW + FRU"), so the line fits.
                         if (mains.size > 1) mains.joinToString(" + ") { PlaybackSpeed.shortName(it.name) } else mains.joinToString(" + ") { it.name } }))
                     dev.pov.tv.usenet.UsenetMedia.indexSaved = dev.pov.tv.usenet.IndexCache.saved(cache, key)
@@ -319,7 +319,7 @@ internal object UsenetPlayback {
                     val source = dev.pov.tv.usenet.IndexCache.wrap(opened.source, opened.indexStart, cache, key) { UsenetLog.i(it) }
                     guard.attach(source)
                     guard.failure?.let { opened.source.close(); throw it }
-                    PlaybackStatus.stage(L10n.tr(R.string.t_status_first_data, "Downloading the start of the video"))
+                    PlaybackStatus.step(null)
                     PlaybackStatus.format = PlaybackStatus.usenetFormat(opened.kind)
                     val mainProviders = providers.take(chain.mains)
                     UsenetLog.i("Streaming from ${mainProviders.joinToString(" + ") { "${it.name} (${it.connections})" }} · ${chain.connections} connections · pipeline ${providers[0].pipelineDepth} · ${opened.kind}" +
@@ -362,7 +362,7 @@ internal object UsenetPlayback {
      * Asks the providers whether a spread of the release's articles still exist (about a second, all asked at once).
      * A release that has been taken down fails here, with the reason, instead of stopping partway through the video.
      */
-    private fun checkHealth(nzb: Nzb, providers: List<dev.pov.tv.data.NewsProvider>): Boolean {
+    private fun checkHealth(nzb: Nzb, chain: ProviderChain): Boolean {
         val biggest = nzb.files.maxOf { it.statedBytes }
         // The files that hold the video: skip repair files, text and samples, which are far smaller.
         val segments = nzb.files.filter {
@@ -372,9 +372,7 @@ internal object UsenetPlayback {
         if (segments.isEmpty()) return false
         val count = minOf(SAMPLE, segments.size)
         val sample = (0 until count).map { segments[(it.toLong() * (segments.size - 1) / maxOf(1, count - 1)).toInt()].messageId }.distinct()
-        val result = dev.pov.tv.usenet.ArticleHealth.check(sample, providers.map { provider ->
-            { ids: List<String> -> Nntp.missing(NntpServer(provider.host, provider.port, provider.tls, provider.user, provider.password), ids) }
-        })
+        val result = dev.pov.tv.usenet.ArticleHealth.check(sample, chain.pools.map { pool -> { ids: List<String> -> pool.missing(ids) } }) { UsenetLog.i("health: not answered (${it.message})") }
         UsenetLog.i("health: ${result.missing.size} missing, ${result.unknown.size} unknown of ${sample.size} checked")
         if (result.missing.isNotEmpty()) throw dev.pov.tv.usenet.ReleaseIncompleteException(L10n.tr(R.string.t_your_news_providers_are_missing_parts, "Your news providers are missing parts of this release (%1\$s of %2\$s checked). Choose another link.", result.missing.size, sample.size))
         // Unknown checks are inconclusive: actual BODY reads still enforce availability and checksums.
@@ -427,7 +425,7 @@ internal object UsenetPlayback {
     @Volatile private var latestPrefetch = ""
     fun prefetchNzb(address: String, store: SecureStore, cache: java.io.File?) {
         if (cache == null || !UsenetLinks.isNzb(address) || !prefetchEnabled(store)) return
-        if (dev.pov.tv.data.UsenetRoute.get(store) != dev.pov.tv.data.UsenetRoute.NEWS) return
+        if (dev.pov.tv.data.UsenetRoute.playsWith(store) != dev.pov.tv.data.UsenetRoute.NEWS) return
         // An indexer with a small daily grab limit isn't spent on lists the viewer only browses.
         dev.pov.tv.data.NewznabIndexers(store).forLink(UsenetLinks.nzbAddress(address))
             ?.takeIf { it.dailyGrabLimit in 1..PREFETCH_MAX_LIMITED_GRABS }?.let { return }
@@ -521,11 +519,11 @@ internal object EasynewsNntp {
         return UsenetSessions.get(key) {
             var pool: NntpPool? = null
             try {
-                PlaybackStatus.stage(L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews NNTP"))
+                PlaybackStatus.step(L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews NNTP"))
                 val nzb = EasynewsNzb.fetch(token, Easynews.auth(user, password))?.let(Nzb::parse)
                 if (nzb == null || nzb.files.isEmpty()) {
                     UsenetLog.i("NNTP: Easynews has no article list for this link · using web")
-                    PlaybackStatus.stage(L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews Web")); null
+                    PlaybackStatus.step(L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews Web")); null
                 }
                 else {
                     val count = connections(store); val depth = pipeline(store)

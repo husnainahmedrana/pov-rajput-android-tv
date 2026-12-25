@@ -23,3 +23,8 @@ internal fun placeInOrder(list: ViewGroup, targets: List<View>, focused: View?, 
     for (index in 0 until split) place(targets[index]) { index }
     for (index in split + 1 until targets.size) place(targets[index]) { list.indexOfChild(focused) + index - split }
 }
+
+/** Puts [items] at the start of [list], after its first entry when that is the one that [leads]. Without it (no instant link at all) they come first. */
+internal fun <T> addAfterFirst(list: MutableList<T>, items: List<T>, leads: (T) -> Boolean) {
+    list.addAll(if (list.firstOrNull()?.let(leads) == true) 1 else 0, items)
+}

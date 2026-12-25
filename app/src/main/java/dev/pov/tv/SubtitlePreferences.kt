@@ -185,7 +185,10 @@ internal class SubtitlePreferences(private val context: Context) {
             languages?.takeIf { it.first == locale }?.let { return it.second }
             val names = Locale.getISOLanguages().map { code ->
                 code to Locale.forLanguageTag(code).getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
-            }.distinctBy { it.first }.sortedBy { it.second }
+            }.distinctBy { it.first }.sortedBy { it.second }.flatMap { entry ->
+                // Portuguese (Brazil) right after Portuguese: Brazilian subtitles first, European ones only without any.
+                if (entry.first == "pt") listOf(entry, BRAZILIAN to Locale.forLanguageTag(BRAZILIAN).getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }) else listOf(entry)
+            }
             val list = listOf("" to L10n.tr(R.string.t_automatic_device_preference, "Automatic (device preference)"), "off" to L10n.tr(R.string.t_off, "Off"),
                 FORCED_ONLY to L10n.tr(R.string.t_forced_only_subtitles, "Forced only (signs and foreign lines)")) + names
             languages = locale to list
@@ -196,9 +199,12 @@ internal class SubtitlePreferences(private val context: Context) {
          * subtitles, and none when the video has no such track. For dubbed films.
          */
         const val FORCED_ONLY = "forced"
+        const val BRAZILIAN = dev.pov.tv.data.ExternalSubtitles.BRAZILIAN
+        /** [language] for reading release names (sorting, badges), which rarely say which Portuguese the subtitles are. */
+        fun forLinks(language: String) = when { noFullSubtitles(language) -> ""; language == BRAZILIAN -> "pt"; else -> language }
         /** A subtitle language that never wants a full subtitle track (and so no online search): Off or Forced only. */
         fun noFullSubtitles(language: String) = language == "off" || language == FORCED_ONLY
-        val COMMON_LANGUAGES = listOf("", "off", FORCED_ONLY, "en", "ur", "hi", "ar", "es", "fr", "de", "pt", "zh", "ja", "ko")
+        val COMMON_LANGUAGES = listOf("", "off", FORCED_ONLY, "en", "ur", "hi", "ar", "es", "fr", "de", "pt", BRAZILIAN, "zh", "ja", "ko")
         val SIZES = listOf(80, 100, 130)
         const val DEFAULT_FONT = "lato"
         /** Stored for "Device default" colors; nearly invisible, so it is never a real choice. */

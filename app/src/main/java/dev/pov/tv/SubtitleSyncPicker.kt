@@ -191,8 +191,8 @@ internal object SubtitleSyncPicker {
         val listening = object : InAppPlaybackSession.SpeechSyncListener {
             override fun progress(heardSeconds: Int, paused: Boolean) {
                 speechStatus.visibility = android.view.View.VISIBLE
-                speechStatus.text = if (paused) L10n.tr(R.string.ssync_speech_paused, "Play the video so Nabrio can hear the speech")
-                    else L10n.tr(R.string.ssync_speech_listening, "Listening for speech… %1\$s heard", clock(heardSeconds * 1000L))
+                speechStatus.text = if (paused) L10n.tr(R.string.ssync_speech_paused, "Play the video so Nabrio can match its speech")
+                    else L10n.tr(R.string.ssync_speech_listening, "Matching subtitles to the video's speech… %1\$s checked", clock(heardSeconds * 1000L))
             }
             override fun done(result: dev.pov.tv.data.SpeechAligner.Result?) {
                 speechStatus.visibility = android.view.View.VISIBLE
@@ -231,7 +231,7 @@ internal object SubtitleSyncPicker {
                 // Focus moves to the value first, so the remote never sits on a disabled button.
                 value.requestFocus(); button.isEnabled = false
                 speechStatus.visibility = android.view.View.VISIBLE
-                speechStatus.text = L10n.tr(R.string.ssync_speech_starting, "Listening for speech…")
+                speechStatus.text = L10n.tr(R.string.ssync_speech_starting, "Matching subtitles to the video's speech…")
                 InAppPlaybackSession.syncToSpeech(listening)
             }
             dialog.window?.apply {

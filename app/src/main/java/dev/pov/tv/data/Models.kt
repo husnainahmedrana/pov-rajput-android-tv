@@ -47,7 +47,9 @@ data class PlaybackIdentity(
 data class CloudFile(val id: Long, val name: String, val size: Long)
 data class CloudFolder(
     val id: Long, val kind: String, val name: String, val ready: Boolean,
-    val files: List<CloudFile>
+    val files: List<CloudFile>,
+    /** How much of it the service has downloaded (0–100), or -1 when it doesn't say. */
+    val percent: Int = -1
 )
 
 data class DeviceAuth(

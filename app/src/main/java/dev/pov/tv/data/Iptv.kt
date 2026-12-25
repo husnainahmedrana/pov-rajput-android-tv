@@ -61,7 +61,7 @@ internal class IptvAccounts(private val get: (String) -> String, private val put
 
     companion object {
         const val KEY = "iptv.accounts.v1"
-        /** IPTV Live TV switch (Settings → Sources → Link types): "true" when every IPTV source's channels are off. */
+        /** IPTV Live TV switch (Settings → Sources → Links to show): "true" when every IPTV source's channels are off. */
         const val OFF = "iptv.off"
         /**
          * IPTV films and shows switch: "true" when no IPTV source gives film or show links (or its library). Unset, it
@@ -346,7 +346,7 @@ internal class Iptv(
     // ---- The IPTV library: an Xtream source's films and shows to browse, by category ----
 
     private fun libraryAccount(accountId: String): IptvAccount {
-        check(vodOn()) { "IPTV Sources is switched off in Settings → Sources → Link types." }
+        check(vodOn()) { "IPTV Sources is switched off in Settings → Sources → Links to show." }
         return accounts().firstOrNull { it.id == accountId && it.enabled && it.wantsVod } ?: throw IllegalStateException("This IPTV source was removed.")
     }
 

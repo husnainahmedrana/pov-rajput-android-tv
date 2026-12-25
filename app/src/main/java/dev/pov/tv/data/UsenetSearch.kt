@@ -134,19 +134,21 @@ object UsenetSearch {
 
     fun sources(store: SecureStore): List<SourceResolver.IndexerSearch> {
         val providers = try { NewsProviders(store).active() } catch (_: Exception) { emptyList() }
-        if (providers.isEmpty()) return emptyList()
+        // TorBox, Deepbrid and Offcloud play these links without a news provider.
+        val viaNews = UsenetRoute.playsWith(store) == UsenetRoute.NEWS
+        if (providers.isEmpty() && viaNews) return emptyList()
         val config = NewznabIndexers(store)
         val indexers = try { config.load().filter { it.enabled } } catch (_: Exception) { emptyList() }
         if (indexers.isEmpty()) return emptyList()
         // Usenet links are on their way: sign in to the main provider now, so pressing play skips that wait.
-        providers[0].let { main -> try {
+        providers.firstOrNull()?.takeIf { viaNews }?.let { main -> try {
             dev.pov.tv.usenet.WarmConnections.warm(dev.pov.tv.usenet.NntpServer(main.host, main.port, main.tls, main.user, main.password), NewsProviders.warm { store.get(it) })
         } catch (_: Exception) {} }
         refreshHeaders(store)
         val agent = UsenetHeaders.query({ store.get(it) })
         val client = Newznab()
         // The main provider's logo id, when it is one the app has a logo for.
-        val provider = AddonBadges.newsProvider(providers[0].name, providers[0].host).orEmpty()
+        val provider = providers.firstOrNull()?.takeIf { viaNews }?.let { AddonBadges.newsProvider(it.name, it.host) }.orEmpty()
         fun search(indexer: NewznabIndexer, identity: PlaybackIdentity): List<SourceItem> {
             // Out of today's searches (its own limit or the one the indexer reports): skipped like an indexer that is down.
             if (config.exhausted(indexer)) throw IllegalStateException(L10n.tr(R.string.t_x_used_today_s_searches, "%1\$s has used today's searches", indexer.name))
@@ -202,7 +204,7 @@ object UsenetSearch {
 
     /** Whether a name search has anywhere to look: indexers with a news provider to play them, or an Easynews account. */
     fun canSearchByName(store: SecureStore): Boolean =
-        (activeProviders(store).isNotEmpty() && enabledIndexers(store).isNotEmpty()) || Easynews.active(store)
+        ((activeProviders(store).isNotEmpty() || UsenetRoute.playsWith(store) != UsenetRoute.NEWS) && enabledIndexers(store).isNotEmpty()) || Easynews.active(store)
 
     /**
      * Searches every enabled indexer (and the Easynews account, when connected) at once for [query] by name: one page
@@ -236,11 +238,12 @@ object UsenetSearch {
         if (text.isEmpty()) return NameResults(emptyList(), emptyList())
         val providers = activeProviders(store)
         val config = NewznabIndexers(store)
-        val indexers = (if (providers.isEmpty()) emptyList() else enabledIndexers(store))
+        val viaNews = UsenetRoute.playsWith(store) == UsenetRoute.NEWS
+        val indexers = (if (providers.isEmpty() && viaNews) emptyList() else enabledIndexers(store))
             .filter { pages == null || sourceKey(it) in pages }
-        val provider = providers.firstOrNull()?.let { AddonBadges.newsProvider(it.name, it.host) }.orEmpty()
+        val provider = providers.firstOrNull()?.takeIf { viaNews }?.let { AddonBadges.newsProvider(it.name, it.host) }.orEmpty()
         if (indexers.isNotEmpty() && pages == null) {
-            providers[0].let { main -> try {
+            providers.firstOrNull()?.takeIf { viaNews }?.let { main -> try {
                 dev.pov.tv.usenet.WarmConnections.warm(dev.pov.tv.usenet.NntpServer(main.host, main.port, main.tls, main.user, main.password), NewsProviders.warm { store.get(it) })
             } catch (_: Exception) {} }
             refreshHeaders(store)

@@ -69,6 +69,7 @@ internal class TrackFlagIcon(private val icon: Drawable, private val mark: Strin
         fun markFor(language: String?): String {
             val raw = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "und" && it != "zxx" } ?: return ""
             if (raw == SourceLanguages.LATIN_SPANISH.lowercase()) return "LAT"
+            if (dev.pov.tv.data.ExternalSubtitles.brazilian(raw)) return "BR"
             val base = raw.substringBefore('-').substringBefore('_')
             return (if (base.length == 3) iso3[base] ?: base else base).take(3).uppercase()
         }

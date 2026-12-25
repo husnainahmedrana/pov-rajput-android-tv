@@ -111,4 +111,15 @@ class TrailerLanguageTest {
             ]}};</script>"""
         assertEquals(listOf(TrailerLanguage.Result("abcdefghijk", "Tráiler castellano", 125)), TrailerLanguage.results(html))
     }
+
+    @Test fun `a searched trailer must plainly be this title's`() {
+        val dhoom = listOf(r("two", "DHOOM:2 | Official Trailer | Hrithik Roshan"), r("fan", "Dhoom 2004 Movie Trailer"), r("yrf", "Dhoom | Official Trailer | John Abraham"),
+            r("four", "DHOOM 4 Trailer | Concept Trailer"), r("full", "Dhoom | Trailer", seconds = 5800), r("tease", "DHOOM - Teaser"))
+        assertEquals(listOf("fan", "yrf").map { it.padEnd(11, 'x') }, TrailerLanguage.pickNamed(dhoom, "Dhoom", "2004"))
+        val honey = listOf(r("two", "Honey 2 Official Trailer (HD)"), r("boy", "Honey Boy Official Trailer"), r("moon", "Honeymoon Official Trailer"),
+            r("old", "Honey (2010) Official Trailer"), r("ok", "Honey (2003) Official Trailer | Screen Bites"), r("spot", "Honey Movie Trailer 2003 - TV Spot"))
+        assertEquals(listOf("ok".padEnd(11, 'x')), TrailerLanguage.pickNamed(honey, "Honey", "2003"))
+        assertEquals(emptyList<String>(), TrailerLanguage.pickNamed(listOf(r("part", "Dune: Part Two | Official Trailer")), "Dune", "2021"))
+        assertEquals(1, TrailerLanguage.pickNamed(listOf(r("war", "1917 - Official Trailer [HD]")), "1917", "2019").size)
+    }
 }

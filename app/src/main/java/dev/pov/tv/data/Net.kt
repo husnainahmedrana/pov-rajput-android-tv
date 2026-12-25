@@ -25,6 +25,9 @@ class ApiException(
 
 /** Blocking HTTPS client. Call from a worker thread, never the Android main thread. */
 object Net {
+    /** [ApiException.errorKey] when the service took too long to answer. */
+    const val TIMED_OUT = "TIMED_OUT"
+
     fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     /**
@@ -182,7 +185,7 @@ object Net {
         } catch (e: ApiException) {
             throw e
         } catch (_: SocketTimeoutException) {
-            throw ApiException(0, L10n.tr(R.string.t_the_service_request_timed_out_please, "The service request timed out. Please try again."))
+            throw ApiException(0, L10n.tr(R.string.t_the_service_request_timed_out_please, "The service request timed out. Please try again."), TIMED_OUT)
         } catch (_: SSLException) {
             throw ApiException(0, L10n.tr(R.string.t_a_secure_connection_to_the_service, "A secure connection to the service could not be established."))
         } catch (_: IOException) {

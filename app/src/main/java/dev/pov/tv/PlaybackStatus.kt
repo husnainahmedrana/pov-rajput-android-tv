@@ -18,8 +18,47 @@ internal object PlaybackStatus {
     /** A Usenet release's format once it is open ("7z 🔒 · 29 parts", "RAR · 104 parts", "Single file"), for the loading card. */
     @Volatile var format: String? = null
 
-    fun reset(first: String? = null) { stage = first; format = null }
+    /** What is being waited for right now ("Waiting for TorBox…", "Opening the release on Eweka"): shown only once the start is slow. */
+    @Volatile private var detail: String? = null
+    @Volatile private var openedAt = 0L
+    @Volatile private var onCard = false
+    private const val SLOW_MS = 10_000L
+
+    /** An opening card comes up: the wait counts from here, on into the player. */
+    fun opens() { openedAt = android.os.SystemClock.elapsedRealtime(); onCard = true; stage = null }
+    fun reset(first: String? = null) {
+        if (!onCard) openedAt = android.os.SystemClock.elapsedRealtime()
+        onCard = false; stage = first; format = null
+    }
+    /** Shown at once, whatever it is (peer to peer: peers and speed). */
     fun stage(text: String) { stage = text }
+    /** One of the quick steps of opening a link; only a slow start names it. */
+    fun step(text: String?) { detail = text }
+
+    /** The one sentence for a normal start, the same on the opening card and the player's loading screen. */
+    fun preparing(): String = L10n.tr(R.string.tc_preparing_your_video, "Preparing your video…")
+    /** The sentence to show now: [preparing], or after [SLOW_MS] what the wait is for. */
+    fun line(): String = stage?.takeIf { it != preparing() }
+        ?: detail?.takeIf { android.os.SystemClock.elapsedRealtime() - openedAt >= SLOW_MS } ?: preparing()
+
+    /** The first line while a link opens. Peer to peer names its peers; anything else is [preparing], see [waitingFor]. */
+    fun connecting(url: String, service: String?, provider: String?): String = when {
+        // A news-server link reports its own steps.
+        dev.pov.tv.data.UsenetLinks.isNzb(url) -> { detail = null; preparing() }
+        // P2P: the engine on this device fetches from peers; the player updates this with peers and speed.
+        dev.pov.tv.data.P2pEngine.ADDRESS.matches(url) -> L10n.tr(R.string.tc_connecting_to_peers, "Connecting to other peers…")
+        InAppPlaybackSession.isEasynewsWeb(url) -> waitingFor("Easynews Web")
+        else -> waitingFor(service?.let(dev.pov.tv.data.DebridServices::name) ?: provider?.trim()?.takeIf { it.isNotBlank() }?.take(40)
+            ?: L10n.tr(R.string.t_status_video_server, "the video server"))
+    }
+    /** [preparing], with [name] as what a slow start turns out to wait for. */
+    fun waitingFor(name: String): String { detail = L10n.tr(R.string.tc_waiting_for_x, "Waiting for %1\$s…", name); return preparing() }
+
+    /** A cloud service's own progress line: its quick steps read as [preparing], a real wait (caching, unpacking) as itself. */
+    fun quiet(context: Context, line: String): String =
+        if (QUICK.any { context.getString(it) == line }) preparing() else line
+    private val QUICK = listOf(R.string.t_getting_the_nzb, R.string.t_checking_torbox, R.string.t_waiting_for_torbox, R.string.t_sending_it_to_deepbrid,
+        R.string.tc_checking_offcloud, R.string.tc_sending_the_nzb_to_offcloud)
 
     /** The loading card's words for how a release is stored ([dev.pov.tv.usenet.UsenetMedia.Opened.kind]); the lock follows the format. */
     fun usenetFormat(kind: String): String {
@@ -42,6 +81,8 @@ internal class FrameStrip(context: Context, private val accent: Int) : LinearLay
     private val frames = List(FRAMES) { View(context).apply { background = tile(DIM) } }
     private var pulse: ValueAnimator? = null
     private var lit = -1
+    /** Where the travelling pulse is; -1 while filling. */
+    private var pulseAt = -1
 
     init {
         orientation = HORIZONTAL; gravity = Gravity.CENTER
@@ -53,16 +94,19 @@ internal class FrameStrip(context: Context, private val accent: Int) : LinearLay
     /** Nothing to measure yet: a travelling pulse. */
     fun travel() {
         if (pulse != null) return
-        lit = -1
+        lit = -1; pulseAt = -1
         // A float over 0..FRAMES, so the last frame gets its full share of the trip: counting 0..FRAMES-1 in whole
         // numbers reached it only at the turn's last instant, so the pulse seemed to turn back one frame early.
         pulse = ValueAnimator.ofFloat(0f, FRAMES.toFloat()).apply {
             duration = 1_400; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
-            addUpdateListener { animator ->
-                val at = frameAt(animator.animatedValue as Float)
+            addUpdateListener {
+                val at = frameAt(OpeningArtwork.wave(1_400) * FRAMES)
+                // Nothing moved since the last redraw: 24 new backgrounds each time kept the memory cleaner busy.
+                if (at == pulseAt) return@addUpdateListener
+                pulseAt = at
                 frames.forEachIndexed { index, frame ->
                     val distance = kotlin.math.abs(index - at)
-                    frame.background = tile(if (distance == 0) accent else DIM)
+                    paint(frame, if (distance == 0) accent else DIM)
                     frame.alpha = if (distance <= 2) 1f - distance * 0.25f else 1f
                 }
             }
@@ -76,12 +120,14 @@ internal class FrameStrip(context: Context, private val accent: Int) : LinearLay
         val now = filledFrames(percent)
         if (now == lit) return
         lit = now
-        frames.forEachIndexed { index, frame -> frame.alpha = 1f; frame.background = tile(if (index < now) accent else DIM) }
+        frames.forEachIndexed { index, frame -> frame.alpha = 1f; paint(frame, if (index < now) accent else DIM) }
     }
 
     fun stop() { pulse?.cancel(); pulse = null }
 
     override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
+
+    private fun paint(frame: View, color: Int) { (frame.background as GradientDrawable).setColor(color) }
 
     private fun tile(color: Int) = GradientDrawable().apply { cornerRadius = 2 * density; setColor(color) }
 

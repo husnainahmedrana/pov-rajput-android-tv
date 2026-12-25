@@ -11,13 +11,21 @@ object UsenetRoute {
     const val NEWS = ""
     const val TORBOX = "torbox"
     const val DEEPBRID = "deepbrid"
-    val CHOICES = listOf(NEWS, TORBOX, DEEPBRID)
+    /** Offcloud has to fetch every release first (about a minute). */
+    const val OFFCLOUD = "offcloud"
+    val CHOICES = listOf(NEWS, TORBOX, DEEPBRID, OFFCLOUD)
     fun get(store: SecureStore): String = store.get(KEY).takeIf { it in CHOICES } ?: NEWS
+    /** What the links really play with: the chosen service while it is connected; without any news provider, Offcloud when connected. */
+    fun playsWith(store: SecureStore): String {
+        val connected = DebridServices.connected(store); val chosen = get(store)
+        if (chosen != NEWS && chosen in connected) return chosen
+        return if (OFFCLOUD in connected && runCatching { NewsProviders(store).active().isEmpty() }.getOrDefault(false)) OFFCLOUD else NEWS
+    }
     fun set(store: SecureStore, value: String) { require(value in CHOICES); store.put(KEY, value) }
 }
 
 /**
- * TorBox Usenet (experimental, TorBox Pro): Usenet links from the viewer's indexers play from TorBox's servers instead
+ * TorBox Usenet (TorBox Pro): Usenet links from the viewer's indexers play from TorBox's servers instead
  * of the viewer's news providers. On play, Nabrio fetches the NZB itself (the indexer sees this device and its
  * headers, as for built-in streaming) and asks TorBox whether it has the release; a cached one plays at once, any other
  * is uploaded as a file (never the indexer link, so the API key inside it stays here) and the player waits while

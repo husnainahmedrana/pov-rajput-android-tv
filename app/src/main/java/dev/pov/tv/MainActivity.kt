@@ -131,7 +131,9 @@ class MainActivity : Activity() {
     private val metadataWorker = Executors.newSingleThreadExecutor()
     /** IMDb scores have their own thread: a slow IMDb answer never holds up the cast or other details work. */
     private val imdbWorker = Executors.newSingleThreadExecutor()
-    private val cloudArtwork = mutableMapOf<String, MediaItemData?>()
+    /** The libraries' artwork: found by its own few threads (the cast and other details keep theirs) and remembered. */
+    private val cloudArtWorker = Executors.newFixedThreadPool(3)
+    private val cloudArtwork by lazy { dev.pov.tv.data.CloudArtwork(getSharedPreferences("pov_library_art", MODE_PRIVATE)) }
     private val artworkTrimmer by lazy { ArtworkTrimmer(window.decorView) }
     private val heroArtShown = LruCache<String, Boolean>(24)
     private val heroArtKept = LruCache<String, Bitmap>(HERO_ART_KEPT)
@@ -166,7 +168,9 @@ class MainActivity : Activity() {
         val visibleArtwork: Map<ImageView, android.graphics.drawable.Drawable>,
         // The show page's focused-episode state, saved with the page and restored with it (PR #54).
         val episodeTarget: PlaybackIdentity?, val focusedEpisode: EpisodeData?, val episodeActions: ViewGroup?,
-        val episodeDownTarget: View?, val episodeTabs: View?, val detailsPlayButton: TextView?)
+        val episodeDownTarget: View?, val episodeTabs: View?, val detailsPlayButton: TextView?,
+        /** The title in the panel above a poster grid ([showTitlePanel]); null on pages without one. */
+        val panelItem: MediaItemData? = null)
     private data class NavigationSnapshot(val screen: () -> Unit, val focus: TvFocusSnapshot, val destination: String, val retained: RetainedPage?)
     private var pageSequence = 0
     private val pendingLoads = mutableMapOf<Int, Int>()
@@ -253,6 +257,7 @@ class MainActivity : Activity() {
     private var homeTrailerFocus: View? = null
     private var heroTrailer: HeroTrailerPreview? = null
     private val trailerCatalog = HeroTrailerCatalog()
+    private val addonTrailers = AddonTrailers()
     private fun heroTrailersEnabled() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("enabled", true)
     private fun heroTrailerFillEnabled() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("fill_screen", true)
     private fun heroTrailerHighQuality() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("high_quality", true)
@@ -422,6 +427,9 @@ class MainActivity : Activity() {
         Casting.init(this); Casting.addListener(castChanged)
         // Indexer season searches (Usenet season packs) are kept on disk for a few days, not only while the app runs.
         dev.pov.tv.data.Newznab.diskDir = java.io.File(cacheDir, "season-search")
+        dev.pov.tv.data.IndexerCatalog.dir = cacheDir
+        val screen = java.lang.ref.WeakReference(this)
+        IndexerCatalog.onLate = { screen.get()?.let { it.runOnUiThread { it.indexerMoviesReady() } } }
         if (savedInstanceState == null && !publicPreview && !sourcePreview) showSplash()
         if (!publicPreview) refreshWatched()
         dismissedUpdateVersion = savedInstanceState?.getString(StartupRestore.KEY_DISMISSED_UPDATE)
@@ -728,7 +736,7 @@ class MainActivity : Activity() {
         }
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null); cardGuideHandler.removeCallbacksAndMessages(null)
         guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
-        worker.shutdownNow(); metadataWorker.shutdownNow(); detailsWarmer.shutdownNow(); nearWarmer.shutdownNow(); pingWorker.shutdownNow(); imdbWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        worker.shutdownNow(); metadataWorker.shutdownNow(); detailsWarmer.shutdownNow(); nearWarmer.shutdownNow(); pingWorker.shutdownNow(); imdbWorker.shutdownNow(); cloudArtWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
         clearHeroArt()
         neighbourImages.shutdownNow()
         super.onDestroy()
@@ -881,6 +889,8 @@ class MainActivity : Activity() {
     /** The stream is being opened for another app (Kodi, Just Player…): Back cancels it. */
     private var externalOverlay: ExternalOpeningOverlay? = null
     @Volatile private var externalCancelled = false
+    /** Ends the wait for a debrid service to fetch a Usenet release (Back on its card), with the wait it belongs to. */
+    private var cancelUsenetWait: Pair<Any, () -> Unit>? = null
 
     private val catalogFilters = CatalogFilterMenu()
 
@@ -899,8 +909,9 @@ class MainActivity : Activity() {
             return true
         }
         val back = event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE
+        if (windingDown) return true                                       // the card is up and the player about to open
         externalOverlay?.takeIf { it.showing }?.let { overlay ->
-            if (back && event.action == KeyEvent.ACTION_DOWN) { externalCancelled = true; overlay.dismiss(); externalOverlay = null; swallowBackUp = true }
+            if (back && event.action == KeyEvent.ACTION_DOWN) { externalCancelled = true; cancelUsenetWait?.second?.invoke(); overlay.dismiss(); externalOverlay = null; swallowBackUp = true }
             return true                                                    // nothing else reacts while it opens
         }
         if (swallowBackUp && back && event.action == KeyEvent.ACTION_UP) { swallowBackUp = false; return true }
@@ -1103,7 +1114,7 @@ class MainActivity : Activity() {
         }
         // The flix layout keeps a full-screen living backdrop behind every row.
         shellRoot.addView(heroBackdrop, FrameLayout.LayoutParams(-1, if (flix) -1 else dp(325)))
-        scroller = TvScrollView(this) { !(flix && featurePage) }.apply { isFillViewport = true; isVerticalScrollBarEnabled = false; clipChildren = false; clipToPadding = false }
+        scroller = TvScrollView(this) { !(flix && (featurePage || titlePanelOn && panelBlock(body.findFocus()) != null)) }.apply { isFillViewport = true; isVerticalScrollBarEnabled = false; clipChildren = false; clipToPadding = false }
         val shelves = CullingLinearLayout(this, resources.displayMetrics.heightPixels / 2).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
         body = shelves
         scroller.addView(body)
@@ -1112,6 +1123,7 @@ class MainActivity : Activity() {
             miniFrame?.takeIf { it.isShown && it.getGlobalVisibleRect(rect) }?.let { rect }
         }
         scroller.setOnScrollChangeListener { _, _, y, _, _ ->
+            if (libraryArt.isNotEmpty()) loadLibraryArt()
             linkScroll?.invoke(y)
             // The feature copy stays pinned while rows slide beneath it.
             statusScrim?.alpha = (y / dp(40).toFloat()).coerceIn(0f, 1f)
@@ -1442,7 +1454,8 @@ class MainActivity : Activity() {
         // The posters on screen stay with the page (Home included), so coming back shows them at once instead of loading
         // them all again.
         if (DeviceLayout.tv && (isHome || destination in BROWSE_KEYS) && backStack.isEmpty()) artworkTrimmer.captureVisible(body)
-        else emptyMap(), episodeTarget, focusedEpisode, episodeActions, episodeDownTarget, episodeTabs, detailsPlayButton)
+        else emptyMap(), episodeTarget, focusedEpisode, episodeActions, episodeDownTarget, episodeTabs, detailsPlayButton,
+        panelShown.takeIf { titlePanelOn })
     private fun restorePage(cached: RetainedPage) {
         stopGuidePreview()
         homeTrailerFocus = null
@@ -1450,7 +1463,6 @@ class MainActivity : Activity() {
         featureHandler.removeCallbacksAndMessages(null)
         resetBackdrop()
         backdropDestination = destination
-        statusBubble?.end()
         generation = cached.generation; resolvingGeneration = null; isHome = cached.home; featurePage = cached.feature; flixScrollTarget = -1
         // Frames are counted under the page shown: the retained one's name again (it was "links" after a links page).
         PerfLog.page = perfLabels[cached.generation] ?: if (cached.home) "home" else "other"
@@ -1463,10 +1475,11 @@ class MainActivity : Activity() {
         body.animate().cancel(); body.alpha = 1f; body.translationY = 0f
         body.setPadding(cached.padding[0], cached.padding[1], cached.padding[2], cached.padding[3])
         cached.children.forEach { (it.parent as? ViewGroup)?.removeView(it); body.addView(it) }
+        placeTitlePanel(cached.panelItem != null)
         heroBackdrop.animate().cancel(); heroBackdrop.alpha = 1f; heroBackdrop.scaleX = 1f; heroBackdrop.scaleY = 1f
         heroBackdrop.visibility = cached.heroVisibility; heroBackdrop.layoutParams.height = cached.heroHeight
         if (cached.sources && flix) { sourcesPage = true; sourcesLayers() } else leaveSourcesBackdrop()
-        placeBackdrop(home = cached.feature)
+        placeBackdrop(home = cached.feature || cached.panelItem != null)
         backdropArt.tag = cached.heroAddress; backdropArt.setImageDrawable(cached.heroArt)
         backdropArt.setTag(R.id.pov_backdrop_key, cached.heroKey)
         val requestedKey = cached.heroAddress?.let {
@@ -1487,6 +1500,7 @@ class MainActivity : Activity() {
             }
         }
         heroBackdrop.requestLayout()
+        cached.panelItem?.let(::showPanelTitle)
         featureShown = featureHero()?.getTag(R.id.pov_feature_item) as? MediaItemData
         body.post { refreshHeroTrailer() }
         // A kept Home from before playback: its Continue Watching row catches up now that it is on screen again.
@@ -1516,7 +1530,7 @@ class MainActivity : Activity() {
 
     private fun Int?.orZero() = this ?: 0
     private fun pageRevision() = java.security.MessageDigest.getInstance("SHA-256").digest(
-        listOf(theme.id, wetrakr.accountRevision(), wetrakr.connected().toString(), store.get("offcloud.key"), store.get("torbox.token"), store.get("wetrakr.home_liked_opt_in"), store.get("sources.endpoint"), store.get(SourceProviders.KEY), store.get(TMDB_KEY), store.get(TMDB_REGION), TmdbCatalog.language, store.get(TVDB_KEY), store.get(TVDB_SHOWS), store.get(RESUME_CARDS), store.get(CatalogAddons.KEY), homeRows.revision, PosterServices.active.let { "${it.service}|${it.key}|${it.custom}|${it.profile}|${it.base}" }, posterQuality,
+        listOf(IndexerCatalog.round.toString(), theme.id, wetrakr.accountRevision(), wetrakr.connected().toString(), store.get("offcloud.key"), store.get("torbox.token"), store.get("wetrakr.home_liked_opt_in"), store.get("sources.endpoint"), store.get(SourceProviders.KEY), store.get(TMDB_KEY), store.get(TMDB_REGION), TmdbCatalog.language, store.get(TVDB_KEY), store.get(TVDB_SHOWS), store.get(RESUME_CARDS), store.get(CatalogAddons.KEY), homeRows.revision, PosterServices.active.let { "${it.service}|${it.key}|${it.custom}|${it.profile}|${it.base}" }, posterQuality,
             // Without a tracker, Home and title pages show local progress, so a kept copy is stale once something was watched.
             if (publicPreview || wetrakr.connected()) "" else history.continueRevision()).joinToString("\u0000").toByteArray()
     ).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -1614,7 +1628,6 @@ class MainActivity : Activity() {
         if (!renderingSearch) cancelAutoplayCountdown()
         homeTrailerFocus = null
         heroTrailer?.stop()
-        statusBubble?.end()
         generation = ++pageSequence; resolvingGeneration = null; isHome = false; featurePage = false; pageTrailersOff = false; wantsContentFocus = true; flixScrollTarget = -1
         (body as? CullingLinearLayout)?.shelfClipTop = Int.MIN_VALUE
         neighbourKeys = emptySet()
@@ -1628,6 +1641,7 @@ class MainActivity : Activity() {
         heroBackdrop.animate().cancel(); heroBackdrop.alpha = 1f; heroBackdrop.scaleX = 1f; heroBackdrop.scaleY = 1f
         focusController.reset(); body.removeAllViews(); heroBackdrop.visibility = View.GONE; leaveSourcesBackdrop()
         body.animate().cancel(); body.alpha = 1f; body.translationY = 0f
+        placeTitlePanel(false)
         body.setPadding(0, systemTop + dp(when (theme.layout.navigation) { NavigationPlacement.LEFT_RAIL -> 63; NavigationPlacement.BOTTOM_BAR -> 16; else -> 15 }), 0, contentBottomPadding())
         scroller.scrollTo(0, 0); heroBackdrop.translationY = 0f
         if (title.isNotBlank()) body.addView(text(title, if (DeviceLayout.phone) 24 else 29, ink, true), margin(-1, -2, bottom = 5))
@@ -1813,7 +1827,7 @@ class MainActivity : Activity() {
     private var pendingShelves: List<CatalogApi.HomeShelf>? = null
     /** Saved rows belong to one catalog setup: changing the TMDB key, country or theme starts fresh. */
     private fun shelfRevision() = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), store.get(MdbListLists.LISTS_KEY), store.get(MdbListRatings.KEY).isNotBlank(), homeRows.revision, if (wetrakr.signedIn()) "" else localList.revision).joinToString("\u0000").toByteArray())
+        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), store.get(MdbListLists.LISTS_KEY), store.get(MdbListRatings.KEY).isNotBlank(), homeRows.revision, IndexerCatalog.revision(store), if (wetrakr.signedIn()) "" else localList.revision).joinToString("\u0000").toByteArray())
         .joinToString("") { "%02x".format(it.toInt() and 255) }
 
     private fun cachedContinueWatching(): List<Pair<PlaybackIdentity, Double>>? = try {
@@ -1830,7 +1844,7 @@ class MainActivity : Activity() {
     private fun homeShelves(): List<CatalogApi.HomeShelf> {
         val key = if (publicPreview) "" else store.get(TMDB_KEY)
         val queued = QueuedUpCatalog(this)
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
         try {
             fun ask(list: () -> List<MediaItemData>?) = pool.submit(java.util.concurrent.Callable { runCatching(list).getOrNull() })
             val trending = listOf("movie", "series").associateWith { type -> ask { queued.trending(type) } }
@@ -1841,6 +1855,9 @@ class MainActivity : Activity() {
             // MDBList lists the viewer picked (Settings → Home rows): one cached request each.
             val mdbTasks = if (publicPreview) emptyList() else mdbLists().map { list ->
                 list to pool.submit(java.util.concurrent.Callable { runCatching { mdbListApi.items(list.id) } }) }
+            // The latest movie and show posts on the viewer's indexers. A first round that takes longer shows on the next Home.
+            val postedTasks = if (publicPreview) emptyMap() else homeRows.hidden.let { off -> IndexerCatalog.ALL.filter { it.row !in off } }
+                .associateWith { posted -> ask { posted.items(store, catalog, catalogAddons, 6_000) } }
             // A slow Queued Up must not hold Home back; past this wait its rows use the fallbacks.
             fun answer(task: java.util.concurrent.Future<List<MediaItemData>?>?) =
                 try { task?.get(6, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) { null }?.takeIf { it.isNotEmpty() }
@@ -1855,6 +1872,7 @@ class MainActivity : Activity() {
             // My List saved on this device (no tracker signed in): its own Home row, movable and hideable like the rest.
             fun myListRow() = if (publicPreview || wetrakr.signedIn()) null
                 else localList.items().takeIf { it.isNotEmpty() }?.let { row(ROW_MY_LIST, getString(R.string.t_my_list_nav), "mixed", it) }
+            fun postedRow(posted: IndexerCatalog) = answer(postedTasks[posted])?.let { row(posted.row, indexerCatalogTitle(posted), posted.type, it) }
             fun CatalogApi.HomeShelf?.named(id: String) = this?.copy(id = id)
             if (key.isNotBlank()) {
                 val tmdb = TmdbCatalog(this, key, tmdbRegion())
@@ -1864,7 +1882,7 @@ class MainActivity : Activity() {
                     // Queued Up's lists are English only: in another metadata language each title is translated through TMDB.
                     fun newest(type: String) = answer(latest[type])?.let(tmdb::localizeAll) ?: runCatching { tmdb.discover(type, "", TmdbCatalog.SORT_NEWEST, 1) }.getOrDefault(emptyList())
                     return homeLineup(shelf("Trending Movies Today")?.items.orEmpty(), shelf("Trending Shows Today")?.items.orEmpty(), listOf(myListRow(),
-                        row(ROW_LATEST_MOVIES, LATEST_MOVIES, "movie", newest("movie")), shelf("Now Playing in Cinemas").named(ROW_CINEMAS),
+                        row(ROW_LATEST_MOVIES, LATEST_MOVIES, "movie", newest("movie")), postedRow(IndexerCatalog.MOVIES), postedRow(IndexerCatalog.SHOWS), shelf("Now Playing in Cinemas").named(ROW_CINEMAS),
                         row(ROW_LATEST_SHOWS, LATEST_SHOWS, "series", newest("series")), shelf("Popular Movies").named(ROW_POPULAR_MOVIES),
                         shelf("Popular Shows").named(ROW_POPULAR_SHOWS)) + addonRows())
                 }
@@ -1875,7 +1893,7 @@ class MainActivity : Activity() {
             val newMovies = shelf("New Movies")?.items.orEmpty()
             val newShows = shelf("New Shows")?.items.orEmpty()
             return homeLineup(answer(trending["movie"]) ?: newMovies, answer(trending["series"]) ?: newShows, listOf(myListRow(),
-                row(ROW_LATEST_MOVIES, LATEST_MOVIES, "movie", answer(latest["movie"]) ?: newMovies),
+                row(ROW_LATEST_MOVIES, LATEST_MOVIES, "movie", answer(latest["movie"]) ?: newMovies), postedRow(IndexerCatalog.MOVIES), postedRow(IndexerCatalog.SHOWS),
                 row(ROW_LATEST_SHOWS, LATEST_SHOWS, "series", answer(latest["series"]) ?: newShows),
                 shelf("Featured Movies").named(ROW_FEATURED_MOVIES), shelf("Featured Shows").named(ROW_FEATURED_SHOWS),
                 shelf("Popular Movies").named(ROW_POPULAR_MOVIES), shelf("Popular Shows").named(ROW_POPULAR_SHOWS)) + addonRows())
@@ -1886,6 +1904,9 @@ class MainActivity : Activity() {
         val preferences = getSharedPreferences("pov_home_rows", MODE_PRIVATE)
         HomeRows({ preferences.getString(it, null) }, { key, value -> preferences.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply() })
     }
+    /** The first round outlasted Home's wait. Home takes its row now if the viewer is still at the top, else on the next visit. */
+    private fun indexerMoviesReady() { if (!isFinishing && !isDestroyed && isHome && scroller.scrollY == 0) home() }
+    private fun indexerCatalogTitle(posted: IndexerCatalog) = if (posted == IndexerCatalog.MOVIES) INDEXER_MOVIES else INDEXER_SHOWS
     private val catalogAddons get() = CatalogAddons(store)
     private val mdbListApi by lazy { MdbListLists(this, store) }
     private fun mdbLists(): List<MdbList> = MdbListLists.load(store.get(MdbListLists.LISTS_KEY))
@@ -1904,7 +1925,8 @@ class MainActivity : Activity() {
         val liked = if (likedOnHome()) likedRowsCache().map { HomeRow(it.id, "${it.title} (${it.trackerName})") } else emptyList()
         val charts = if (flix) listOf(HomeRow(ROW_TOP10_MOVIES, getString(R.string.t_top_10_movies)), HomeRow(ROW_TOP10_SHOWS, getString(R.string.t_top_10_shows)))
             else emptyList()
-        return charts + builtIn + addons + liked
+        val posted = if (IndexerCatalog.indexers(store).isEmpty()) emptyList() else IndexerCatalog.ALL.map { HomeRow(it.row, indexerCatalogTitle(it)) }
+        return charts + builtIn.take(1) + posted + builtIn.drop(1) + addons + liked
     }
 
     private fun rowPageable(id: String) = id.isNotBlank() && id != ROW_CINEMAS
@@ -1921,6 +1943,12 @@ class MainActivity : Activity() {
             id.startsWith("latest:") -> QueuedUpCatalog(this).newest(type, "", skip)
                 ?: tmdb?.discover(type, "", TmdbCatalog.SORT_NEWEST, page)
                 ?: if (skip == 0) catalog.newReleases(type) else emptyList()
+            id.startsWith(IndexerCatalog.ROWS) -> if (skip > 0) emptyList() else {
+                val posted = IndexerCatalog.of(id) ?: throw IllegalStateException(getString(R.string.t_this_catalog_was_removed))
+                check(IndexerCatalog.indexers(store).isNotEmpty()) { L10n.tr(R.string.tc_choose_an_indexer_in_settings_usenet_catalog_first, "Choose an indexer in Settings → Usenet Catalog first.") }
+                val found = posted.items(store, catalog, catalogAddons, 60_000) ?: throw IllegalStateException(L10n.tr(R.string.tc_your_indexers_are_still_answering_try_again_in, "Your indexers are still answering. Try again in a moment."))
+                found.ifEmpty { throw IllegalStateException(L10n.tr(R.string.tc_your_indexers_gave_no_recent_titles_that_could, "Your indexers gave no recent titles that could be recognised.")) }
+            }
             id.startsWith("popular:") -> tmdb?.discover(type, "", TmdbCatalog.SORT_POPULAR, page) ?: catalog.popular(type, skip)
             id.startsWith("featured:") -> catalog.discover(type, "", CatalogApi.SORT_FEATURED, skip)
             id.startsWith(MdbListLists.ROW) -> {
@@ -5313,17 +5341,7 @@ class MainActivity : Activity() {
         // Badges on their own line (seven of them fill it); a badge that would not fit whole is left out, never squeezed.
         val metaRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "feature-meta-row" }
         val ratingsLine = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; tag = "feature-ratings" }
-        ratingsLine.addOnLayoutChangeListener { line, _, _, _, _, _, _, _, _ ->
-            val group = line as ViewGroup
-            // Before the page is laid out the line has no width yet: judging then hid every badge for good (the
-            // Movies and Shows pages and details showed none). A badge hidden for room comes back once it fits.
-            if (group.width <= 0) return@addOnLayoutChangeListener
-            (0 until group.childCount).map(group::getChildAt).forEach { badge ->
-                val fits = badge.right <= group.width && badge.width >= badge.measuredWidth
-                val wanted = if (fits) View.VISIBLE else View.INVISIBLE
-                if (badge.visibility != wanted) group.post { badge.visibility = wanted }
-            }
-        }
+        hideBadgesThatDontFit(ratingsLine)
         // A fixed height, kept while empty, so badges arriving never push the synopsis down.
         metaRow.addView(ratingsLine, LinearLayout.LayoutParams(-1, dp(20)).apply { bottomMargin = dp(6) })
         val metaText = text("", 12, Color.WHITE, true).apply { tag = "feature-meta"; maxLines = 1 }
@@ -5631,6 +5649,109 @@ class MainActivity : Activity() {
         }
     }
 
+    private var titlePanel: FrameLayout? = null
+    private var titlePanelOn = false
+    private var panelShown: MediaItemData? = null
+
+    /**
+     * TV: a page of posters (an actor's titles, See all, search results, lists) shows the focused title's name, scores
+     * and synopsis in a panel that stays above the scrolling page, with its picture behind, as Home does (no trailers).
+     */
+    private fun showTitlePanel(first: MediaItemData) {
+        if (titlePanelOn || !flix || !DeviceLayout.tv || featurePage || isHome || sourcesPage || !::shellRoot.isInitialized || !::scroller.isInitialized) return
+        placeTitlePanel(true)
+        body.setPadding(body.paddingLeft, dp(10), body.paddingRight, body.paddingBottom)
+        placeBackdrop(home = true); heroBackdrop.visibility = View.VISIBLE
+        showPanelTitle(first)
+    }
+
+    /** The row of posters [view] is in, on a page with the panel: a line of the grid or a sideways row. */
+    private fun panelBlock(view: View?): View? {
+        var block = view
+        while (block != null && block !== body && block.tag != "media-grid-row" && block !is HorizontalScrollView) block = block.parent as? View
+        return block?.takeIf { it !== body }
+    }
+
+    /** The focused row sits right under the panel, so no row above it shows cut in half; the first one keeps the heading in view. */
+    private fun placePanelRow(view: View): Boolean {
+        val block = panelBlock(view) ?: return false
+        if (scroller.height == 0 || block.height == 0) return false
+        val top = topInBody(block)
+        val room = (scroller.height - block.height - dp(14)).coerceAtLeast(0)
+        // The last row can rise to the panel too.
+        if (body.paddingBottom < room) body.setPadding(body.paddingLeft, body.paddingTop, body.paddingRight, room)
+        // A sideways row keeps its title, just above it.
+        val target = if (top <= room) 0 else top - dp(if (block is HorizontalScrollView) 36 else 12)
+        if (flixScrollTarget == target && homeScroll?.isStarted == true) return true
+        flixScrollTarget = target
+        if (body.isLayoutRequested) body.post { if (titlePanelOn && flixScrollTarget == target) scrollHomeTo(target) } else scrollHomeTo(target)
+        return true
+    }
+
+    /** Makes room for the panel above the page, or gives it back. */
+    private fun placeTitlePanel(on: Boolean) {
+        titlePanelOn = on; panelShown = null
+        // Before the page itself exists there is nothing to make room in.
+        if (!::shellRoot.isInitialized || !::scroller.isInitialized) return
+        if (on && titlePanel?.parent !== shellRoot) {
+            val panel = FrameLayout(this).apply { tag = "title-panel" }
+            val copy = column().apply { tag = "feature-copy" }
+            // renderFeature finds the logo by position: first.
+            copy.addView(FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START; visibility = View.GONE }, margin(300, 50))
+            copy.addView(text("", PANEL_TITLE_SP, ink, true).apply {
+                tag = "feature-title"; typeface = Typeface.create(theme.layout.titleTypeface, Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.BOTTOM
+            }, margin(-1, 50))
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; tag = "feature-ratings" }
+            hideBadgesThatDontFit(line)
+            line.addView(text("", 12, Color.WHITE, true).apply { tag = "feature-meta"; maxLines = 1 }, LinearLayout.LayoutParams(-2, -2))
+            copy.addView(line, margin(-1, 20, top = 9))
+            copy.addView(text("", 13, 0xFFE6E6E6.toInt()).apply {
+                tag = "feature-description"; setLineSpacing(dp(2).toFloat(), 1f); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
+                setShadowLayer(dp(4).toFloat(), 0f, 0f, 0xB0000000.toInt())
+            }, margin(-1, -2, top = 8))
+            panel.addView(copy, FrameLayout.LayoutParams(dp(520), -2).apply { topMargin = dp(24) })
+            shellRoot.addView(panel, shellRoot.indexOfChild(scroller), FrameLayout.LayoutParams(-1, dp(TITLE_PANEL_DP)).apply {
+                leftMargin = dp(theme.layout.railWidthDp + theme.layout.contentInsetDp); rightMargin = dp(theme.layout.contentInsetDp)
+                topMargin = dp(theme.layout.headerHeightDp)
+            })
+            titlePanel = panel
+        }
+        titlePanel?.visibility = if (on) View.VISIBLE else View.GONE
+        val params = scroller.layoutParams as? FrameLayout.LayoutParams ?: return
+        val top = dp(theme.layout.headerHeightDp + if (on) TITLE_PANEL_DP else 0)
+        if (params.topMargin != top) { params.topMargin = top; scroller.layoutParams = params }
+        // The page draws past its own edges (focused posters grow): cut it only where the panel begins.
+        scroller.clipBounds = if (on) android.graphics.Rect(-20_000, 0, 20_000, 20_000) else null
+    }
+
+    private fun showPanelTitle(raw: MediaItemData) {
+        val panel = titlePanel ?: return
+        val item = iptvFeatureItem(raw)
+        if (!titlePanelOn || isDestroyed || item == panelShown) return
+        panelShown = item
+        renderFeature(panel, item)
+        panel.findViewWithTag<TextView>("feature-title").setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(PANEL_TITLE_SP).toFloat())
+        val address = backdropFor(item)
+        if (address.isBlank() || backdropArt.tag == address) return
+        image(backdropArt, address, keep = true, feature = true) { loaded ->
+            if (!loaded && titlePanelOn && panelShown == item && item.poster.startsWith("https://")) image(backdropArt, item.poster, keep = true, feature = true)
+        }
+    }
+
+    /** Hides a rating badge that would not fit its line whole. */
+    private fun hideBadgesThatDontFit(ratingsLine: LinearLayout) = ratingsLine.addOnLayoutChangeListener { line, _, _, _, _, _, _, _, _ ->
+        val group = line as ViewGroup
+        // Before the page is laid out the line has no width yet: judging then hid every badge for good (the
+        // Movies and Shows pages and details showed none). A badge hidden for room comes back once it fits.
+        if (group.width <= 0) return@addOnLayoutChangeListener
+        (0 until group.childCount).map(group::getChildAt).forEach { badge ->
+            val fits = badge.right <= group.width && badge.width >= badge.measuredWidth
+            val wanted = if (fits) View.VISIBLE else View.INVISIBLE
+            if (badge.visibility != wanted) group.post { badge.visibility = wanted }
+        }
+    }
+
     /** Details looked up ahead for cards that came without a synopsis (tracker rows, lists), so the banner has it at once. */
     private val detailsWarmer = Executors.newFixedThreadPool(3)
     /** The focused card's neighbours and the banner's own lookup: never queued behind the rows' bulk warming. */
@@ -5713,6 +5834,14 @@ class MainActivity : Activity() {
     private fun scheduleFeature(item: MediaItemData, card: View) {
         prefetchDetails(item)
         warmNear(card)
+        if (titlePanelOn) {
+            // After a short rest on a poster, so passing over titles doesn't redraw the panel for each of them.
+            featureHandler.removeCallbacksAndMessages(null)
+            featureHandler.postDelayed({ showPanelTitle(item) }, PANEL_AFTER_FOCUS_MS)
+            // Focus that didn't come through the remote's own moves (titles added by a later page) is placed as well.
+            card.post { if (titlePanelOn && card.hasFocus()) placePanelRow(card) }
+            return
+        }
         if (!flix || !featurePage) return
         heroTrailer?.stop()
         homeTrailerFocus = card
@@ -5792,12 +5921,44 @@ class MainActivity : Activity() {
         if (heroTrailer == null) heroTrailer = HeroTrailerPreview(this, heroBackdrop, worker, ::heroTrailerVideos, ::trailerArea, ::trailerPermitted, bg, ::heroTrailerSoundEnabled, ::onHeroTrailerPlaying, ::heroTrailerFillEnabled, ::heroTrailerHighQuality,
             { item -> TrailerLanguage.get(this).takeIf { it.isNotEmpty() }?.let { TrailerLanguage.searched(item, it) }.orEmpty() },
             { TrailerLanguage.get(this) },
+            ::youtubeTrailers,
+            { addonTrailerQuality().height },
             { if (DeviceLayout.phone && featurePage) featureMove?.invoke(1) })
         heroTrailer?.select(item)
     }
 
-    /** Hero trailers: Cinemeta's for films and shows, Kitsu's own for anime (which has no IMDb id there). */
-    private fun heroTrailerVideos(item: MediaItemData): List<String> =
+    /** Settings → Trailers → Trailers from add-ons: off, only YouTube's are used and the saved add-on stays. */
+    private fun addonTrailersEnabled() = getSharedPreferences("pov_hero_trailers", 0).getBoolean("addons", true)
+
+    private fun addonTrailerQuality() = getSharedPreferences("pov_hero_trailers", 0).getString("addon_quality", null)
+        .let { saved -> AddonTrailers.Quality.entries.firstOrNull { it.id == saved } ?: AddonTrailers.Quality.FULL_HD }
+    private fun addonTrailerQualityLabel(quality: AddonTrailers.Quality) = getString(when (quality) {
+        AddonTrailers.Quality.SMOOTH -> R.string.t_addon_trailer_720
+        AddonTrailers.Quality.FULL_HD -> R.string.t_addon_trailer_1080
+        AddonTrailers.Quality.ORIGINAL -> R.string.t_addon_trailer_original
+    })
+
+    /** Add-ons that may send trailers of their own: the trailer add-on, the search and details one, the catalog ones. */
+    private fun trailerAddons(): List<String> = (listOfNotNull(store.get(AddonTrailers.KEY).takeIf { it.isNotBlank() }, metadataSource?.takeIf { it.details }?.address) +
+        catalogAddons.load().map { it.address }.filter { IptvAccounts.idOf(it) == null }).distinct()
+
+    /** The viewer's add-ons first (direct videos), YouTube's trailers after them. */
+    private fun heroTrailerVideos(item: MediaItemData): List<String> {
+        val direct = if (!addonTrailersEnabled()) emptyList() else runCatching { addonTrailers.videos(item, trailerAddons()) }.getOrDefault(emptyList())
+        val language = TrailerLanguage.get(this)
+        if (direct.isEmpty()) return youtubeTrailers(item)
+        // YouTube's are waited for only when a language is wanted that the add-on's aren't known to be in; else they are
+        // looked up if none of the add-on's plays (youtubeTrailers again, as the fallback).
+        val wanted = language.substringBefore('-').lowercase()
+        val others = if (wanted.isEmpty() || direct.any { it.language == wanted }) emptyList() else runCatching { youtubeTrailers(item) }.getOrDefault(emptyList())
+        return AddonTrailers.order(direct, others, language, addonTrailerQuality())
+    }
+
+    /** YouTube trailers: Cinemeta's for films and shows, Kitsu's own for anime (which has no IMDb id there). */
+    private fun youtubeTrailers(item: MediaItemData): List<String> =
+        // Nothing listed anywhere (many older films): YouTube's search, with strict checks. Not for anime cards, which have no year or IMDb title here.
+        listedTrailers(item).ifEmpty { if (item.imdbId.startsWith(KITSU_ITEM)) emptyList() else runCatching { TrailerLanguage.searchAny(item) }.getOrDefault(emptyList()) }
+    private fun listedTrailers(item: MediaItemData): List<String> =
         if (item.imdbId.startsWith(KITSU_ITEM)) listOfNotNull(animeFeatures[item.imdbId]?.youtubeId?.takeIf { it.isNotBlank() })
         else {
             // Settings → Trailers → Trailer language: that language's trailers first, the English one after them.
@@ -5870,6 +6031,7 @@ class MainActivity : Activity() {
 
     /** Flix home: focused shelves rise to a fixed line beneath the pinned feature copy. */
     private fun placeFlixRow(view: View): Boolean {
+        if (titlePanelOn) return placePanelRow(view)
         if (!flix || !featurePage) return false
         val hero = featureHero() ?: return false
         val actions = hero.findViewWithTag<View>("feature-actions")
@@ -6274,6 +6436,7 @@ class MainActivity : Activity() {
         "Popular Movies" -> getString(R.string.t_popular_movies); "Popular Shows" -> getString(R.string.t_popular_shows)
         "Trending Movies Today" -> getString(R.string.t_trending_movies_today); "Trending Shows Today" -> getString(R.string.t_trending_shows_today)
         "Now Playing in Cinemas" -> getString(R.string.t_now_playing_in_cinemas)
+        INDEXER_MOVIES -> getString(R.string.t_nl_new_movies_on_your_indexers); INDEXER_SHOWS -> getString(R.string.t_nl_new_shows_on_your_indexers)
         else -> title
     }
 
@@ -6362,6 +6525,13 @@ class MainActivity : Activity() {
      */
     private fun openAddonLink(launch: Intent) {
         if (publicPreview || !::store.isInitialized) return
+        // A shared link that isn't an add-on is a hoster link.
+        if (launch.action == Intent.ACTION_SEND) dev.pov.tv.data.HosterLinks.find(launch.getStringExtra(Intent.EXTRA_TEXT))
+            .takeIf { links -> links.isNotEmpty() && links.none { "manifest.json" in it || "/configure" in it } }?.let { links ->
+                intent = Intent(this, MainActivity::class.java)
+                hosterLinkDialog(links.joinToString(" "))
+                return
+            }
         val link = AddonLinks.from(launch.action, launch.data?.toString(), launch.getStringExtra(Intent.EXTRA_TEXT)) ?: run {
             if (launch.action == Intent.ACTION_SEND) toast(getString(R.string.t_that_isn_t_an_add_on))
             return
@@ -6386,6 +6556,8 @@ class MainActivity : Activity() {
         // The logos it played with (an add-on's, or Usenet's provider and indexer) come back with it.
         playingAddon = link.addon.ifBlank { null }
         playingOrigin = link.origin
+        // Left in TorBox's 1080p: it goes on in 1080p (and in the original when that was chosen over the setting).
+        playingQuality = link.quality
         // The loading card names the add-on the link came from ("Connecting to Torrentio"), as when it is picked from the list.
         playingProvider = MediaFlowProxy.Origin.decode(link.origin).provider.takeIf { it.isNotBlank() }?.let { id ->
             runCatching { SourceProviders(store).load() }.getOrDefault(emptyList()).firstOrNull { it.id == id }?.name
@@ -6394,13 +6566,15 @@ class MainActivity : Activity() {
         if (dev.pov.tv.data.P2pEngine.ADDRESS.matches(link.url)) {
             if (!dev.pov.tv.data.P2p.enabled(store) || !dev.pov.tv.data.P2pEngine.available()) { cachedPlayback = null; navigate { showSources(identity) }; return }
             val request = generation
-            val progress = statusBubble("Connecting to the swarm…")
+            val wait = OpeningCard(request, identity.title, identity.imdbId)
+            wait.show(getString(R.string.tc_connecting_to_peers), -1)
             worker.execute {
                 val fresh = runCatching { dev.pov.tv.data.P2pEngine.reopen(link.url, dev.pov.tv.data.P2p.cacheMb(store)) }
                 runOnUiThread {
-                    progress.end()
-                    if (request != generation || isFinishing || isDestroyed) return@runOnUiThread
+                    if (wait.gone.get()) { cachedPlayback = null; return@runOnUiThread }
                     val url = fresh.getOrNull()
+                    wait.close(if (url != null && request == generation) 900 else 0)
+                    if (request != generation || isFinishing || isDestroyed) return@runOnUiThread
                     if (url != null) play(url, identity.title, identity, link.key, link.service, resumeImmediately = true, headers = link.headers)
                     else {
                         cachedPlayback = null
@@ -7589,6 +7763,14 @@ class MainActivity : Activity() {
         private const val PHONE_HOME_TRAILERS = false
         /** Phone Home: the pinned banner strip's height, as a share of the full banner. */
         private const val PHONE_SLIM_BANNER = 0.42f
+        private const val TITLE_PANEL_DP = 184; private const val PANEL_TITLE_SP = 28; private const val PANEL_AFTER_FOCUS_MS = 200L
+        private const val SOURCE_SCRAPERS = "scrapers"
+        private const val SOURCE_HOSTERS = "hosters"
+        private const val SOURCE_P2P = "p2p"
+        private const val SOURCE_SEARCH = "search"
+        private const val SOURCE_LINKS = "links"
+        private const val USENET_PROVIDERS = "providers"; private const val USENET_INDEXERS = "indexers"; private const val USENET_STREAMING = "streaming"
+        private const val USENET_SEARCH = "search"; private const val USENET_ADVANCED = "advanced"
         private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 400; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val RENDER_GAP_MS = 250L; const val ROWS_AHEAD = 20; const val MIN_ROWS = 14; const val ROW_BUDGET_MS = 6L; const val ROWS_PLANNED = 40; const val ROWS_FIRST = 8; const val LINK_PLAN_PRIORITY = 2; const val ROWS_PER_LOGO = 24; const val SWITCH_BUDGET_MS = 12L; const val FOLLOW_TOP_QUIET_MS = 1_500L; const val LOGO_KEY_MS = 600L; const val HOME_ROWS_AT_ONCE = 3; const val INSTANT_LINKS = "instant"; const val KIND_DEBRID = "kind:debrid"; const val KIND_DIRECT = "kind:direct"; const val KIND_USENET = "kind:usenet"; const val KIND_P2P = "kind:p2p"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
@@ -7654,6 +7836,7 @@ class MainActivity : Activity() {
         /** Home row ids (Settings → Home rows order and "See all" paging); never rename, saved orders refer to them. */
         const val ROW_TOP10_MOVIES = "top10:movie"; const val ROW_TOP10_SHOWS = "top10:series"; val TOP10_ROWS = setOf(ROW_TOP10_MOVIES, ROW_TOP10_SHOWS)
         const val ROW_MY_LIST = "mylist"; const val ROW_LATEST_MOVIES = "latest:movie"; const val ROW_LATEST_SHOWS = "latest:series"; const val ROW_CINEMAS = "tmdb:now_playing"
+        const val INDEXER_MOVIES = "New movies on your indexers"; const val INDEXER_SHOWS = "New shows on your indexers"
         const val ROW_POPULAR_MOVIES = "popular:movie"; const val ROW_POPULAR_SHOWS = "popular:series"
         const val ROW_FEATURED_MOVIES = "featured:movie"; const val ROW_FEATURED_SHOWS = "featured:series"
         const val RESUME_CARD_WIDTH = 300; const val RESUME_CARDS = "home.resume_cards"; const val UP_NEXT_HOME = "home.up_next"
@@ -7826,6 +8009,7 @@ class MainActivity : Activity() {
         // A title only its add-on knows opens the add-on's own page (its details, episodes and links).
         if (AddonContent.isItem(item.imdbId)) { if (!openIptvTitle(item)) addonTitlePage(item); return }
         current = { detailsFor(item, episode) }
+        dev.pov.tv.data.AddonWarmup.run({ dev.pov.tv.data.SourceProviders(store).load() })
         PerfLog.mark("title"); PerfLog.mark("title-art")
         fun render(id: Int, result: MediaItemData) {
             PerfLog.page = "title"; perfLabels[generation] = "title"
@@ -8313,7 +8497,7 @@ class MainActivity : Activity() {
     /** Lays out the genres now; returns the keywords and About fetch for the caller to start once the cast is in. */
     private fun detailsDiscovery(id: Int, item: MediaItemData): () -> Unit {
         val key = if (publicPreview) "" else store.get(TMDB_KEY)
-        val host = column().apply { tag = "details-discovery" }
+        val host = column().apply { tag = "details-discovery"; clipChildren = false }
         body.addView(host, margin(-1, -2, bottom = 16))
         val available = if (key.isNotBlank()) TmdbCatalog.discoverGenres(item.type).keys else CatalogApi.discoverGenres(item.type)
         val genres = item.genres.distinct().mapNotNull { genre ->
@@ -8326,6 +8510,8 @@ class MainActivity : Activity() {
             val filter = aliases.firstNotNullOfOrNull { alias -> available.firstOrNull { it.equals(alias, true) } } ?: return@mapNotNull null
             genre to { navigate { catalogPage(item.type, genre = filter, sort = if (key.isNotBlank()) TmdbCatalog.SORT_POPULAR else CatalogApi.SORT_POPULAR) } }
         }
+        val series = column().apply { tag = "details-collection"; clipChildren = false }
+        host.addView(series)
         if (genres.isNotEmpty()) {
             host.addView(text(getString(R.string.t_genres), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 8))
             topicChips(host, genres, "genre")
@@ -8366,7 +8552,9 @@ class MainActivity : Activity() {
                 topics.addView(text(getString(R.string.t_via_justwatch), 11, muted), margin(-1, -2, top = 6))
             }
         }
-        if (key.isBlank() || !item.imdbId.matches(Regex("tt\\d{5,12}"))) return {}
+        if (!item.imdbId.matches(Regex("tt\\d{5,12}"))) return {}
+        // Without a TMDB key a film's series still shows, from Wikidata (as the cast does).
+        if (key.isBlank()) return { if (!publicPreview) collectionRow(id, item, 0, series) }
         var started = false
         return start@{
             if (started) return@start
@@ -8375,14 +8563,59 @@ class MainActivity : Activity() {
             // A full result cached by the Similar titles page already holds the keywords.
             val cached = (discoveryCache.get(fullKey) ?: discoveryCache.get(cacheKey))
                 ?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 6 * 60 * 60_000L }
-            if (cached != null) renderExtra(cached.value) else worker.execute {
+            if (cached != null) { renderExtra(cached.value); collectionRow(id, item, cached.value.collectionId, series) } else worker.execute {
                 val extra = runCatching { TmdbCatalog(this, key, region).detailExtras(item.imdbId, item.type, withSimilar = false) }.getOrNull()
                 runOnUiThread {
                     if (!isDestroyed && id == generation && host.isAttachedToWindow && extra != null) {
                         discoveryCache.put(cacheKey, TimedDetails(extra)); renderExtra(extra)
+                        collectionRow(id, item, extra.collectionId, series)
                     }
                 }
             }
+        }
+    }
+
+    private val collectionCache = LruCache<String, TmdbCatalog.MovieCollection>(20)
+
+    /** Under the cast: the film series [item] belongs to, in release order, starting at this film. Added once it is known. */
+    private fun collectionRow(id: Int, item: MediaItemData, collectionId: Long, host: LinearLayout) {
+        val key = store.get(TMDB_KEY)
+        if (item.type != "movie" || (key.isNotBlank() && collectionId <= 0)) return
+        val cacheKey = if (key.isBlank()) item.imdbId else "tmdb:$collectionId"
+        fun show(found: TmdbCatalog.MovieCollection) {
+            if (isDestroyed || id != generation || !host.isAttachedToWindow || host.childCount > 0) return
+            host.addView(text(found.name, theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
+            val row = horizontalRow(host)
+            var here: View? = null
+            found.items.forEach { film ->
+                val own = film.imdbId == item.imdbId
+                val date = found.dates[film.imdbId].orEmpty()
+                val out = date.isNotEmpty() && !EpisodePresentation.future(date)
+                val caption = when {
+                    own -> listOf(film.year, getString(R.string.t_this_movie)).filter(String::isNotBlank).joinToString(" · ")
+                    out || date.isEmpty() -> film.year
+                    else -> EpisodePresentation.shortAirDate(runCatching { java.time.LocalDate.parse(date) }.getOrNull())
+                }
+                // This film's own card leads back up to its buttons instead of opening the page again.
+                val card = tile(film, caption = caption) { if (own) { scroller.smoothScrollTo(0, 0); if (DeviceLayout.tv) detailsPlayButton?.requestFocus() } else navigate { details(film) } }
+                card.tag = "collection:${film.imdbId}"
+                if (own) here = card
+                row.addView(card, margin(cardWidth(), theme.layout.cardHeightDp, right = theme.layout.cardGapDp))
+            }
+            // Focus already further down the page (genres, crew): the page moves with it instead of jumping.
+            val below = (host.parent as? View)?.hasFocus() == true
+            host.post {
+                if (id != generation) return@post
+                if (below) scroller.scrollBy(0, host.height)
+                here?.let { card -> (row.parent as? HorizontalScrollView)?.scrollTo((card.left - row.paddingLeft).coerceAtLeast(0), 0) }
+            }
+        }
+        collectionCache.get(cacheKey)?.let { show(it); return }
+        val region = tmdbRegion(); val unnamed = getString(R.string.t_film_series)
+        worker.execute {
+            val found = runCatching { if (key.isBlank()) dev.pov.tv.data.FreeCollections().of(item.imdbId, unnamed) else TmdbCatalog(this, key, region).collection(collectionId) }
+                .onFailure { dev.pov.tv.DiagLog.i("PovCollection", "${item.imdbId}: ${it.javaClass.simpleName}: ${it.message?.take(120)}") }.getOrNull() ?: return@execute
+            runOnUiThread { collectionCache.put(cacheKey, found); show(found) }
         }
     }
 
@@ -8728,6 +8961,7 @@ class MainActivity : Activity() {
             // The rows show the most popular; See all loads the actor's whole list.
             if (flix && DeviceLayout.phone) personColumns(member, result.movies, result.shows)
             else {
+                (result.movies.firstOrNull() ?: result.shows.firstOrNull())?.let(::showTitlePanel)
                 mediaRow(getString(R.string.t_movies), result.movies) { navigate { personGrid(member, "movie") } }
                 mediaRow(getString(R.string.t_shows), result.shows) { navigate { personGrid(member, "series") } }
             }
@@ -9196,6 +9430,7 @@ class MainActivity : Activity() {
         }
         current = { showSources(identity, manual) }
         onLinksPage = true; updateCastButton()
+        OpeningArtwork.preload(this, identity.imdbId)
         val suffix = if (identity.type == "series") "  ·  S${identity.season} E${identity.episode}" else ""
         val connected = DebridServices.connected(store)
         val order = connected.joinToString(" → ") { DebridServices.name(it) }
@@ -9239,9 +9474,11 @@ class MainActivity : Activity() {
         val untilBest = until == SourceSearchPreferences.UNTIL_BEST || until == SourceSearchPreferences.UNTIL_EITHER
         worker.execute {
             try {
+                TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
                 val result = resolver.search(identity, limit, timing = { provider, ms -> preferences.record(provider.id, ms) },
                     ownLimitMs = { id -> preferences.ownLimit(id).takeIf { it > 0 }?.let { it * 1000L } }, usable = { usableLinks(it, identity) }) { step ->
                     runOnUiThread { if (!isDestroyed) { search.take(step); scheduleRender(search) } }
+                    checkTorBoxEarly(search, step.items)
                     val full = untilBest && !step.finished && bestPerQualityFull(step.items, identity)
                     if (full) search.bestFull = true
                     full || (stopAfter > 0 && !step.finished && goodLinkCount(step.items, identity) >= stopAfter)
@@ -9249,6 +9486,7 @@ class MainActivity : Activity() {
                 runCatching { details?.get(1_500, java.util.concurrent.TimeUnit.MILLISECONDS) }
                 // TorBox Usenet: the links TorBox can be asked about without a grab get their CACHED badge.
                 runCatching { TorBoxUsenetPlayback.checkKnown(result.items.map { it.directUrl }, torbox, cacheDir) }
+                runCatching { TorBoxUsenetPlayback.checkOffcloud(result.items.map { it.directUrl }, store, cacheDir) }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     search.items = search.withPinned(result.items); search.unavailable = result.unavailableProviders; search.late = result.lateProviders
@@ -9284,12 +9522,14 @@ class MainActivity : Activity() {
         val preferences = SourceSearchPreferences(this)
         val missing = search.unavailable
         worker.execute {
+            TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
             val result = runCatching { resolver.search(search.identity, preferences.timeLimitSeconds * 1000L, timing = { provider, ms -> preferences.record(provider.id, ms) },
                 ownLimitMs = { id -> preferences.ownLimit(id).takeIf { it > 0 }?.let { it * 1000L } }, onlyKinds = kinds) { step ->
                 runOnUiThread { if (!isDestroyed && !search.finished) { search.take(step); scheduleRender(search) } }
                 false
             } }
             runCatching { TorBoxUsenetPlayback.checkKnown(result.getOrNull()?.items.orEmpty().map { it.directUrl }, torbox, cacheDir) }
+            runCatching { TorBoxUsenetPlayback.checkOffcloud(result.getOrNull()?.items.orEmpty().map { it.directUrl }, store, cacheDir) }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 result.onSuccess { search.items = search.withPinned(it.items); search.unavailable = (missing + it.unavailableProviders).distinct(); search.late = it.lateProviders }
@@ -9309,6 +9549,8 @@ class MainActivity : Activity() {
         /** Rows already worked out for this search's links (used on the worker only). */
         val rowCache = HashMap<SourceItem, LinkRowData>()
         val memo = LinkMemo()
+        /** Usenet links whose TorBox cache was already asked about ([checkTorBoxEarly]). */
+        val torboxAsked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
         var items: List<SourceItem> = emptyList(); var unavailable: List<String> = emptyList(); var late: List<String> = emptyList(); var stoppedEarly = false
         var answered = 0; var total = 0; var waiting: List<String> = emptyList(); var finished = false
         var autoplay = SourceSearchPreferences.OFF; var countdownSeconds = SourceSearchPreferences.COUNTDOWN_SECONDS
@@ -9367,6 +9609,20 @@ class MainActivity : Activity() {
 
     /** A link was picked: whatever the search still finds, it no longer auto-plays one. */
     private fun pickedFromSearch() { activeSearch?.takeIf { it.generation == generation }?.autoplayDone = true }
+
+    /**
+     * TorBox Usenet: the CACHED badges of links that just arrived, without waiting for the slowest add-on to end the
+     * search. Beside the search, each link asked about once; the check at the end of the search covers what fails here.
+     */
+    private fun checkTorBoxEarly(search: LinkSearch, items: List<SourceItem>) {
+        if (!TorBoxUsenetPlayback.active) return
+        val fresh = items.map { it.directUrl }.filter { dev.pov.tv.data.UsenetLinks.isNzb(it) && search.torboxAsked.add(it) }
+        if (fresh.isEmpty()) return
+        Thread({
+            if (runCatching { TorBoxUsenetPlayback.checkKnown(fresh, torbox, cacheDir) }.getOrDefault(false))
+                runOnUiThread { if (!isDestroyed) scheduleRender(search) }
+        }, "torbox-badges").apply { isDaemon = true }.start()
+    }
 
     /** Re-renders at most about twice a second while add-ons keep answering, keeping focus on the same link. */
     private fun scheduleRender(search: LinkSearch) {
@@ -9818,7 +10074,7 @@ class MainActivity : Activity() {
         fun cantSeekOnce(source: SourceItem) = remember("seek", source) { cantSeek(source) }
         fun lowQuality(source: SourceItem) = remember("low", source) { LowQualityReleases.matches(source) }
         val filtered = (if (directOnly) sources.filter { it.directUrl.isNotEmpty() } else sources)
-            .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
+            .let { all -> if (hideUncached) all.filter { playsAtOnce(it) || viaOffcloud(it) } else all }
             .let { all -> if (hideUnseekable()) all.filterNot(::cantSeekOnce) else all }
             .let { all -> if (hideLow) all.filterNot(::lowQuality) else all }
             // Season packs switched off: add-on pack links go too (indexers already leave them out).
@@ -9886,7 +10142,9 @@ class MainActivity : Activity() {
         fun rowOf(source: SourceItem): LinkRowData {
             val isLast = source === lastMatch?.first
             val seeders = if (p2pOn || source.addon == AddonBadges.PLUNDER) dev.pov.tv.data.P2p.seeders(source) else null
-            val context = (rowContext * 31 + isLast.hashCode()) * 31 + (seeders ?: -1)
+            // A release found ready in Offcloud or TorBox meanwhile changes its badge and logo.
+            val offcloud = if (TorBoxUsenetPlayback.offcloud) (if (TorBoxUsenetPlayback.inOffcloud(source.directUrl)) 2 else 1) else if (TorBoxUsenetPlayback.isCached(source.directUrl)) 3 else 0
+            val context = ((rowContext * 31 + isLast.hashCode()) * 31 + (seeders ?: -1)) * 31 + offcloud
             // The same link (a new copy of it): its row as worked out before, holding this copy.
             synchronized(rowCache ?: this) { rowCache?.get(source) }?.takeIf { it.context == context }?.let { return if (it.source === source) it else it.copy(source = source) }
             val key = keyOf(source)
@@ -9963,13 +10221,13 @@ class MainActivity : Activity() {
         // No Easynews links (yet): no logo, as for any service with nothing to show.
         if (Easynews.active(store)) ordered.count { Easynews.isHost(it.directUrl) }.takeIf { it > 0 }?.let { count(PlaybackDebrid.EASYNEWS, "$it", getString(R.string.t_x_easynews_links, it)) }
         // TV: how many play at once (cached, Usenet, direct), beside the total; choosing it shows only those.
-        if (DeviceLayout.tv) ordered.count(::playsAtOnce).takeIf { it > 0 }?.let { chips.add(0, LinkChip(INSTANT_LINKS, "$it instant", "$it links play at once", true)) }
+        if (DeviceLayout.tv) ordered.count(::surelyInstant).takeIf { it > 0 }?.let { chips.add(0, LinkChip(INSTANT_LINKS, "$it instant", "$it links play at once", true)) }
         // TV: the kinds of link beside the title (Debrid, Direct, Usenet), each a filter like the logos.
         if (DeviceLayout.tv) {
             val kindCounts = ordered.groupingBy(::linkKind).eachCount()
             listOf(KIND_DEBRID to "Debrid", KIND_DIRECT to "Direct", KIND_USENET to "Usenet").mapNotNull { (key, name) ->
                 kindCounts[key]?.takeIf { it > 0 }?.let { LinkChip(key, "$it", "$it $name links", true) }
-            }.forEachIndexed { index, chip -> chips.add(index + 1, chip) }
+            }.let { kinds -> addAfterFirst(chips, kinds) { it.key == INSTANT_LINKS } }
         }
         // P2P: every torrent that can stream from peers, also ones cached on a debrid (the viewer may want P2P for it).
         if (p2pOn) ordered.count(dev.pov.tv.data.P2p::playable).takeIf { it > 0 }?.let {
@@ -9980,7 +10238,7 @@ class MainActivity : Activity() {
         // Add-ons with their own logo show their count when they returned links (scrapers' logos stay on their links only).
         // Each link's add-on is looked up once (the lookup matches its name), not once per logo.
         val addonCounts = ordered.groupingBy(PlaybackDebrid::addon).eachCount()
-        listOf(PlaybackDebrid.AIOSTREAMS to "AIOStreams", PlaybackDebrid.PENGUPLAY to getString(R.string.t_penguplay), PlaybackDebrid.CNCVERSE to "CNCVerse", AddonBadges.IPTV to "IPTV", PlaybackDebrid.PLAVIO to getString(R.string.t_plaviohd), AddonBadges.ALTMOUNT to getString(R.string.t_altmount), AddonBadges.STREAMNZB to getString(R.string.t_streamnzb), AddonBadges.PLUNDER to "Plunder").forEach { (addon, name) ->
+        listOf(PlaybackDebrid.AIOSTREAMS to "AIOStreams", PlaybackDebrid.PENGUPLAY to getString(R.string.t_penguplay), PlaybackDebrid.CNCVERSE to "CNCVerse", AddonBadges.IPTV to "IPTV", PlaybackDebrid.PLAVIO to getString(R.string.t_plaviohd), AddonBadges.MOVIEZZ to "Moviezz", AddonBadges.ALTMOUNT to getString(R.string.t_altmount), AddonBadges.STREAMNZB to getString(R.string.t_streamnzb), AddonBadges.PLUNDER to "Plunder").forEach { (addon, name) ->
             (addonCounts[addon] ?: 0).takeIf { it > 0 }?.let { count(addon, "$it", "$it $name links") }
         }
         // Auto-play skips links over the viewer's size limit; links of unknown size stay eligible.
@@ -10021,7 +10279,7 @@ class MainActivity : Activity() {
 
     /** [source] belongs to the header logo [key] (a debrid service, Easynews or an add-on); null is every link. */
     private fun matchesLinkSource(source: SourceItem, key: String?, tryChips: Set<String>): Boolean = key == null || when (key) {
-        INSTANT_LINKS -> playsAtOnce(source)
+        INSTANT_LINKS -> surelyInstant(source)
         KIND_DEBRID, KIND_DIRECT, KIND_USENET -> linkKind(source) == key
         PlaybackDebrid.EASYNEWS -> Easynews.isHost(source.directUrl)
         PlaybackDebrid.P2P, KIND_P2P -> dev.pov.tv.data.P2p.playable(source)
@@ -10681,12 +10939,13 @@ class MainActivity : Activity() {
         else body.addView(View(this), margin(-1, 6))
         sourcesBackdrop(identity, keep = artShown)
         val sorting = SourceSortPreferences(this)
-        val sortButton: View = button(getString(R.string.t_sort_x, sorting.label)) {
+        val sortButton: View = button(getString(R.string.t_sort_x, sorting.shortLabel)) {
             SourceSortPreferences.show(this, { if (search != null) renderSearch(search) else sourceResults(identity, sources, unavailable) }) {
                 navigate { playbackPage("preferred") }
             }
         }
         // The list opens on its first link, not on Sort above it.
+        sortButton.contentDescription = getString(R.string.t_sort_x, sorting.label)   // all of them, spoken
         sortButton.tag = "${TvFocusController.SKIP_FIRST}:sort"
         // As wide as its words (a pill), not the whole width: a full-width bar was mostly empty space.
         val notices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
@@ -10880,10 +11139,20 @@ class MainActivity : Activity() {
     }
 
     /** Cached somewhere, or a direct link: plays at once. */
-    private fun playsAtOnce(source: SourceItem) = source.addonCached != false &&
+    /**
+     * A Usenet link that plays through Offcloud: never "instant" nor picked by auto-play (it uses the viewer's traffic). One
+     * that is ready there gets its logo but keeps its place, so the list never reorders when Offcloud answers.
+     */
+    private fun viaOffcloud(source: SourceItem) = TorBoxUsenetPlayback.offcloud && dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl)
+
+    private fun playsAtOnce(source: SourceItem) = source.addonCached != false && !viaOffcloud(source) &&
         (source.cached || source.cachedServices.isNotEmpty() || source.directUrl.isNotEmpty()) &&
         // Plunder streams the torrent from peers as it plays, so how soon it starts depends on its seeders.
         PlaybackDebrid.addon(source) != AddonBadges.PLUNDER
+
+    /** What the "instant" number counts: TorBox Usenet's links only once TorBox is known to have the release. */
+    private fun surelyInstant(source: SourceItem) = playsAtOnce(source) &&
+        !(TorBoxUsenetPlayback.active && dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl) && !TorBoxUsenetPlayback.isCached(source.directUrl))
 
     /** "Hide links that can't seek" (on unless turned off). */
     private fun hideUnseekable() = store.get(HIDE_UNSEEKABLE) != "false"
@@ -10900,7 +11169,7 @@ class MainActivity : Activity() {
         val rules = sorting.rules
         val p2pOn = dev.pov.tv.data.P2p.enabled(store)
         val playable = (if (connected.isEmpty() && !p2pOn) sources.filter { it.directUrl.isNotEmpty() } else sources)
-            .let { all -> if (hideUncached) all.filter(::playsAtOnce) else all }
+            .let { all -> if (hideUncached) all.filter { playsAtOnce(it) || viaOffcloud(it) } else all }
             .let { all -> if (hideUnseekable()) all.filterNot(::cantSeek) else all }
             .let { all -> if (LowQualityReleases.hidden(store)) all.filterNot(LowQualityReleases::matches) else all }
             .let { all -> RealDebridFilter.visible(all, connected) }
@@ -10952,12 +11221,73 @@ class MainActivity : Activity() {
      * cached on (the preferred one first), then the connected services that can only check when played.
      */
     private fun debridMenu(source: SourceItem, identity: PlaybackIdentity, checkOnPlay: List<String>): Boolean {
+        if (dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl)) return usenetMenu(source, identity)
         val choices = PlaybackDebrid.choices(source, checkOnPlay, dev.pov.tv.data.P2p.enabled(store))
-        val options = choices.map { (service, label) -> label to { resolve(source, identity, service) } } + downloadChoices(source)
+        val options = choices.flatMap { (service, label) ->
+            val smaller = if (service == "torbox" && service in source.cachedServices) transcodedChoices(source, identity, service) else emptyList()
+            val named = if (smaller.isEmpty()) label.removePrefix("Play with ") else "TorBox (${getString(R.string.tc_quality_original)})"
+            listOf<Pair<String, () -> Unit>>(named to { resolve(source, identity, service, quality = if (smaller.isEmpty()) 0 else -1) }) + smaller
+        } + downloadChoices(source)
         if (options.isEmpty()) return false
         holdMenu(getString(R.string.t_play_with), options)
         return true
     }
+
+    /**
+     * Hold OK on a Usenet link: the usual way first, then the connected TorBox and Offcloud whichever way is chosen in
+     * Settings. Those two may have to fetch the release first, so they are only used when asked.
+     */
+    private fun usenetMenu(source: SourceItem, identity: PlaybackIdentity): Boolean {
+        val connected = DebridServices.connected(store)
+        TorBoxUsenetPlayback.refresh(store, connected)
+        val viaTorBox = TorBoxUsenetPlayback.active; val viaOffcloud = TorBoxUsenetPlayback.offcloud
+        val smaller = if (viaTorBox) transcodedChoices(source, identity, null) else emptyList()
+        val usual = when {
+            viaTorBox -> if (smaller.isEmpty()) "TorBox" else "TorBox (${getString(R.string.tc_quality_original)})"
+            viaOffcloud -> "Offcloud"
+            TorBoxUsenetPlayback.deepbrid -> "Deepbrid"
+            else -> getString(R.string.tc_your_news_providers)
+        }
+        val options = ArrayList<Pair<String, () -> Unit>>()
+        options += usual to { resolve(source, identity, quality = if (smaller.isEmpty()) 0 else -1) }
+        options += smaller
+        if ("torbox" in connected && !viaTorBox) options += getString(if (TorBoxUsenetPlayback.inTorBox(source.directUrl)) R.string.tc_torbox_cached else R.string.tc_torbox_caches_it_first) to
+            { resolve(source, identity, "torbox") }
+        if ("offcloud" in connected && !viaOffcloud) options += getString(if (TorBoxUsenetPlayback.inOffcloud(source.directUrl)) R.string.tc_offcloud_cached else R.string.tc_offcloud_caches_it_first) to
+            { resolve(source, identity, "offcloud") }
+        if ("torbox" in connected && !TorBoxUsenetPlayback.inTorBox(source.directUrl)) options += getString(R.string.dl_download_on_x, "TorBox") to { keepOnTorBox(source, viaTorBox) }
+        if (options.size == 1) return false
+        holdMenu(getString(R.string.t_play_with), options)
+        return true
+    }
+
+    /** Sends the NZB to TorBox to fetch, without waiting for it; a message says when it was taken (or why not). */
+    private fun keepOnTorBox(source: SourceItem, playsFromThere: Boolean) {
+        toast(getString(R.string.dl_adding_x, "TorBox"))
+        val name = SourceBadges.name(source).ifBlank { source.title.lineSequence().first() }.take(150)
+        worker.execute {
+            val result = runCatching { TorBoxUsenetPlayback.keep(source.directUrl, name, store, torbox, cacheDir) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                toast(result.fold({ if (playsFromThere) getString(R.string.dl_added_x, "TorBox") else getString(R.string.tc_torbox_nzb_added) },
+                    { error -> uiErrorMessage(error as? Exception ?: Exception(error)) }))
+            }
+        }
+    }
+
+    /**
+     * "TorBox 1080p (Transcoded)": the link converted by TorBox from the start, for a slow connection. Only sizes under
+     * the release's own, and only for the built-in player or a TV that is being cast to (another app would get the original).
+     */
+    private fun transcodedChoices(source: SourceItem, identity: PlaybackIdentity, service: String?): List<Pair<String, () -> Unit>> {
+        if (ExternalPlayer.enabled(this) && !Casting.connected()) return emptyList()
+        val own = dev.pov.tv.data.SourceMetadata.qualityHeight(source.title) ?: Int.MAX_VALUE
+        return listOf(1080, 720).filter { it < own }.map { height ->
+            "TorBox ${height}p (${getString(R.string.tc_transcoded)})" to { resolve(source, identity, service, quality = height) } }
+    }
+
+    /** The size TorBox should convert the link being opened to; -1 is the original, 0 leaves it to the setting. */
+    private var playingQuality = 0
 
     /**
      * "Download on …" for a torrent link: each connected service it isn't ready on, to start it downloading there and
@@ -10995,31 +11325,55 @@ class MainActivity : Activity() {
      * TorBox Usenet: the NZB goes to the viewer's TorBox and the video plays from there once TorBox has it (at once when
      * cached). TorBox's progress shows in place of "Preparing your video"; Back (or another link) stops the wait.
      */
-    private fun playTorBoxUsenet(source: SourceItem, identity: PlaybackIdentity, request: Int, progress: StatusBubble) {
+    private fun playTorBoxUsenet(source: SourceItem, identity: PlaybackIdentity, request: Int, viaOffcloud: Boolean = false, viaTorBox: Boolean = false) {
         val name = SourceBadges.name(source).ifBlank { source.title.lineSequence().first() }.take(150)
+        val viaDeepbrid = !viaOffcloud && !viaTorBox && TorBoxUsenetPlayback.deepbrid
+        val service = if (viaOffcloud) "offcloud" else if (viaDeepbrid) "deepbrid" else "torbox"
+        // The wait shows on the opening card (the title's logo over its artwork), not in a bubble over the links.
+        val gone = java.util.concurrent.atomic.AtomicBoolean(false)
+        val card = ExternalOpeningOverlay(this, accent, identity.title, "", identity.imdbId, own = true)
+        fun close(delayMs: Long = 0) {
+            if (cancelUsenetWait?.first === gone) cancelUsenetWait = null
+            if (externalOverlay === card) externalOverlay = null
+            if (delayMs > 0) cardUntil = android.os.SystemClock.uptimeMillis() + delayMs
+            if (delayMs == 0L) card.dismiss() else dropCard(card)
+        }
+        card.show(PlaybackStatus.waitingFor(DebridServices.name(service)), -1)
+        externalOverlay = card
+        // Back: the wait ends here at once, whatever the worker is still doing (Offcloud and TorBox keep fetching).
+        cancelUsenetWait = gone to {
+            gone.set(true)
+            if (request == generation) { resolvingGeneration = null; catchUpSearch() }
+            close()
+        }
         worker.execute {
             try {
-                val viaDeepbrid = TorBoxUsenetPlayback.deepbrid
-                val report: (String) -> Unit = { line ->
-                    if (request != generation) throw InterruptedException("cancelled")
-                    runOnUiThread { if (request == generation) progress.text = line }
+                val fetching: (String, Int) -> Unit = { line, percent ->
+                    if (request != generation || gone.get()) throw InterruptedException("cancelled")
+                    runOnUiThread { if (request == generation && !gone.get()) card.show(PlaybackStatus.quiet(this, line), percent) }
                 }
-                val url = if (viaDeepbrid) TorBoxUsenetPlayback.prepareDeepbrid(source.directUrl, name, store, cacheDir, report)
-                    else TorBoxUsenetPlayback.prepare(source.directUrl, name, store, torbox, cacheDir, report)
+                val report: (String) -> Unit = { line -> fetching(line, -1) }
+                val url = if (viaOffcloud) TorBoxUsenetPlayback.prepareOffcloud(source.directUrl, name, store, cacheDir, report)
+                    else if (viaDeepbrid) TorBoxUsenetPlayback.prepareDeepbrid(source.directUrl, name, store, cacheDir, report)
+                    else TorBoxUsenetPlayback.prepare(source.directUrl, name, store, torbox, cacheDir, report, fetching)
                 runOnUiThread {
+                    if (gone.get()) return@runOnUiThread
                     if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; progress.end()
-                        playingAddon = (if (viaDeepbrid) PlaybackDebrid.DEEPBRID_USENET else PlaybackDebrid.TORBOX_USENET) + "|" +
+                        resolvingGeneration = null
+                        playingAddon = (if (viaOffcloud) PlaybackDebrid.OFFCLOUD_USENET else if (viaDeepbrid) PlaybackDebrid.DEEPBRID_USENET else PlaybackDebrid.TORBOX_USENET) + "|" +
                             listOfNotNull(dev.pov.tv.data.AddonBadges.indexer(source.indexer)).joinToString(",")
                         playingOrigin = MediaFlowProxy.Origin.of(source).encode()
                         playingSubtitles = source.subtitles
-                        play(url, identity.title, identity, "media:${identity.imdbId}:${identity.season}:${identity.episode}",
-                            debridService = if (viaDeepbrid) "deepbrid" else "torbox")
-                    }
+                        // The card stays until the player's own loading screen covers it.
+                        close(900)
+                        play(url, identity.title, identity, "media:${identity.imdbId}:${identity.season}:${identity.episode}", debridService = service)
+                    } else close()
                 }
             } catch (error: Exception) { runOnUiThread {
+                if (gone.get()) return@runOnUiThread
+                close()
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; progress.end()
+                    resolvingGeneration = null
                     if (error !is InterruptedException) linkFailed(error)
                     catchUpSearch()
                 }
@@ -11030,15 +11384,14 @@ class MainActivity : Activity() {
     /** Offcloud and TorBox can download a link that isn't cached; the other services cannot. */
     private fun offerTransfer(source: SourceItem, identity: PlaybackIdentity) {
         // A private tracker's torrent downloads only from its .torrent (with the passkey): TorBox streams it when it is
-        // ready; Debrid-Link keeps it in its seedbox to play later. Both seed it back.
+        // ready, and so does Debrid-Link from its seedbox. Both seed it back.
         if (source.infoHash.isNotBlank() && dev.pov.tv.data.TorrentFiles.isPrivate(source.infoHash)) {
             val connected = DebridServices.connected(store)
             when {
                 "torbox" in connected ->
                     confirm(getString(R.string.t_add_this_source_to_your_x, DebridServices.name("torbox"))) { resolve(source.copy(downloadService = "torbox"), identity) }
-                "debridlink" in connected -> confirm(getString(R.string.tz_download_on_debridlink)) {
-                    load(generation, { LinkDebrids(store).debridLinkKeep(source.infoHash) }) { toast(getString(R.string.tz_added_to_debridlink)) }
-                }
+                "debridlink" in connected ->
+                    confirm(getString(R.string.t_add_this_source_to_your_x, DebridServices.name("debridlink"))) { resolve(source.copy(downloadService = "debridlink"), identity) }
                 else -> toast(getString(R.string.tz_private_torbox_only))
             }
             return
@@ -11069,11 +11422,12 @@ class MainActivity : Activity() {
         pressedAt = android.os.SystemClock.elapsedRealtime()
         playingSourceText = ""; playingMedia = null
         val request = generation; resolvingGeneration = request
-        val progress = statusBubble(getString(R.string.t_checking_links))
+        val wait = OpeningCard(request, identity.title, identity.imdbId)
+        wait.show(getString(R.string.t_checking_links), -1)
         worker.execute {
             try {
                 fun attempt() = resolver.prepareFirstCached(candidates, identity) { number, total, service ->
-                    runOnUiThread { if (request == generation) progress.text = getString(R.string.t_checking_link_x_of_x_on, number, total, DebridServices.name(service)) }
+                    wait.show(getString(R.string.t_checking_link_x_of_x_on, number, total, DebridServices.name(service)), -1)
                 }
                 // Real-Debrid pausing adds on the account: wait and try again (30 s, 90 s, 3 min), counting down on screen;
                 // leaving the page (Back) ends it. Each try is one add, so waiting beats burning the other links.
@@ -11085,8 +11439,8 @@ class MainActivity : Activity() {
                     catch (paused: RealDebridPausedException) {
                         if (round >= holds.size) throw paused
                         for (left in holds[round] downTo 1) {
-                            if (request != generation || isFinishing || isDestroyed) return@execute
-                            runOnUiThread { if (request == generation) progress.text = getString(R.string.t_rd_paused_retrying_x, left) }
+                            if (isFinishing || isDestroyed) return@execute
+                            wait.show(getString(R.string.t_rd_paused_retrying_x, left), -1)
                             Thread.sleep(1_000)
                         }
                         round++
@@ -11094,8 +11448,11 @@ class MainActivity : Activity() {
                 }
                 val prepared = found
                 runOnUiThread {
-                    if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; progress.end()
+                    if (wait.gone.get()) return@runOnUiThread
+                    if (request != generation || isFinishing || isDestroyed) wait.close(0) else {
+                        resolvingGeneration = null
+                        // One file: the same card goes on while it is unlocked. Anything else needs the page below.
+                        if (prepared != null && prepared.files.size == 1) openingCard = wait else wait.close(0)
                         when {
                             prepared == null -> {
                                 // Debrid stats: none of the links tried was cached on the services that check on play.
@@ -11110,8 +11467,11 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
+                if (wait.gone.get()) return@runOnUiThread
+                wait.close(0)
+                if (error is InterruptedException) { if (request == generation) resolvingGeneration = null; return@runOnUiThread }
                 dev.pov.tv.data.DebridStats.failedBeforePlay(resolver.checkOnPlayServices().firstOrNull(), dev.pov.tv.data.DebridStats.reasonOf(error))
-                if (request == generation && !isFinishing && !isDestroyed) { resolvingGeneration = null; progress.end(); linkFailed(error); catchUpSearch() }
+                if (request == generation && !isFinishing && !isDestroyed) { resolvingGeneration = null; linkFailed(error); catchUpSearch() }
             } }
         }
     }
@@ -11152,14 +11512,25 @@ class MainActivity : Activity() {
         }
         val identity = prepared.identity
         val request = generation
+        val wait = openingCard ?: OpeningCard(request, identity.title, identity.imdbId)
+        openingCard = null
+        wait.show(PlaybackStatus.waitingFor(DebridServices.name(prepared.service)), -1)
         worker.execute {
             try {
                 val unlocking = android.os.SystemClock.elapsedRealtime()
                 val url = resolver.streamUrl(prepared, file)
                 dev.pov.tv.DiagLog.i("PovStart") { "unlock ${android.os.SystemClock.elapsedRealtime() - unlocking} ms (${prepared.service})" }
-                runOnUiThread { if (request == generation && !isFinishing && !isDestroyed)
-                    play(url, identity.title, identity, "media:${identity.imdbId}:${identity.season}:${identity.episode}", prepared.service) }
-            } catch (error: Exception) { runOnUiThread { if (request == generation && !isFinishing && !isDestroyed) linkFailed(error) } }
+                runOnUiThread {
+                    if (wait.gone.get()) return@runOnUiThread
+                    wait.close(if (request == generation) 900 else 0)
+                    if (request == generation && !isFinishing && !isDestroyed)
+                        play(url, identity.title, identity, "media:${identity.imdbId}:${identity.season}:${identity.episode}", prepared.service)
+                }
+            } catch (error: Exception) { runOnUiThread {
+                if (wait.gone.get()) return@runOnUiThread
+                wait.close(0)
+                if (request == generation && !isFinishing && !isDestroyed) linkFailed(error)
+            } }
         }
     }
 
@@ -11185,8 +11556,15 @@ class MainActivity : Activity() {
     }
 
     /** [service] plays the link on that debrid service instead of the preferred one (chosen by holding OK on a link). */
-    private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null, byHand: Boolean = true) {
+    private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null, byHand: Boolean = true, quality: Int = 0) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_source)); return }
+        playingQuality = quality
+        // Opening converted (picked here, or by Settings for a bigger file): TorBox is asked while the link is made.
+        val converted = if (quality > 0) quality else torbox.startHeight().takeIf { quality == 0 && it > 0 && (dev.pov.tv.data.SourceMetadata.qualityHeight(source.title) ?: 0) > it } ?: 0
+        val asksTorBox = converted > 0 && !dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl) && (service ?: source.cachedServices.firstOrNull()) == "torbox" && !ExternalPlayer.enabled(this)
+        askingTorBoxFor = null; openingCard = null
+        torbox.openConverted(source.infoHash, if (asksTorBox) converted else 0,
+            AudioPreferences(this).language.takeIf { it.isNotBlank() })
         // Add-on links (live channels, add-on titles) play as they are, with their own progress key and no trackers.
         addonLinkTargets[identityKey(identity)]?.let { target ->
             val ordered = if (StreamChoices.key == StreamChoices.keyOf(identity)) StreamChoices.items.orEmpty() else emptyList()
@@ -11201,22 +11579,39 @@ class MainActivity : Activity() {
         if (source.seasonPack) SeasonPackMemory(this).remember(identity, source)
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
         val request = generation; resolvingGeneration = request
-        val progress = statusBubble(getString(R.string.t_preparing_your_video))
-        if (service == null && dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl) && (TorBoxUsenetPlayback.active || TorBoxUsenetPlayback.deepbrid)) {
-            playTorBoxUsenet(source, identity, request, progress); return
+        if (dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl)) TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
+        if ((service == "offcloud" || service == null && TorBoxUsenetPlayback.offcloud) && dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl)) { playTorBoxUsenet(source, identity, request, viaOffcloud = true); return }
+        if (dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl) && (service == "torbox" || service == null && (TorBoxUsenetPlayback.active || TorBoxUsenetPlayback.deepbrid))) {
+            playTorBoxUsenet(source, identity, request, viaTorBox = service == "torbox"); return
         }
-        // P2P: the bubble says what the engine is doing (once; the player's loading card then shows peers and speed).
-        if (dev.pov.tv.data.P2p.enabled(store) && dev.pov.tv.data.P2p.playable(source) && (service == dev.pov.tv.data.P2p.ID || !playsAtOnce(source)))
-            progress.text = "Connecting to the swarm…"
+        // The opening card from the press until the player's own loading screen, whatever has to happen in between.
+        val peers = dev.pov.tv.data.P2p.enabled(store) && dev.pov.tv.data.P2p.playable(source) && (service == dev.pov.tv.data.P2p.ID || !playsAtOnce(source)) && source.downloadService == null
+        val wait = OpeningCard(request, identity.title, identity.imdbId)
+        wait.show(when {
+            asksTorBox -> { askingTorBoxFor = identity; getString(R.string.tc_quality_asking) }
+            source.downloadService != null -> getString(R.string.tc_waiting_for_x, DebridServices.name(source.downloadService))
+            peers -> getString(R.string.tc_connecting_to_peers)
+            // The words the player's loading screen goes on with.
+            else -> PlaybackStatus.connecting(source.directUrl, (service ?: source.cachedServices.firstOrNull()).takeIf { source.directUrl.isBlank() }, source.provider)
+        }, -1)
         worker.execute {
             try {
                 val preparing = android.os.SystemClock.elapsedRealtime()
-                val prepared = takeLinkAhead(source, identity, service) ?: resolver.prepare(source, identity, service)
+                val prepared = takeLinkAhead(source, identity, service) ?: resolver.prepare(source, identity, service, wait::show)
                 // Start timing (logcat PovStart): getting the link here, unlocking it next, the picture in the player.
                 dev.pov.tv.DiagLog.i("PovStart") { "prepare ${android.os.SystemClock.elapsedRealtime() - preparing} ms (${service ?: source.cachedServices.firstOrNull() ?: source.scraper})" }
                 runOnUiThread {
-                    if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; progress.end()
+                    if (wait.gone.get()) return@runOnUiThread
+                    if (request != generation || isFinishing || isDestroyed) wait.close(0) else {
+                        resolvingGeneration = null
+                        // Still a link to unlock: the same card goes on. A choice of files is a page of its own.
+                        val playsNow = when (prepared) {
+                            is PreparedSource.Direct -> true
+                            is PreparedSource.OffcloudFiles -> prepared.files.size == 1
+                            is PreparedSource.Files -> prepared.automaticFile != null
+                            is PreparedSource.Links -> prepared.files.size == 1
+                        }
+                        openingCard = wait.takeIf { playsNow }
                         // A scraper's torrent played by POV's own debrid: the scraper's logo goes before the service's in the player.
                         val p2pPlay = prepared is PreparedSource.Direct && prepared.p2p
                         playingAddon = if (p2pPlay) listOfNotNull(PlaybackDebrid.P2P, source.scraper).joinToString("|")
@@ -11245,15 +11640,69 @@ class MainActivity : Activity() {
                                 else navigate { linkFiles(prepared) }
                             }
                         }
+                        // Not passed on: it stays until the player's own loading screen covers it.
+                        if (!playsNow) wait.close(0) else if (openingCard === wait) { openingCard = null; wait.close(900) }
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
+                if (wait.gone.get()) return@runOnUiThread
+                wait.close(0)
                 // Debrid stats: the service it was to play on (picked by hand, else the first with it cached).
                 if (error !is InterruptedException) dev.pov.tv.data.DebridStats.failedBeforePlay(service ?: source.cachedServices.firstOrNull(), dev.pov.tv.data.DebridStats.reasonOf(error))
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; progress.end(); linkFailed(error); catchUpSearch()
+                    resolvingGeneration = null; linkFailed(error); catchUpSearch()
                 }
             } }
+        }
+    }
+
+    /** The opening card of the link being opened, handed from the step that found the file to the one that unlocks it. */
+    private var openingCard: OpeningCard? = null
+    /** A card that was let go still covers the page until then, for the player to open over it. */
+    private var cardUntil = 0L
+    /** The previous video is being closed behind the card; the player opens after that. */
+    private var windingDown = false
+
+    /** Takes the card away once the player had its time to open over it. */
+    private fun dropCard(card: ExternalOpeningOverlay) {
+        val left = cardUntil - android.os.SystemClock.uptimeMillis()
+        if (windingDown || left > 0) mainHandler.postDelayed({ dropCard(card) }, left.coerceIn(100, 1_000)) else card.dismiss()
+    }
+
+    /** The opening card (the title's logo over its artwork) from the press on a link until the player opens. */
+    private inner class OpeningCard(private val request: Int, private val title: String, private val imdbId: String) {
+        val gone = java.util.concurrent.atomic.AtomicBoolean(false)
+        private var card: ExternalOpeningOverlay? = null
+        private var last: Pair<String, Int>? = null
+
+        /** Also on a worker: there it ends the wait when the viewer has left it. */
+        fun show(line: String, percent: Int) {
+            if (request != generation || gone.get()) throw InterruptedException("cancelled")
+            if (last == line to percent) return
+            last = line to percent
+            runOnUiThread { if (request == generation && !gone.get() && !isFinishing && !isDestroyed) (card ?: open()).show(line, percent) }
+        }
+
+        private fun open(): ExternalOpeningOverlay {
+            val made = ExternalOpeningOverlay(this@MainActivity, accent, title, "", imdbId,
+                own = true)
+            card = made; externalOverlay = made
+            // Back: the wait ends here at once; the service keeps downloading.
+            cancelUsenetWait = gone to {
+                gone.set(true)
+                if (request == generation) { resolvingGeneration = null; catchUpSearch() }
+                close(0)
+            }
+            return made
+        }
+
+        fun close(delayMs: Long) {
+            val shown = card ?: return
+            card = null
+            if (cancelUsenetWait?.first === gone) cancelUsenetWait = null
+            if (externalOverlay === shown) externalOverlay = null
+            if (delayMs > 0) cardUntil = android.os.SystemClock.uptimeMillis() + delayMs
+            if (delayMs == 0L) shown.dismiss() else dropCard(shown)
         }
     }
 
@@ -11894,7 +12343,7 @@ class MainActivity : Activity() {
         read(id, { torbox.cloud(kind) }) { folders ->
             if (folders.isEmpty()) body.addView(text(getString(R.string.t_nothing_here_yet_your_torbox_downloads), 15, muted))
             if (flix) libraryGrid(folders.map { folder ->
-                LibraryEntry(TvChoiceKeys.folder(folder.kind, folder.id), folder.name, if (folder.ready) getString(R.string.t_ready) else getString(R.string.t_not_ready_yet)) { navigate { cloudFolder(folder) } }
+                LibraryEntry(TvChoiceKeys.folder(folder.kind, folder.id), folder.name, if (folder.ready) getString(R.string.t_ready) else getString(R.string.t_not_ready_yet), folder.files) { navigate { cloudFolder(folder) } }
             }) else {
                 val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
                 folders.forEach { folder -> choices.addChoice(cloudRow(TvChoiceKeys.folder(folder.kind, folder.id),
@@ -11918,22 +12367,29 @@ class MainActivity : Activity() {
     }
 
     /** Looks up catalog artwork for a download's filename; artwork hints never become playback or tracking identities. */
-    private fun cloudArtworkFor(query: CloudMetadata.Query, done: (MediaItemData?) -> Unit) {
-        val cacheKey = "${query.type}:${query.title}:${query.year}"
+    private fun cloudArtworkFor(query: CloudMetadata.Query, done: (dev.pov.tv.data.CloudArtwork.Art) -> Unit) {
         val request = generation
-        metadataWorker.execute {
+        cloudArtWorker.execute {
             if (request != generation || Thread.currentThread().isInterrupted) return@execute
-            val found = synchronized(cloudArtwork) {
-                if (cloudArtwork.containsKey(cacheKey)) Result.success(cloudArtwork[cacheKey]) else runCatching {
-                    val candidates = query.type?.let { catalog.search(query.title, it) } ?: catalog.searchAll(query.title).items
-                    CloudMetadata.match(query, candidates)
-                }.onSuccess { if (cloudArtwork.size > 200) cloudArtwork.clear(); cloudArtwork[cacheKey] = it }
-            }
-            runOnUiThread { if (request == generation && !isDestroyed) done(found.getOrNull()) }
+            val found = cloudArtwork.find(query) {
+                CloudMetadata.match(query, query.type?.let { catalog.search(query.title, it) } ?: catalog.searchAll(query.title).items)
+            } ?: return@execute
+            runOnUiThread { if (request == generation && !isDestroyed) done(found) }
         }
     }
 
-    private class LibraryEntry(val key: String, val name: String, val caption: String, val action: () -> Unit)
+    /** Library cards whose artwork isn't asked for yet, top to bottom: each row asks once it is near the screen. */
+    private val libraryArt = ArrayDeque<Triple<Int, View, () -> Unit>>()
+    private fun loadLibraryArt() {
+        while (libraryArt.isNotEmpty()) {
+            val (request, row, load) = libraryArt.first()
+            if (request == generation && (!row.isLaidOut || row.top > scroller.scrollY + scroller.height * 2)) return
+            libraryArt.removeFirst()
+            if (request == generation) load()
+        }
+    }
+
+    private class LibraryEntry(val key: String, val name: String, val caption: String, val files: List<CloudFile> = emptyList(), val action: () -> Unit)
 
     /** Flix library: downloads as landscape cards in the same four-column grid as "See all", with matched artwork. */
     private fun libraryGrid(entries: List<LibraryEntry>) {
@@ -11944,17 +12400,22 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }
             body.addView(row, margin(-1, -2, top = 14))
             chunk.forEach { entry ->
-                val query = CloudMetadata.query(entry.name)
+                val query = CloudMetadata.query(entry.name, entry.files)
                 val title = query?.let { listOf(it.title, it.year).filter(String::isNotBlank).joinToString(" ") } ?: entry.name
                 val card = tile(MediaItemData("", query?.type ?: "movie", title), caption = entry.caption, action = entry.action) as FrameLayout
                 card.tag = entry.key; card.contentDescription = "$title, ${entry.caption}"
                 row.addView(card, margin(cardWidth, cardWidth * 9 / 16, right = theme.layout.cardGapDp))
-                if (query != null) cloudArtworkFor(query) { match ->
-                    val address = match?.background?.ifBlank { match.poster }.orEmpty()
+                if (query != null) libraryArt += Triple(generation, row as View, { cloudArtworkFor(query) { match ->
+                    val address = match.background.ifBlank { match.poster }
                     val art = ((card.getChildAt(0) as? ViewGroup)?.getChildAt(0) as? ImageView)
                     if (art != null && card.isAttachedToWindow && address.isNotBlank()) image(art, thumbnail(address))
-                }
+                } })
             }
+            row.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(view: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                    view.removeOnLayoutChangeListener(this); view.post(::loadLibraryArt)
+                }
+            })
         }
     }
 
@@ -11962,7 +12423,7 @@ class MainActivity : Activity() {
         val row = TvChoiceRow(this, key, filename, detail, palette = theme.palette, withPoster = true, action = action)
         val query = CloudMetadata.query(filename) ?: return row
         fun loadPoster() = cloudArtworkFor(query) { found ->
-            if (row.isAttachedToWindow) found?.poster?.takeIf(String::isNotBlank)?.let { image(row.poster, it) }
+            if (row.isAttachedToWindow) found.poster.takeIf(String::isNotBlank)?.let { image(row.poster, it) }
         }
         row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) { if (row.poster.drawable == null) loadPoster() }
@@ -12051,21 +12512,31 @@ class MainActivity : Activity() {
         streamFile(folder, file, file.name, identity, "cloud:${folder.kind}:${folder.id}:${file.id}")
     }
 
+    /** The title just picked in a converted size: the link of its file is waited for on the opening card too. */
+    private var askingTorBoxFor: PlaybackIdentity? = null
+
     private fun streamFile(folder: CloudFolder, file: CloudFile, title: String, identity: PlaybackIdentity?, key: String, resolveUrl: (() -> String)? = null) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_file)); return }
         val request = generation; resolvingGeneration = request
-        val progress = statusBubble(getString(R.string.t_preparing_your_video))
+        val converting = askingTorBoxFor != null && askingTorBoxFor == identity
+        val wait = openingCard ?: OpeningCard(request, title, identity?.imdbId.orEmpty())
+        askingTorBoxFor = null; openingCard = null
+        wait.show(getString(R.string.tc_quality_asking).takeIf { converting } ?: PlaybackStatus.waitingFor("TorBox"), -1)
         worker.execute {
             try {
                 val url = resolveUrl?.invoke() ?: torbox.streamUrl(folder.kind, folder.id, file.id)
                 runOnUiThread {
+                    if (wait.gone.get()) return@runOnUiThread
+                    wait.close(if (request == generation) 900 else 0)
                     if (request == generation && !isFinishing && !isDestroyed) {
-                        resolvingGeneration = null; progress.end(); play(url, title, identity, key, "torbox")
+                        resolvingGeneration = null; play(url, title, identity, key, "torbox")
                     }
                 }
             } catch (error: Exception) { runOnUiThread {
+                if (wait.gone.get()) return@runOnUiThread
+                wait.close(0)
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; progress.end(); linkFailed(error); catchUpSearch()
+                    resolvingGeneration = null; linkFailed(error); catchUpSearch()
                 }
             } }
         }
@@ -12090,10 +12561,39 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Casts [cast] converted by TorBox to [height]; [usual] (from Settings): only when the file is bigger, and the original when it can't be. */
+    private fun castConverted(cast: CastRequest, height: Int, usual: Boolean, overlay: ExternalOpeningOverlay,
+                              status: (String, Int) -> Unit, cancelled: () -> Boolean, failed: (Exception) -> Unit) {
+        overlay.show(getString(R.string.tc_quality_asking), -1)
+        val language = AudioPreferences(this).language.takeIf { it.isNotBlank() }
+        worker.execute {
+            val bigger = !usual || runCatching { torbox.biggerThan(cast.url, cast.mediaName, height) }.getOrDefault(false)
+            val began = android.os.SystemClock.elapsedRealtime()
+            val result = if (bigger) runCatching { torbox.convert(cast.url, height, language) } else { runCatching { torbox.removeConverted() }; null }
+            dev.pov.tv.DiagLog.i("PovQuality") { "cast ${height}p: " + (result?.fold({ "ready after ${android.os.SystemClock.elapsedRealtime() - began} ms (${it.times})" },
+                { "refused after ${android.os.SystemClock.elapsedRealtime() - began} ms: ${(it as? ApiException)?.errorKey.orEmpty().ifBlank { it.javaClass.simpleName }}" }) ?: "not needed") }
+            if (cancelled() && bigger) runCatching { torbox.removeConverted() }
+            runOnUiThread {
+                if (cancelled() || isFinishing || isDestroyed) { overlay.dismiss(); return@runOnUiThread }
+                result?.exceptionOrNull()?.let {
+                    val error = it as? Exception ?: Exception(it)
+                    // Asked for by hand: a TV that can't take the original must not get it without a word.
+                    if (!usual) { failed(error); return@runOnUiThread }
+                    toast(uiErrorMessage(error))
+                }
+                val sent = result?.getOrNull()?.let { cast.copy(url = it.url, headers = emptyMap(), converted = true) } ?: cast
+                if (!Casting.play(this, sent, status, cancelled, failed)) overlay.dismiss()
+            }
+        }
+    }
+
     private fun play(url: String, title: String, identity: PlaybackIdentity?, key: String, debridService: String? = null, resumeImmediately: Boolean = false,
                      headers: Map<String, String> = emptyMap(), live: Boolean = false, logo: String = "", backups: List<BackupLink> = emptyList()) {
         if (launchingPlayer) return
         if (Uri.parse(url).scheme !in setOf("https", "http")) { toast(getString(R.string.t_this_stream_did_not_return_a)); return }
+        // A video inside a RAR is only one for the built-in player; another app, a TV or MediaFlow would get the archive.
+        val insideRar = RarSlice.marked(url)
+        if (insideRar) { playingOrigin = ""; if (Casting.connected()) { toast(L10n.tr(R.string.tc_a_video_inside_a_rar_cant_be_cast, "A video inside a RAR can't be cast.")); return } }
         // Settings → Playback → Play with: another app on this device (Kodi, Dune HD Media Center, VLC…) plays it.
         val request = generation
         // Start over: this playback begins at 0:00 (the saved position is replaced as soon as it plays).
@@ -12104,10 +12604,14 @@ class MainActivity : Activity() {
             externalCancelled = false
             val overlay = ExternalOpeningOverlay(this, accent, title, Casting.deviceName() ?: getString(R.string.t_cast_button), identity?.imdbId.orEmpty())
             val poster = identity?.let { cachedDetails(MediaItemData(it.imdbId, it.type, it.title))?.poster }.orEmpty()
-            if (Casting.play(this, CastRequest(url, headers, title, playingMedia?.first.orEmpty(), resumeAt, debridService, playingOrigin, key, identity, poster, playingSubtitles),
-                status = { line, percent -> if (line.isEmpty()) { overlay.dismiss(); toast(getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty())) } else overlay.show(line, percent) },
-                cancelled = { externalCancelled || request != generation },
-                failed = { error -> overlay.dismiss(); if (request == generation) linkFailed(error) })) {
+            val cast = CastRequest(url, headers, title, playingMedia?.first.orEmpty(), resumeAt, debridService, playingOrigin, key, identity, poster, playingSubtitles)
+            val status = { line: String, percent: Int -> if (line.isEmpty()) { overlay.dismiss(); toast(getString(R.string.t_cast_casting_to_x, Casting.deviceName().orEmpty())) } else overlay.show(line, percent) }
+            val cancelled = { externalCancelled || request != generation }
+            val failed = { error: Exception -> overlay.dismiss(); if (request == generation) linkFailed(error) }
+            val picked = playingQuality; playingQuality = 0
+            val height = if (debridService != "torbox" || live) 0 else if (picked > 0) picked else if (picked == 0) torbox.startHeight() else 0
+            if (height > 0) castConverted(cast, height, picked == 0, overlay, status, cancelled, failed)
+            if (height > 0 || Casting.play(this, cast, status = status, cancelled = cancelled, failed = failed)) {
                 playingMedia = null; playingSourceText = ""; switchResumeMs = null; playingAddon = null; playingOrigin = ""; playingSubtitles = emptyList()
                 playingGuide = ""; playingGuideAccount = ""; playingGuideChannel = ""
                 if (fromStart) startOver.cancel()
@@ -12117,7 +12621,7 @@ class MainActivity : Activity() {
             }
             overlay.dismiss()
         }
-        if (previewInPlace == null && ExternalPlayer.enabled(this)) {
+        if (previewInPlace == null && !insideRar && ExternalPlayer.enabled(this)) {
             externalCancelled = false
             val overlay = ExternalOpeningOverlay(this, accent, title, ExternalPlayer.label(this), identity?.imdbId.orEmpty())
             if (ExternalPlayer.launch(this, url, headers, title, playingMedia?.first.orEmpty(),
@@ -12138,6 +12642,11 @@ class MainActivity : Activity() {
             overlay.dismiss()
         }
         ExternalPlayer.stop(this)                                     // the built-in player takes over from another app
+        val connecting = if (playingQuality > 0 && debridService == "torbox" && !live) getString(R.string.tc_quality_asking)
+            else PlaybackStatus.connecting(url, PlaybackDebrid.normalize(debridService), playingProvider)
+        // Opened without a card (a resume card, an add-on's video): it gets one now, so the player never opens from black.
+        if (previewInPlace == null && !live && openingCard == null && externalOverlay?.showing != true && android.os.SystemClock.uptimeMillis() > cardUntil)
+            OpeningCard(request, title, identity?.imdbId.orEmpty()).run { show(connecting, -1); close(900) }
         launchingPlayer = true; playerShown = true
         val remotePercent = if (fromStart) 0.0 else identity?.let { remoteProgress[identityKey(it)] } ?: 0.0
         if (fromStart) startOver.cancel()
@@ -12155,6 +12664,10 @@ class MainActivity : Activity() {
                 .putExtra("source_name", playingSourceName.also { playingSourceName = "" })
                 .putExtra("source_provider", playingProvider.also { playingProvider = "" })
                 .putExtra("pressed_at", pressedAt.also { pressedAt = 0L })
+                .putExtra("opening", previewInPlace == null).putExtra("opening_line", connecting)
+                .putExtra("start_quality", playingQuality.takeIf { it > 0 && debridService == "torbox" && !live } ?: 0)
+                // Nothing picked on the link: Settings → Sources → TorBox transcoding decides.
+                .putExtra("usual_quality", if (playingQuality == 0 && debridService == "torbox" && !live) torbox.startHeight() else 0).also { playingQuality = 0 }
                 .putExtra("keep_session", pendingGuideChannel.isNotEmpty())
                 .putExtra("iptv", (playingIptv || Iptv.isIptvLink(url)).also { playingIptv = false })
                 .putExtra("live_backups", PlaybackFallback.encodeBackups(backups))
@@ -12177,7 +12690,13 @@ class MainActivity : Activity() {
         // Built-in seek previews are made on the player's loading screen (it reads this extra); otherwise none are kept.
         if (!BuiltInPreviewPreferences(this).enabled || publicPreview || live) BuiltInSeekPreviews.clear()
         // Playback always continues where it left off; the timeline can still scrub back to the start.
-        start()
+        if (previewInPlace != null || live || !InAppPlaybackSession.hasActive()) { start(); return }
+        windingDown = true
+        InAppPlaybackSession.windDown {
+            windingDown = false
+            cardUntil = android.os.SystemClock.uptimeMillis() + 900
+            if (isFinishing || isDestroyed) launchingPlayer = false else start()
+        }
     }
 
     private fun weTrakrPage() {
@@ -12460,6 +12979,21 @@ class MainActivity : Activity() {
         body.addView(text(getString(R.string.t_real_debrid_alldebrid_and_debrid_link) +
             getString(R.string.t_the_first_cached_one_of_the, LinkDebrids.checkLimit(DebridServices.connected(store))), 11, muted).apply {
             setLineSpacing(dp(1).toFloat(), 1f) }, margin(-1, -2, top = 12))
+        val sources = settingsGroup(getString(R.string.tc_more_heading), null)
+        val activeDebrids = DebridServices.connected(store)
+        if ("torbox" in activeDebrids) {
+            val height = torbox.startHeight()
+            fun label(size: Int) = if (size == 0) getString(R.string.t_off) else "${size}p"
+            settingsRow(sources, getString(R.string.tc_transcoding), label(height), getString(R.string.tc_transcoding_hint), status = height > 0) {
+                holdMenu(getString(R.string.tc_transcoding), dev.pov.tv.data.TorBoxApi.START_HEIGHTS.map { size ->
+                    (if (size == 0) getString(R.string.tc_transcoding_off) else getString(R.string.tc_transcoding_x, "${size}p")) + (if (size == height) "  ✓" else "") to {
+                        torbox.setStartHeight(size); refreshSettings() } })
+            }
+        }
+        val mediaFlow = MediaFlowProxy(store).load()
+        settingsRow(sources, getString(R.string.t_mediaflow_proxy),
+            if (!mediaFlow.ready) getString(R.string.t_off) else getString(R.string.t_mediaflow_x_items, mediaFlow.debrid.size, mediaFlow.addons.size),
+            getString(R.string.t_mediaflow_row_desc), status = mediaFlow.ready && (mediaFlow.debrid.isNotEmpty() || mediaFlow.addons.isNotEmpty())) { navigate { mediaFlowPage() } }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
     }
@@ -12749,15 +13283,96 @@ class MainActivity : Activity() {
         "deepbrid" -> "www.deepbrid.com"; "premiumize" -> "www.premiumize.me"; else -> null
     }
 
-    private fun usenetPage(focusTag: String? = null) {
+    /**
+     * Settings → Sources → Usenet: a short menu that stays one screen long however many providers and indexers there
+     * are; each part has its own page ([section], one of the USENET_ names, or "" for the menu).
+     */
+    private fun usenetPage(focusTag: String? = null, section: String = "") {
         val keepScroll = scroller.scrollY
-        current = { usenetPage() }
+        current = { usenetPage(section = section) }
         destination = "settings"; refreshNavigation()
-        page(getString(R.string.t_usenet), getString(R.string.t_search_your_indexers_and_stream_straight) +
-            if (DeviceLayout.phone) " " + getString(R.string.t_cast_usenet_page) else "")
+        when (section) {
+            USENET_PROVIDERS -> page(getString(R.string.t_news_providers), usenetRouteNote())
+            USENET_INDEXERS -> page(getString(R.string.t_indexers), "")
+            USENET_STREAMING -> page(getString(R.string.rg_streaming), usenetRouteNote())
+            USENET_SEARCH -> page(getString(R.string.t_search), "")
+            USENET_ADVANCED -> page(L10n.tr(R.string.tc_advanced, "Advanced"), "")
+            else -> page(getString(R.string.t_usenet), getString(R.string.t_search_your_indexers_and_stream_straight) +
+                if (DeviceLayout.phone) " " + getString(R.string.t_cast_usenet_page) else "")
+        }
         val providers = try { NewsProviders(store).load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
+        val indexerConfig = NewznabIndexers(store)
+        val indexers = try { indexerConfig.load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
+        val nextTier = dev.pov.tv.data.UsenetSearch.nextTierQuality(store)
+        when (section) {
+            USENET_PROVIDERS -> usenetProviderRows(providers)
+            USENET_INDEXERS -> usenetIndexerRows(providers, indexerConfig, indexers, nextTier)
+            USENET_STREAMING -> usenetStreamingRows(providers)
+            USENET_SEARCH -> usenetSearchRows(indexers, nextTier)
+            USENET_ADVANCED -> usenetHeaderRows()
+            else -> usenetMenu(providers, indexers)
+        }
+        body.addView(View(this), margin(-1, 24))
+        if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
+    /** Said where the news providers are set up while something else plays the links, so nobody wonders why they do nothing. */
+    private fun usenetRouteNote(): String = dev.pov.tv.data.UsenetRoute.playsWith(store).takeIf { it != dev.pov.tv.data.UsenetRoute.NEWS }
+        ?.let { L10n.tr(R.string.tc_not_used_with_x, "Not used while playing with %1\$s", DebridServices.name(it)) }.orEmpty()
+
+    private fun usenetMenu(providers: List<NewsProvider>, indexers: List<NewznabIndexer>) {
+        val playCard = settingsGroup(getString(R.string.tc_set_up_heading), null)
+        // Play Usenet links with (Settings → Sources → Usenet): the news providers, TorBox (Pro) or Deepbrid.
+        fun routeLabel(value: String) = when (value) {
+            dev.pov.tv.data.UsenetRoute.TORBOX -> getString(R.string.t_torbox_usenet)
+            dev.pov.tv.data.UsenetRoute.DEEPBRID -> getString(R.string.t_deepbrid_usenet)
+            dev.pov.tv.data.UsenetRoute.OFFCLOUD -> L10n.tr(R.string.tc_offcloud_usenet_caches_it_first, "Offcloud Usenet (caches it first)")
+            else -> getString(R.string.t_your_news_providers)
+        }
+        settingsRow(playCard, getString(R.string.t_play_usenet_links_with), routeLabel(dev.pov.tv.data.UsenetRoute.playsWith(store)),
+            getString(R.string.t_torbox_usenet_hint)) {
+            val choices = dev.pov.tv.data.UsenetRoute.CHOICES
+            PovAlertBuilder(this).setTitle(getString(R.string.t_play_usenet_links_with))
+                .setSingleChoiceItems(choices.map(::routeLabel).toTypedArray(), choices.indexOf(dev.pov.tv.data.UsenetRoute.playsWith(store))) { dialog, index ->
+                    val chosen = choices[index]
+                    if (chosen != dev.pov.tv.data.UsenetRoute.NEWS && chosen !in DebridServices.connected(store))
+                        toast(getString(R.string.t_connect_x_in_settings_first, DebridServices.name(chosen)))
+                    dev.pov.tv.data.UsenetRoute.set(store, chosen)
+                    TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
+                    dialog.dismiss(); usenetPage("setting:" + getString(R.string.t_play_usenet_links_with))
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+        fun count(on: Int, all: Int) = if (all == 0) getString(R.string.t_not_set_up) else getString(R.string.t_x_of_x_on, on, all)
+        fun names(all: List<String>) = all.take(5).joinToString(", ") + if (all.size > 5) " +${all.size - 5}" else ""
+        val lists = playCard
+        val providersOn = providers.filter { it.enabled }
+        settingsRow(lists, getString(R.string.t_news_providers), count(providersOn.size, providers.size),
+            listOf(usenetRouteNote(), names(providersOn.map { it.name })).filter(String::isNotBlank).joinToString(" · ").ifBlank { getString(R.string.t_pick_yours_from_the_list_or) }) {
+            navigate { usenetPage(section = USENET_PROVIDERS) } }
+        val indexersOn = indexers.filter { it.enabled }
+        // One that keeps answering too late is named here too, not only on its own row.
+        val speeds = SourceSearchPreferences(this)
+        val late = indexersOn.mapNotNull { indexer -> speeds.lateInARow(if (indexer.id == "easynews") "easynews" else "indexer:${indexer.id}")
+            .takeIf { it > 1 }?.let { "${indexer.name}: " + L10n.tr(R.string.t_late_x_in_a_row, "late %1\$s× in a row", it) } }
+        settingsRow(lists, getString(R.string.t_indexers), count(indexersOn.size, indexers.size),
+            (listOf(names(indexersOn.map { it.name })) + late.take(2)).filter(String::isNotBlank).joinToString(" · ").ifBlank { getString(R.string.t_pick_a_known_indexer_and_enter) }) {
+            navigate { usenetPage(section = USENET_INDEXERS) } }
+        val easynewsLinked = Easynews.credentials(store) != null
+        settingsRow(lists, getString(R.string.rg_easynews_row), if (!easynewsLinked) getString(R.string.t_not_connected) else if (Easynews.enabled(store)) getString(R.string.t_on) else getString(R.string.t_off),
+            getString(R.string.t_search_usenet_with_your_easynews_account),
+            status = Easynews.active(store)) { if (Easynews.credentials(store) == null) connectEasynews() else navigate { easynewsPage() } }
+        val more = settingsGroup(getString(R.string.tc_more_heading), null)
+        val catalogIndexers = IndexerCatalog.indexers(store).size
+        settingsRow(more, L10n.tr(R.string.tc_usenet_catalog, "Usenet Catalog"), if (catalogIndexers == 0) getString(R.string.t_not_set_up) else "$catalogIndexers ${if (catalogIndexers == 1) "indexer" else "indexers"}",
+            L10n.tr(R.string.tc_the_newest_movies_and_shows_posted_on_your, "The newest movies and shows posted on your indexers, as Home rows."), status = catalogIndexers > 0) { navigate { usenetCatalogPage() } }
+        settingsRow(more, getString(R.string.rg_streaming), "", L10n.tr(R.string.tc_usenet_streaming_row, "Connections, NZB prefetch and missing pieces")) { navigate { usenetPage(section = USENET_STREAMING) } }
+        settingsRow(more, getString(R.string.t_search), "", L10n.tr(R.string.tc_usenet_search_row, "Audio language and when the next priority is searched")) { navigate { usenetPage(section = USENET_SEARCH) } }
+        settingsRow(more, L10n.tr(R.string.tc_advanced, "Advanced"), "", L10n.tr(R.string.tc_usenet_advanced_row, "The names sent to your indexers")) { navigate { usenetPage(section = USENET_ADVANCED) } }
+    }
+
+    private fun usenetProviderRows(providers: List<NewsProvider>) {
         // Adding comes first in each card: "Add news provider" / "Add indexer" were the last rows, under the settings.
-        val providerCard = settingsGroup(getString(R.string.t_news_providers), "library")
+        val providerCard = settingsGroup("", null, heading = false)
         settingsRow(providerCard, "+  " + getString(R.string.t_add_news_provider), "", getString(R.string.t_pick_yours_from_the_list_or)) { chooseNewsProviderPreset() }
         if (providers.isNotEmpty()) holdHint(providerCard, getString(R.string.t_a_provider))
         fun providerValue(provider: dev.pov.tv.data.NewsProvider) = listOfNotNull(if (provider.backup) getString(R.string.t_backup) else getString(R.string.t_main),
@@ -12788,13 +13403,13 @@ class MainActivity : Activity() {
                     it.text = listOf(providerValue(provider), providerDetail(provider)).filter { part -> part.isNotBlank() }.joinToString(" \u00b7 "); colorPings(it) }
             }
         }
+    }
+
+    private fun usenetIndexerRows(providers: List<NewsProvider>, indexerConfig: NewznabIndexers, indexers: List<NewznabIndexer>, nextTier: Int) {
         fun addIndexerRow(card: LinearLayout) = settingsRow(card, "+  " + getString(R.string.t_add_indexer), "",
             if (providers.none { it.enabled }) getString(R.string.t_add_a_news_provider_first_indexer) else getString(R.string.t_pick_a_known_indexer_and_enter)) { chooseIndexerPreset() }
         val indexerPings = mutableListOf<Triple<String, String, () -> String>>()
-        val indexerConfig = NewznabIndexers(store)
-        val indexers = try { indexerConfig.load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
         // One card per priority, saying when it is searched; without priorities, one card as before.
-        val nextTier = dev.pov.tv.data.UsenetSearch.nextTierQuality(store)
         val prioritized = indexers.map { it.priority }.distinct().size > 1 || indexers.any { it.backupOnly }
         val levels = indexers.sortedWith(compareBy({ it.backupOnly }, { it.priority })).groupBy { if (it.backupOnly) -1 else it.priority }
         // With priorities the indexers are several cards: adding gets its own card above them, not inside Priority 1.
@@ -12828,71 +13443,58 @@ class MainActivity : Activity() {
         })
         pingIndexerRows(indexerPings)
         if (indexers.isEmpty()) addIndexerRow(settingsGroup(getString(R.string.t_indexers), "library"))
+    }
 
-        // How Usenet links play: where from, and the connection settings.
-        val streamCard = settingsGroup(getString(R.string.rg_streaming), "library")
-        // Play Usenet links with (TorBox and Deepbrid are experimental): the news providers, TorBox (Pro) or Deepbrid.
-        fun routeLabel(value: String) = when (value) {
-            dev.pov.tv.data.UsenetRoute.TORBOX -> getString(R.string.t_torbox_usenet)
-            dev.pov.tv.data.UsenetRoute.DEEPBRID -> getString(R.string.t_deepbrid_usenet)
-            else -> getString(R.string.t_your_news_providers)
-        }
-        settingsRow(streamCard, getString(R.string.t_play_usenet_links_with), routeLabel(dev.pov.tv.data.UsenetRoute.get(store)),
-            getString(R.string.t_torbox_usenet_hint)) {
-            val choices = dev.pov.tv.data.UsenetRoute.CHOICES
-            PovAlertBuilder(this).setTitle(getString(R.string.t_play_usenet_links_with))
-                .setSingleChoiceItems(choices.map(::routeLabel).toTypedArray(), choices.indexOf(dev.pov.tv.data.UsenetRoute.get(store))) { dialog, index ->
-                    val chosen = choices[index]
-                    if (chosen != dev.pov.tv.data.UsenetRoute.NEWS && chosen !in DebridServices.connected(store))
-                        toast(getString(R.string.t_connect_x_in_settings_first, DebridServices.name(chosen)))
-                    dev.pov.tv.data.UsenetRoute.set(store, chosen)
-                    TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
-                    dialog.dismiss(); usenetPage("setting:" + getString(R.string.t_play_usenet_links_with))
-                }.setNegativeButton(getString(R.string.t_cancel), null).show()
-        }
+    /** How Usenet links play from the news providers. */
+    private fun usenetStreamingRows(providers: List<NewsProvider>) {
+        val streamCard = settingsGroup("", null, heading = false)
         // Only with more than one main provider: with one, its own connection number is the limit.
         if (providers.count { it.enabled && !it.backup } > 1) {
             val total = NewsProviders.total { store.get(it) }
             settingsRow(streamCard, getString(R.string.t_total_connections), if (total == 0) getString(R.string.t_auto) else "$total",
                 getString(R.string.t_total_connections_hint)) {
                 val next = NewsProviders.TOTAL_CHOICES[(NewsProviders.TOTAL_CHOICES.indexOf(total) + 1) % NewsProviders.TOTAL_CHOICES.size]
-                store.put(NewsProviders.TOTAL_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_total_connections))
+                store.put(NewsProviders.TOTAL_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_total_connections), USENET_STREAMING)
             }
         }
         val warm = NewsProviders.warm { store.get(it) }
         settingsRow(streamCard, getString(R.string.t_warm_connections), if (warm == 0) getString(R.string.t_off) else "$warm",
             getString(R.string.t_signs_in_to_your_main_provider)) {
             val next = NewsProviders.WARM_CHOICES[(NewsProviders.WARM_CHOICES.indexOf(warm) + 1) % NewsProviders.WARM_CHOICES.size]
-            store.put(NewsProviders.WARM_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_warm_connections))
+            store.put(NewsProviders.WARM_KEY, next.toString()); usenetPage("setting:" + getString(R.string.t_warm_connections), USENET_STREAMING)
         }
         // The top link's NZB downloaded while the link list is on screen, so pressing play skips that step (1–2 s).
         val prefetch = UsenetPlayback.prefetchEnabled(store)
         settingsRow(streamCard, getString(R.string.t_prefetch_top_nzb), if (prefetch) getString(R.string.t_on) else getString(R.string.t_off),
             getString(R.string.t_prefetch_top_nzb_hint)) {
-            UsenetPlayback.setPrefetch(store, !prefetch); usenetPage("setting:" + getString(R.string.t_prefetch_top_nzb))
+            UsenetPlayback.setPrefetch(store, !prefetch); usenetPage("setting:" + getString(R.string.t_prefetch_top_nzb), USENET_STREAMING)
         }
         // An article lost on every provider becomes a short glitch instead of the end of the film (5 at most per video).
         val fillHoles = store.get(dev.pov.tv.usenet.HoleFilling.SETTING) != "false"
         settingsRow(streamCard, getString(R.string.t_fill_missing_pieces), if (fillHoles) getString(R.string.t_on) else getString(R.string.t_off),
             getString(R.string.t_fill_missing_pieces_hint)) {
-            store.put(dev.pov.tv.usenet.HoleFilling.SETTING, (!fillHoles).toString()); usenetPage("setting:" + getString(R.string.t_fill_missing_pieces))
+            store.put(dev.pov.tv.usenet.HoleFilling.SETTING, (!fillHoles).toString()); usenetPage("setting:" + getString(R.string.t_fill_missing_pieces), USENET_STREAMING)
         }
+    }
 
-        // How indexers are searched. (Usenet stats has its own row under Settings → Sources.)
-        val searchCard = settingsGroup(getString(R.string.t_search), "library")
+    /** How indexers are searched. */
+    private fun usenetSearchRows(indexers: List<NewznabIndexer>, nextTier: Int) {
+        val searchCard = settingsGroup("", null, heading = false)
         // Releases posted under the title in the audio language (or tagged with it) are often missing from the id search.
         val localSearch = dev.pov.tv.data.UsenetSearch.localSearchOn(store)
         settingsRow(searchCard, getString(R.string.t_search_audio_language), if (localSearch) getString(R.string.t_on) else getString(R.string.t_off),
             getString(R.string.t_search_audio_language_hint)) {
-            store.put(dev.pov.tv.data.UsenetSearch.LOCAL_SEARCH, (!localSearch).toString()); usenetPage("setting:" + getString(R.string.t_search_audio_language))
+            store.put(dev.pov.tv.data.UsenetSearch.LOCAL_SEARCH, (!localSearch).toString()); usenetPage("setting:" + getString(R.string.t_search_audio_language), USENET_SEARCH)
         }
         if (indexers.size > 1) settingsRow(searchCard, L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"), nextTierLabel(nextTier),
             L10n.tr(R.string.t_priority_how_it_works, "Hold an indexer to set its priority. Lower numbers are searched first; indexers with the same number are searched together. Backup indexers run only when nothing was found.")) {
             val choices = dev.pov.tv.data.UsenetSearch.NEXT_TIER_CHOICES
             store.put(dev.pov.tv.data.UsenetSearch.NEXT_TIER_QUALITY, choices[(choices.indexOf(nextTier) + 1) % choices.size].toString())
-            usenetPage("setting:" + L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"))
+            usenetPage("setting:" + L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when"), USENET_SEARCH)
         }
+    }
 
+    private fun usenetHeaderRows() {
         val headerCard = settingsGroup(getString(R.string.t_indexer_headers), "library")
         val checked = store.get(UsenetHeaders.CHECKED).toLongOrNull()
         settingsRow(headerCard, getString(R.string.t_search_header), UsenetHeaders.query { store.get(it) }, getString(R.string.t_the_client_name_sent_with_indexer)) {
@@ -12901,8 +13503,6 @@ class MainActivity : Activity() {
             editUsenetHeader(getString(R.string.t_download_header), UsenetHeaders.GRAB, UsenetHeaders.DEFAULT_GRAB) }
         settingsRow(headerCard, getString(R.string.t_update_now), if (checked == null) getString(R.string.t_not_checked_yet) else getString(R.string.t_checked) + android.text.format.DateUtils.getRelativeTimeSpanString(checked, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS),
             getString(R.string.t_moves_both_headers_to_their_tools)) { updateUsenetHeaders() }
-        body.addView(View(this), margin(-1, 24))
-        if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
     }
 
     /** Usenet stats: per indexer, how its releases played; per news provider, pieces missing, rescues, data and speed. */
@@ -13382,7 +13982,7 @@ class MainActivity : Activity() {
     }
 
     private fun saveNewsProviders(providers: List<NewsProvider>, focus: String? = null) {
-        try { NewsProviders(store).save(providers); usenetPage(focus) } catch (error: Exception) { toast(uiErrorMessage(error)) }
+        try { NewsProviders(store).save(providers); usenetPage(focus, USENET_PROVIDERS) } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
 
     private fun newsProviderActions(provider: NewsProvider, move: (() -> Unit)? = null) {
@@ -13552,8 +14152,65 @@ class MainActivity : Activity() {
         val presets = NewsProviders.PRESETS
         val labels = (listOf(getString(R.string.t_custom_any_server)) + presets.map { it.name }).toTypedArray()
         PovAlertBuilder(this).setTitle(getString(R.string.t_add_news_provider)).setItems(labels) { _, picked ->
-            editNewsProvider(null, presets.getOrNull(picked - 1))
+            val preset = presets.getOrNull(picked - 1)
+            if (preset === NewsProviders.TORBOX && store.has("torbox.token")) torBoxNewsServer()
+            else if (preset === NewsProviders.TORBOX_BETA && store.has("torbox.token")) torBoxBetaServer() else editNewsProvider(null, preset)
         }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** The TorBox news server without typing: its login comes from the connected account, only after the viewer says so. */
+    private fun torBoxNewsServer() {
+        PovAlertBuilder(this).setTitle(L10n.tr(R.string.tc_torbox_news_server, "TorBox news server"))
+            .setMessage(L10n.tr(R.string.tc_set_it_up_with_your_connected_torbox_account, "Set it up with your connected TorBox account? It needs the Pro plan."))
+            .setPositiveButton(L10n.tr(R.string.tc_set_up, "Set up")) { _, _ -> torBoxNewsLogin(false) }
+            .setNeutralButton(L10n.tr(R.string.tc_type_the_login, "Type the login")) { _, _ -> editNewsProvider(null, NewsProviders.TORBOX) }
+            .setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** TorBox's beta news server without typing; saved only once it took the login, as it blocks after a rejected one. */
+    private fun torBoxBetaServer() {
+        PovAlertBuilder(this).setTitle(NewsProviders.TORBOX_BETA.name)
+            .setMessage(L10n.tr(R.string.tc_torbox_beta_setup, "Set it up with your connected TorBox account? It signs in with your TorBox email and API key."))
+            .setPositiveButton(L10n.tr(R.string.tc_set_up, "Set up")) { _, _ ->
+                toast(L10n.tr(R.string.tc_asking_torbox, "Asking TorBox…"))
+                worker.execute {
+                    val beta = NewsProviders.TORBOX_BETA
+                    val result = runCatching {
+                        val login = torbox.betaNewsLogin()
+                        dev.pov.tv.usenet.Nntp.check(dev.pov.tv.usenet.NntpServer(beta.host, beta.port, true, login.user, login.password))
+                        val config = NewsProviders(store); config.save(NewsProviders.withTorBoxBeta(config.load(), login.user, login.password))
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        toast(result.exceptionOrNull()?.let { uiErrorMessage(it as? Exception ?: Exception(it)) } ?: L10n.tr(R.string.tc_torbox_news_server_added, "TorBox news server added"))
+                        if (result.isSuccess && destination == "settings") usenetPage(section = USENET_PROVIDERS)
+                    }
+                }
+            }
+            .setNeutralButton(L10n.tr(R.string.tc_type_the_login, "Type the login")) { _, _ -> editNewsProvider(null, NewsProviders.TORBOX_BETA) }
+            .setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    private fun torBoxNewsLogin(newPassword: Boolean) {
+        toast(L10n.tr(R.string.tc_asking_torbox, "Asking TorBox…"))
+        worker.execute {
+            val result = runCatching {
+                val login = torbox.newsServerLogin(newPassword)
+                // Saved here, not on the screen's side: TorBox shows the password only this once.
+                if (login.password.isNotEmpty()) { val config = NewsProviders(store); config.save(NewsProviders.withTorBox(config.load(), login.user, login.password)) }
+                login
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val login = result.getOrElse { toast(uiErrorMessage(it as? Exception ?: Exception(it))); return@runOnUiThread }
+                if (login.password.isNotEmpty()) { toast(L10n.tr(R.string.tc_torbox_news_server_added, "TorBox news server added")); if (destination == "settings") usenetPage(section = USENET_PROVIDERS); return@runOnUiThread }
+                PovAlertBuilder(this).setTitle(L10n.tr(R.string.tc_torbox_news_server, "TorBox news server"))
+                    .setMessage(L10n.tr(R.string.tc_you_already_have_a_login_for_it_and, "You already have a login for it, and TorBox shows its password only once. Type it in, or get a new password. A new one stops your other Usenet apps until you change it there too."))
+                    .setPositiveButton(L10n.tr(R.string.tc_type_it_in, "Type it in")) { _, _ -> editNewsProvider(null, NewsProviders.TORBOX, login.user) }
+                    .setNeutralButton(L10n.tr(R.string.tc_get_a_new_password, "Get a new password")) { _, _ -> torBoxNewsLogin(true) }
+                    .setNegativeButton(getString(R.string.t_cancel), null).show()
+            }
+        }
     }
 
     /**
@@ -13562,15 +14219,15 @@ class MainActivity : Activity() {
      */
     private fun formWithStatus(form: View, status: TextView): View = column().apply {
         status.maxLines = 3
-        // On a TV the keyboard slides over the dialog (the form keeps its size); a phone's form shrinks to stay above it.
-        addView(CappedScroll(this@MainActivity, resources.displayMetrics.heightPixels * 58 / 100, reserve = dp(64), followKeyboard = DeviceLayout.phone)
+        // The form shrinks to stay above the keyboard, on a TV too: some TVs squeeze the window whatever it asks for,
+        // which cut off the box being typed in and the buttons.
+        addView(CappedScroll(this@MainActivity, resources.displayMetrics.heightPixels * 58 / 100, reserve = dp(64), measured = !DeviceLayout.phone)
             .apply { addView(form) }, margin(-1, -2))
         addView(status, margin(-1, -2).apply { setMargins(dp(18), dp(4), dp(18), dp(4)) })
     }
 
-    /** TV: the window pans to the field being typed in instead of squeezing the form; phone: resize above the keyboard. */
-    private fun formInputMode() = if (DeviceLayout.phone) android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        else android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+    /** The window stays above the keyboard; the form in it shrinks to fit ([CappedScroll]). */
+    private fun formInputMode() = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
 
     /** A form field with its name in small type above it: the hint inside disappears once the field holds text. */
     private fun captioned(field: View): View = column().apply {
@@ -13587,7 +14244,7 @@ class MainActivity : Activity() {
     }
 
     /** Add or edit a news provider: any server, port, SSL on or off, and how many connections to use. */
-    private fun editNewsProvider(provider: NewsProvider?, preset: NewsProviders.Preset?) {
+    private fun editNewsProvider(provider: NewsProvider?, preset: NewsProviders.Preset?, knownUser: String = "") {
         val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
         val plain = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         // Easynews members already gave this app their login: offer it for the Easynews news server.
@@ -13595,7 +14252,7 @@ class MainActivity : Activity() {
         val name = usenetField(getString(R.string.t_name), provider?.name ?: preset?.name.orEmpty(), plain)
         val host = usenetField(getString(R.string.t_server_address_news_example_com), provider?.host ?: preset?.host.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         val port = usenetField(getString(R.string.t_port), (provider?.port ?: preset?.port ?: 563).toString(), InputType.TYPE_CLASS_NUMBER)
-        val user = usenetField(getString(R.string.t_username), provider?.user ?: easynews?.first.orEmpty(), plain)
+        val user = usenetField(getString(R.string.t_username), provider?.user ?: easynews?.first ?: knownUser, plain)
         val password = usenetField(getString(R.string.t_password), provider?.password ?: easynews?.second.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val suggested = minOf(NewsProviders.DEFAULT_CONNECTIONS, preset?.maxConnections ?: NewsProviders.DEFAULT_CONNECTIONS)
         val connections = usenetField(getString(R.string.t_connections), (provider?.connections ?: suggested).toString(), InputType.TYPE_CLASS_NUMBER)
@@ -13604,7 +14261,9 @@ class MainActivity : Activity() {
         val backup = android.widget.CheckBox(this).apply { text = getString(R.string.t_backup_only_fills_in_what_the); isChecked = provider?.backup ?: false; setTextColor(ink) }
         // Switching SSL moves a standard port to its counterpart; a custom port is left alone.
         tls.setOnCheckedChangeListener { _, on -> when (port.text.toString()) { "563", "443" -> if (!on) port.setText("119"); "119", "23", "80" -> if (on) port.setText("563") } }
-        val status = text((preset?.let { getString(R.string.t_x_allows_up_to_x_connections, it.name, it.maxConnections) } ?: getString(R.string.t_connections_1_x, NewsProviders.MAX_CONNECTIONS)) +
+        val betaHint = if (preset === NewsProviders.TORBOX_BETA || provider?.host == NewsProviders.TORBOX_BETA.host)
+            L10n.tr(R.string.tc_torbox_beta_login, "Username: your TorBox email. Password: your TorBox API key.") + " " else ""
+        val status = text(betaHint + (preset?.let { getString(R.string.t_x_allows_up_to_x_connections, it.name, it.maxConnections) } ?: getString(R.string.t_connections_1_x, NewsProviders.MAX_CONNECTIONS)) +
             getString(R.string.t_ssl_uses_port_563_119_without), 13, muted)
         // Two fields to a row, so the whole form and its buttons fit a TV screen.
         fun row(vararg views: Pair<View, Float>) = LinearLayout(this).apply {
@@ -13664,13 +14323,13 @@ class MainActivity : Activity() {
                 val config = NewsProviders(store)
                 val existing = config.load()
                 config.save(if (provider == null) existing + saved else existing.map { if (it.id == provider.id) saved else it })
-                dialog.dismiss(); usenetPage("setting:${saved.name}")
+                dialog.dismiss(); usenetPage("provider-switch:${saved.name}", USENET_PROVIDERS)
             } catch (error: Exception) { status.text = uiErrorMessage(error) }
         }
     }
 
     private fun saveIndexers(indexers: List<NewznabIndexer>, focus: String? = null) {
-        try { NewznabIndexers(store).save(indexers); usenetPage(focus) } catch (error: Exception) { toast(uiErrorMessage(error)) }
+        try { NewznabIndexers(store).save(indexers); usenetPage(focus, USENET_INDEXERS) } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
 
     private fun indexerActions(indexer: NewznabIndexer) {
@@ -13826,7 +14485,7 @@ class MainActivity : Activity() {
                 val existing = config.load()
                 require(existing.none { EasynewsIndexer.isEasynews(it) && it.apiKey == made.apiKey && it.id != made.id }) { getString(R.string.t_this_indexer_is_already_saved) }
                 config.save(if (indexer == null) existing + made else existing.map { if (it.id == indexer.id) made else it })
-                dialog.dismiss(); usenetPage("setting:${made.name}")
+                dialog.dismiss(); usenetPage("indexer-switch:${made.name}", USENET_INDEXERS)
             } catch (error: Exception) { status.text = uiErrorMessage(error) }
         }
     }
@@ -13870,17 +14529,18 @@ class MainActivity : Activity() {
                 val existing = config.load()
                 require(existing.none { it.url == saved.url && it.apiKey == saved.apiKey && it.id != saved.id }) { getString(R.string.t_this_indexer_is_already_saved) }
                 config.save(if (indexer == null) existing + saved else existing.map { if (it.id == indexer.id) saved else it })
-                dialog.dismiss(); usenetPage("setting:${saved.name}")
+                dialog.dismiss(); usenetPage("indexer-switch:${saved.name}", USENET_INDEXERS)
             } catch (error: Exception) { status.text = uiErrorMessage(error) }
         }
     }
 
     /** Settings → Torznab: Jackett, Prowlarr's torrent indexers and any Torznab address, searched for torrent links. */
-    private fun torznabPage(focusTag: String? = null) {
+    /** Settings → Sources → Torznab: the indexers behind one row ([list] is their page), then how they are searched. */
+    private fun torznabPage(focusTag: String? = null, list: Boolean = false) {
         val keepScroll = scroller.scrollY
-        current = { torznabPage() }
+        current = { torznabPage(list = list) }
         destination = "settings"; refreshNavigation()
-        page(getString(R.string.tz_torznab), getString(R.string.tz_subtitle))
+        page(getString(if (list) R.string.t_indexers else R.string.tz_torznab), getString(R.string.tz_subtitle))
         if (DebridServices.connected(store).isEmpty())
             body.addView(text(getString(R.string.tz_need_debrid), 13, muted).apply { setLineSpacing(dp(1).toFloat(), 1f) }, margin(-1, -2, bottom = 12))
         val indexers = try { TorznabIndexers(store).load() } catch (error: Exception) { body.addView(text(uiErrorMessage(error), 15, muted)); emptyList() }
@@ -13894,59 +14554,66 @@ class MainActivity : Activity() {
             settingsRow(card, "+  " + getString(R.string.tz_add), "", getString(R.string.tz_add_desc)) { chooseTorznabKind() }
             if (indexers.size > 1) allOnOff(card, indexers.count { it.enabled }, indexers.size, "torznab-all") { on -> saveTorznab(indexers.map { it.copy(enabled = on) }, "torznab-all-" + if (on) "on" else "off") }
         }
-        // With priorities the list is several cards: adding and all on / off get their own card above them.
-        if (prioritized) topRows(settingsGroup(getString(R.string.t_indexers), "library"))
-        linkColumns(levels.entries.flatMapIndexed { index, (level, group) ->
-            val title = when {
-                !prioritized -> getString(R.string.t_indexers)
-                level == -1 -> L10n.tr(R.string.t_indexers_backup_heading, "Backup · only if nothing was found above")
-                index == 0 -> L10n.tr(R.string.t_indexers_first_heading, "Priority %1\$s · searched first, all together", level)
-                else -> L10n.tr(R.string.t_indexers_next_heading, "Priority %1\$s · together, only if the ones above find %2\$s", level, nextTierShortfall(nextTier))
+        if (list) {
+            // With priorities the list is several cards: adding and all on / off get their own card above them.
+            if (prioritized) topRows(settingsGroup(getString(R.string.t_indexers), "library"))
+            linkColumns(levels.entries.flatMapIndexed { index, (level, group) ->
+                val title = when {
+                    !prioritized -> getString(R.string.t_indexers)
+                    level == -1 -> L10n.tr(R.string.t_indexers_backup_heading, "Backup · only if nothing was found above")
+                    index == 0 -> L10n.tr(R.string.t_indexers_first_heading, "Priority %1\$s · searched first, all together", level)
+                    else -> L10n.tr(R.string.t_indexers_next_heading, "Priority %1\$s · together, only if the ones above find %2\$s", level, nextTierShortfall(nextTier))
+                }
+                val card = settingsGroup(title, "library")
+                if (index == 0) { if (!prioritized) topRows(card); holdHint(card, getString(R.string.t_an_indexer)) }
+                group.map { indexer ->
+                    val host = runCatching { java.net.URI(indexer.url).host }.getOrNull().orEmpty()
+                    fun value() = listOfNotNull(host, hostPort(indexer.url)?.takeIf { indexer.enabled }?.let { (h, port) -> pingLabel(h, port) }).joinToString(" · ")
+                    val more = listOf(torznabKindName(indexer.kind), SourceSearchPreferences(this).speedLabel("torznab:${indexer.id}")).filter(String::isNotBlank).joinToString(" · ")
+                    if (indexer.enabled) pinged += Triple("torznab-switch:${indexer.name}", indexer.url) { listOf(value(), more).filter(String::isNotBlank).joinToString(" \u00b7 ") }
+                    switchSettingsRow(card, indexer.name, value(), more, indexer.enabled, "torznab-switch",
+                        toggle = { saveTorznab(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "torznab-switch:${indexer.name}") },
+                        menu = { torznabActions(indexer) })
+                }
+            })
+            if (indexers.isEmpty()) topRows(settingsGroup(getString(R.string.t_indexers), "library"))
+        } else {
+            val menu = settingsGroup("", null, heading = false)
+            val on = indexers.filter { it.enabled }
+            settingsRow(menu, getString(R.string.t_indexers), if (indexers.isEmpty()) getString(R.string.t_not_set_up) else getString(R.string.t_x_of_x_on, on.size, indexers.size),
+                on.take(5).joinToString(", ") { it.name } .plus(if (on.size > 5) " +${on.size - 5}" else "").ifBlank { getString(R.string.tz_add_desc) }) { navigate { torznabPage(list = true) } }
+            // How the indexers are searched.
+            val options = settingsGroup(getString(R.string.t_search), "library")
+            val nextLabel = L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when")
+            if (indexers.size > 1) settingsRow(options, nextLabel, nextTierLabel(nextTier),
+                L10n.tr(R.string.t_priority_how_it_works, "Hold an indexer to set its priority. Lower numbers are searched first; indexers with the same number are searched together. Backup indexers run only when nothing was found.")) {
+                val choices = UsenetSearch.NEXT_TIER_CHOICES
+                store.put(TorznabIndexers.NEXT_TIER_QUALITY, choices[(choices.indexOf(nextTier) + 1) % choices.size].toString())
+                torznabPage("setting:$nextLabel")
             }
-            val card = settingsGroup(title, "library")
-            if (index == 0) { if (!prioritized) topRows(card); holdHint(card, getString(R.string.t_an_indexer)) }
-            group.map { indexer ->
-                val host = runCatching { java.net.URI(indexer.url).host }.getOrNull().orEmpty()
-                fun value() = listOfNotNull(host, hostPort(indexer.url)?.takeIf { indexer.enabled }?.let { (h, port) -> pingLabel(h, port) }).joinToString(" · ")
-                val more = listOf(torznabKindName(indexer.kind), SourceSearchPreferences(this).speedLabel("torznab:${indexer.id}")).filter(String::isNotBlank).joinToString(" · ")
-                if (indexer.enabled) pinged += Triple("torznab-switch:${indexer.name}", indexer.url) { listOf(value(), more).filter(String::isNotBlank).joinToString(" \u00b7 ") }
-                switchSettingsRow(card, indexer.name, value(), more, indexer.enabled, "torznab-switch",
-                    toggle = { saveTorznab(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "torznab-switch:${indexer.name}") },
-                    menu = { torznabActions(indexer) })
+            val limit = TorznabIndexers.resultLimit { store.get(it) }
+            settingsRow(options, getString(R.string.tz_results_limit), "$limit", getString(R.string.tz_results_limit_desc)) {
+                val choices = TorznabIndexers.RESULT_LIMIT_CHOICES
+                store.put(TorznabIndexers.RESULT_LIMIT, choices[(choices.indexOf(limit) + 1) % choices.size].toString())
+                torznabPage("setting:" + getString(R.string.tz_results_limit))
             }
-        })
-        if (indexers.isEmpty()) topRows(settingsGroup(getString(R.string.t_indexers), "library"))
-        // How the indexers are searched.
-        val options = settingsGroup(getString(R.string.t_search), "library")
-        val nextLabel = L10n.tr(R.string.t_go_to_next_priority_when, "Go to the next priority when")
-        if (indexers.size > 1) settingsRow(options, nextLabel, nextTierLabel(nextTier),
-            L10n.tr(R.string.t_priority_how_it_works, "Hold an indexer to set its priority. Lower numbers are searched first; indexers with the same number are searched together. Backup indexers run only when nothing was found.")) {
-            val choices = UsenetSearch.NEXT_TIER_CHOICES
-            store.put(TorznabIndexers.NEXT_TIER_QUALITY, choices[(choices.indexOf(nextTier) + 1) % choices.size].toString())
-            torznabPage("setting:$nextLabel")
+            val lookupOn = dev.pov.tv.data.TorrentFiles.enabled { store.get(it) }
+            settingsRow(options, getString(R.string.tz_private_links), if (lookupOn) getString(R.string.t_on) else getString(R.string.t_off), getString(R.string.tz_private_links_desc)) {
+                store.put(dev.pov.tv.data.TorrentFiles.SETTING, (!lookupOn).toString())
+                torznabPage("setting:" + getString(R.string.tz_private_links))
+            }
+            // Prowlarr's list is brought in step whenever this page opens; this asks again now.
+            if (hasProwlarr) settingsRow(options, getString(R.string.tz_refresh_prowlarr), "", getString(R.string.tz_refresh_prowlarr_desc)) { syncProwlarr(quiet = false, list = list) }
         }
-        val limit = TorznabIndexers.resultLimit { store.get(it) }
-        settingsRow(options, getString(R.string.tz_results_limit), "$limit", getString(R.string.tz_results_limit_desc)) {
-            val choices = TorznabIndexers.RESULT_LIMIT_CHOICES
-            store.put(TorznabIndexers.RESULT_LIMIT, choices[(choices.indexOf(limit) + 1) % choices.size].toString())
-            torznabPage("setting:" + getString(R.string.tz_results_limit))
-        }
-        val lookupOn = dev.pov.tv.data.TorrentFiles.enabled { store.get(it) }
-        settingsRow(options, getString(R.string.tz_private_links), if (lookupOn) getString(R.string.t_on) else getString(R.string.t_off), getString(R.string.tz_private_links_desc)) {
-            store.put(dev.pov.tv.data.TorrentFiles.SETTING, (!lookupOn).toString())
-            torznabPage("setting:" + getString(R.string.tz_private_links))
-        }
-        // Prowlarr's list is brought in step whenever this page opens; this asks again now.
-        if (hasProwlarr) settingsRow(options, getString(R.string.tz_refresh_prowlarr), "", getString(R.string.tz_refresh_prowlarr_desc)) { syncProwlarr(quiet = false) }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
         // Indexers added or deleted in Prowlarr since: brought in step whenever this page opens.
         pingIndexerRows(pinged)
-        if (focusTag == null && hasProwlarr) syncProwlarr(quiet = true)
+        if (focusTag == null && hasProwlarr) syncProwlarr(quiet = true, list = list)
     }
 
     /** Matches the Torznab indexers to their Prowlarr servers; [quiet] (page opened) says something only when it changed them. */
-    private fun syncProwlarr(quiet: Boolean) {
+    private fun syncProwlarr(quiet: Boolean, list: Boolean) {
         val request = generation
         worker.execute {
             val result = runCatching { dev.pov.tv.data.ProwlarrSync.sync(store) }
@@ -13955,7 +14622,7 @@ class MainActivity : Activity() {
                 val synced = result.getOrNull()
                 when {
                     synced == null -> if (!quiet) toast(uiErrorMessage(result.exceptionOrNull() as? Exception ?: IllegalStateException()))
-                    synced.added + synced.removed > 0 -> { toast(getString(R.string.tz_prowlarr_synced, synced.added, synced.removed)); torznabPage("setting:" + getString(R.string.tz_refresh_prowlarr)) }
+                    synced.added + synced.removed > 0 -> { toast(getString(R.string.tz_prowlarr_synced, synced.added, synced.removed)); torznabPage("setting:" + if (list) "+  " + getString(R.string.tz_add) else getString(R.string.tz_refresh_prowlarr), list) }
                     quiet -> Unit
                     synced.failed > 0 -> toast(getString(R.string.tz_prowlarr_no_answer))
                     else -> toast(getString(R.string.tz_prowlarr_up_to_date))
@@ -13967,7 +14634,7 @@ class MainActivity : Activity() {
     private fun torznabKindName(kind: String) = when (kind) { TorznabIndexers.JACKETT -> "Jackett"; TorznabIndexers.PROWLARR -> "Prowlarr"; else -> "Torznab" }
 
     private fun saveTorznab(indexers: List<TorznabIndexer>, focus: String? = null) {
-        try { TorznabIndexers(store).save(indexers); dev.pov.tv.data.Torznab.results.clear(); torznabPage(focus) } catch (error: Exception) { toast(uiErrorMessage(error)) }
+        try { TorznabIndexers(store).save(indexers); dev.pov.tv.data.Torznab.results.clear(); torznabPage(focus, list = true) } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
 
     private fun torznabActions(indexer: TorznabIndexer) {
@@ -14072,7 +14739,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
                         save.isEnabled = true
-                        outcome.onSuccess { added -> toast(getString(R.string.tz_prowlarr_added, added)); dialog.dismiss(); torznabPage() }
+                        outcome.onSuccess { added -> toast(getString(R.string.tz_prowlarr_added, added)); dialog.dismiss(); torznabPage(list = true) }
                             .onFailure { status.text = uiErrorMessage(it as? Exception ?: Exception(it)) }
                     }
                 }
@@ -14084,7 +14751,7 @@ class MainActivity : Activity() {
                 val existing = config.load()
                 require(existing.none { it.url == saved.url && it.apiKey == saved.apiKey && it.id != saved.id }) { getString(R.string.t_this_indexer_is_already_saved) }
                 config.save(if (indexer == null) existing + saved else existing.map { if (it.id == indexer.id) saved else it })
-                dialog.dismiss(); torznabPage("torznab-switch:${saved.name}")
+                dialog.dismiss(); torznabPage("torznab-switch:${saved.name}", list = true)
             } catch (error: Exception) { status.text = uiErrorMessage(error) }
         }
     }
@@ -14099,7 +14766,7 @@ class MainActivity : Activity() {
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val typed = UsenetHeaders.clean(field.text.toString())
             if (typed.isBlank() || typed == default) store.remove(key) else store.put(key, typed)
-            dialog.dismiss(); usenetPage("setting:$label")
+            dialog.dismiss(); usenetPage("setting:$label", USENET_ADVANCED)
         }
     }
 
@@ -14110,7 +14777,7 @@ class MainActivity : Activity() {
                 val changed = UsenetHeaders.refresh({ store.get(it) }, { key, value -> store.put(key, value) })
                 if (changed.isEmpty()) getString(R.string.t_both_headers_are_already_current) else getString(R.string.t_updated_to_x, changed.joinToString(" and "))
             } catch (error: Exception) { getString(R.string.t_couldn_t_check_just_now_try) }
-            runOnUiThread { if (!isFinishing && !isDestroyed) { toast(result); if (destination == "settings") usenetPage("setting:" + getString(R.string.t_update_now)) } }
+            runOnUiThread { if (!isFinishing && !isDestroyed) { toast(result); if (destination == "settings") usenetPage("setting:" + getString(R.string.t_update_now), USENET_ADVANCED) } }
         }
     }
 
@@ -14370,65 +15037,52 @@ class MainActivity : Activity() {
             }
                 }
                 "sources" -> {
-            // How long a search goes on comes first: it applies to every source below.
-            searchSettingsRows(settingsGroup(getString(R.string.t_search), "library"))
-            val scrapers = settingsGroup(getString(R.string.rg_scrapers), "library")
-            val providerList = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
-            settingsRow(scrapers, getString(R.string.t_source_providers), if (providerList.isEmpty()) getString(R.string.t_none_added) else getString(R.string.t_x_of_x_on, providerList.count { it.enabled }, providerList.size),
-                getString(R.string.t_your_stremio_scraper_add_ons_such),
-                status = providerList.any { it.enabled }) { navigate { sourceProvidersPage() } }
-            val torznab = runCatching { TorznabIndexers(store).load() }.getOrDefault(emptyList())
-            settingsRow(scrapers, getString(R.string.tz_torznab), if (torznab.isEmpty()) getString(R.string.t_not_set_up) else getString(R.string.t_x_of_x_on, torznab.count { it.enabled }, torznab.size),
-                getString(R.string.tz_row_desc), status = torznab.any { it.enabled } && DebridServices.connected(store).isNotEmpty()) { navigate { torznabPage() } }
-            val sources = settingsGroup(getString(R.string.t_debrid_services), "library")
+            // A short menu: each kind of source has its own page, and its row says what is set up there.
+            val menu = settingsGroup(getString(R.string.t_sources), "library")
+            fun count(on: Int, all: Int) = if (all == 0) getString(R.string.t_not_set_up) else getString(R.string.t_x_of_x_on, on, all)
             val linkedDebrids = DebridServices.linked(store); val activeDebrids = DebridServices.connected(store)
-            settingsRow(sources, getString(R.string.t_debrid_services), if (linkedDebrids.isEmpty()) getString(R.string.t_none_connected) else getString(R.string.t_x_of_x_on, activeDebrids.size, linkedDebrids.size),
+            settingsRow(menu, getString(R.string.t_debrid_services), if (linkedDebrids.isEmpty()) getString(R.string.t_none_connected) else getString(R.string.t_x_of_x_on, activeDebrids.size, linkedDebrids.size),
                 if (activeDebrids.isEmpty()) getString(R.string.t_connect_offcloud_torbox_real_debrid_and)
                 else getString(R.string.t_cached_links_play_from_x, activeDebrids.joinToString(" → ") { DebridServices.name(it) }), status = activeDebrids.isNotEmpty()) { navigate { debridServicesPage() } }
-            val mediaFlow = MediaFlowProxy(store).load()
-            settingsRow(sources, getString(R.string.t_mediaflow_proxy),
-                if (!mediaFlow.ready) getString(R.string.t_off) else getString(R.string.t_mediaflow_x_items, mediaFlow.debrid.size, mediaFlow.addons.size),
-                getString(R.string.t_mediaflow_row_desc), status = mediaFlow.ready && (mediaFlow.debrid.isNotEmpty() || mediaFlow.addons.isNotEmpty())) { navigate { mediaFlowPage() } }
-            // Debrid stats, under MediaFlow Proxy, once a service is linked (as Usenet stats sits in the Usenet group).
-            if (linkedDebrids.isNotEmpty()) settingsRow(sources, getString(R.string.ds_title), "", getString(R.string.ds_row_hint)) { navigate { debridStatsPage() } }
-            val usenetGroup = settingsGroup(getString(R.string.t_usenet), "library")
-            val easynewsLinked = Easynews.credentials(store) != null
-            settingsRow(usenetGroup, getString(R.string.rg_easynews_row), if (!easynewsLinked) getString(R.string.t_not_connected) else if (Easynews.enabled(store)) getString(R.string.t_on) else getString(R.string.t_off),
-                getString(R.string.t_search_usenet_with_your_easynews_account),
-                status = Easynews.active(store)) { if (Easynews.credentials(store) == null) connectEasynews() else navigate { easynewsPage() } }
             val newsOn = runCatching { NewsProviders(store).load().count { it.enabled } }.getOrDefault(0)
             val indexersOn = runCatching { NewznabIndexers(store).load().count { it.enabled } }.getOrDefault(0)
-            settingsRow(usenetGroup, getString(R.string.t_usenet), if (newsOn == 0 && indexersOn == 0) getString(R.string.t_not_set_up) else "$newsOn ${if (newsOn == 1) "provider" else "providers"} · $indexersOn ${if (indexersOn == 1) "indexer" else "indexers"}",
+            settingsRow(menu, getString(R.string.t_usenet), if (newsOn == 0 && indexersOn == 0) (if (Easynews.active(store)) getString(R.string.t_easynews) else getString(R.string.t_not_set_up))
+                else "$newsOn ${if (newsOn == 1) "provider" else "providers"} · $indexersOn ${if (indexersOn == 1) "indexer" else "indexers"}",
                 getString(R.string.t_stream_straight_from_your_news_providers),
-                status = newsOn > 0 && indexersOn > 0) { navigate { usenetPage() } }
-            if (newsOn > 0) settingsRow(usenetGroup, getString(R.string.us_title), "", getString(R.string.us_row_hint)) { navigate { usenetStatsPage() } }
-            else settingsRow(usenetGroup, getString(R.string.us_title), getString(R.string.t_not_set_up), getString(R.string.rg_stats_setup_hint)) {
+                status = (newsOn > 0 || dev.pov.tv.data.UsenetRoute.playsWith(store) != dev.pov.tv.data.UsenetRoute.NEWS) && indexersOn > 0 || Easynews.active(store)) { navigate { usenetPage() } }
+            val addons = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
+            val torznab = runCatching { TorznabIndexers(store).load() }.getOrDefault(emptyList())
+            settingsRow(menu, getString(R.string.rg_scrapers), "", getString(R.string.t_source_providers) + ": " + count(addons.count { it.enabled }, addons.size) + " · " +
+                getString(R.string.tz_torznab) + ": " + count(torznab.count { it.enabled }, torznab.size), status = addons.any { it.enabled } || torznab.any { it.enabled }) {
+                navigate { sourceMenuPage(SOURCE_SCRAPERS) } }
+            settingsRow(menu, L10n.tr(R.string.tc_file_hosters, "File hosters"), "", getString(R.string.tc_file_hosters_row)) { navigate { sourceMenuPage(SOURCE_HOSTERS) } }
+            val p2p = dev.pov.tv.data.P2p.enabled(store)
+            settingsRow(menu, "P2P streaming", if (p2p) getString(R.string.t_on) else getString(R.string.t_off),
+                getString(R.string.tc_p2p_row), status = p2p) { navigate { sourceMenuPage(SOURCE_P2P) } }
+            settingsRow(menu, getString(R.string.t_search), "", listOf(R.string.t_search_goal, R.string.t_max_search_time, R.string.so_title).joinToString(" · ") { getString(it) }) {
+                navigate { sourceMenuPage(SOURCE_SEARCH) } }
+            val shown = listOf(SourceKinds.DEBRID to R.string.t_debrid_links, SourceKinds.USENET to R.string.t_usenet_links, SourceKinds.DIRECT to R.string.t_direct_links)
+                .filter { SourceKinds.enabled(store, it.first) }.map { getString(it.second) } +
+                listOfNotNull(getString(R.string.iptv_links).takeIf { iptvOn() }, getString(R.string.iptv_vod_links).takeIf { IptvAccounts.vodOn(store) })
+            settingsRow(menu, getString(R.string.rg_links_to_show), "", shown.joinToString(" · ").ifBlank { getString(R.string.t_off) }) { navigate { sourceMenuPage(SOURCE_LINKS) } }
+                }
+                "stats" -> {
+            val card = settingsGroup(getString(R.string.tc_stats), "settings")
+            val debrid = dev.pov.tv.data.DebridStats
+            if (debrid.file == null) debrid.file = java.io.File(filesDir, "debrid-stats.json")
+            val services = runCatching { debrid.services(null) }.getOrDefault(emptyList())
+            settingsRow(card, getString(R.string.ds_title), if (services.isEmpty()) "" else getString(R.string.ds_plays, services.sumOf { it.plays }),
+                if (DebridServices.linked(store).isEmpty()) getString(R.string.t_connect_offcloud_torbox_real_debrid_and) else getString(R.string.ds_row_hint)) {
+                navigate { if (DebridServices.linked(store).isEmpty() && services.isEmpty()) debridServicesPage() else debridStatsPage() } }
+            val usenet = dev.pov.tv.usenet.UsenetStats
+            if (usenet.file == null) usenet.file = java.io.File(filesDir, "usenet-stats.json")
+            val releases = runCatching { usenet.indexers(null).sumOf { it.total } }.getOrDefault(0)
+            val news = runCatching { NewsProviders(store).load().any { it.enabled } }.getOrDefault(false)
+            if (news || releases > 0) settingsRow(card, getString(R.string.us_title), if (releases == 0) "" else getString(R.string.us_releases, releases), getString(R.string.us_row_hint)) { navigate { usenetStatsPage() } }
+            else settingsRow(card, getString(R.string.us_title), getString(R.string.t_not_set_up), getString(R.string.rg_stats_setup_hint)) {
                 PovAlertBuilder(this).setTitle(getString(R.string.us_title)).setMessage(getString(R.string.rg_stats_setup_message))
                     .setPositiveButton(getString(R.string.rg_set_up_usenet)) { _, _ -> navigate { usenetPage() } }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
-            }
-            p2pSettings()
-            // One switch per kind of link: off hides every link of that kind and skips its searches, while the
-            // services, add-ons and indexers behind it stay set up for when it is turned back on.
-            val kinds = settingsGroup(getString(R.string.rg_links_to_show), "library")
-            listOf(SourceKinds.DEBRID to (R.string.t_debrid_links to R.string.t_debrid_links_hint),
-                SourceKinds.USENET to (R.string.t_usenet_links to R.string.t_usenet_links_hint),
-                SourceKinds.DIRECT to (R.string.t_direct_links to R.string.t_direct_links_hint)).forEach { (kind, text) ->
-                settingsToggle(kinds, getString(text.first), getString(text.second), SourceKinds.enabled(store, kind)) { on ->
-                    SourceKinds.setEnabled(store, kind, on)
-                }
-            }
-            // IPTV: two switches, its Live TV channels and its film and show links (each source also has its own switch).
-            // Both change in place: the page, its scroll and focus stay as they are.
-            settingsToggle(kinds, getString(R.string.iptv_links), getString(R.string.iptv_links_hint), iptvOn()) { on ->
-                // The films switch keeps its own state from now on, whatever it followed before.
-                if (store.get(IptvAccounts.VOD_OFF).isBlank()) store.put(IptvAccounts.VOD_OFF, if (IptvAccounts.vodOn(store)) "false" else "true")
-                store.put(IptvAccounts.OFF, if (on) "false" else "true")
-                // The menu gains or loses Live TV in place.
-                updateLiveNavigation()
-            }
-            settingsToggle(kinds, getString(R.string.iptv_vod_links), getString(R.string.iptv_vod_links_hint), IptvAccounts.vodOn(store)) { on ->
-                store.put(IptvAccounts.VOD_OFF, if (on) "false" else "true")
             }
                 }
                 "about" -> {
@@ -14879,7 +15533,7 @@ class MainActivity : Activity() {
 
     // Short tab names fit the TV in one bar; the page headings inside each tab keep the full names.
     private val settingsSections = listOf("account" to R.string.rg_tab_accounts, "home" to R.string.rg_tab_home, "playback" to R.string.t_playback,
-        "captions" to R.string.t_audio_subtitles, "sources" to R.string.t_sources, "about" to R.string.t_about)
+        "captions" to R.string.t_audio_subtitles, "sources" to R.string.t_sources, "stats" to R.string.tc_stats, "about" to R.string.t_about)
     /** The Settings section shown under the cards, remembered between visits. */
     private var settingsSection: String
         // Tracking and Updates were tabs of their own: they now sit in Account & Services and About.
@@ -14905,6 +15559,7 @@ class MainActivity : Activity() {
             val addons = runCatching { SourceProviders(store).load().count { it.enabled } }.getOrDefault(0)
             listOfNotNull("$debrids debrid", "$addons add-on${if (addons == 1) "" else "s"}", if (Easynews.active(store)) getString(R.string.t_easynews) else null).joinToString(" · ")
         }
+        "stats" -> getString(R.string.tc_stats)
         "tracking" -> "${wetrakr.name} · ${when { !wetrakr.signedIn() -> "not connected"; !wetrakr.enabled() -> "off"; else -> "connected" }}"
         "updates" -> getString(R.string.t_version_x, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty().removeSuffix("-rajput"))
         else -> getString(R.string.t_x_credits, WEBSITE.removePrefix("https://"))
@@ -15111,6 +15766,17 @@ class MainActivity : Activity() {
                 showTrailerLanguageDialog(this) { dialog, code ->
                     TrailerLanguage.set(this, code); heroTrailer?.stop(); dialog.dismiss(); refreshSettings()
                 }
+            }
+            settingsToggle(playback, getString(R.string.t_addon_trailers), getString(R.string.t_addon_trailers_hint), addonTrailersEnabled()) { value -> save("addons", value) }
+            val trailerAddon = store.get(AddonTrailers.KEY)
+            settingsRow(playback, getString(R.string.t_trailer_addon), runCatching { java.net.URI(trailerAddon).host }.getOrNull() ?: getString(R.string.t_not_set),
+                getString(R.string.t_trailer_addon_hint)) { chooseTrailerAddon(trailerAddon) }
+            settingsRow(playback, getString(R.string.t_addon_trailer_quality), addonTrailerQualityLabel(addonTrailerQuality()), getString(R.string.t_addon_trailer_quality_hint)) {
+                val choices = AddonTrailers.Quality.entries
+                PovAlertBuilder(this).setTitle(getString(R.string.t_addon_trailer_quality))
+                    .setSingleChoiceItems(choices.map { addonTrailerQualityLabel(it) }.toTypedArray(), choices.indexOf(addonTrailerQuality())) { dialog, index ->
+                        prefs.edit().putString("addon_quality", choices[index].id).apply(); heroTrailer?.stop(); dialog.dismiss(); refreshSettings()
+                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
             }
             tileGrid(playback, listOf(
                 Tile("trailers", getString(R.string.t_trailers), getString(R.string.t_details_pages_and_home_posters), on) { value -> save("enabled", value, redraw = true) },
@@ -15656,15 +16322,70 @@ class MainActivity : Activity() {
      * no debrid. Off by default; turning it on shows a warning and asks for a typed phrase, because peers see this
      * device's IP address.
      */
+    /** Settings → Sources: the pages behind its rows that have no page of their own (Debrid services and Usenet do). */
+    private fun sourceMenuPage(section: String) {
+        current = { sourceMenuPage(section) }
+        destination = "settings"; refreshNavigation()
+        when (section) {
+            SOURCE_SCRAPERS -> {
+                page(getString(R.string.rg_scrapers), "")
+                val scrapers = settingsGroup("", null, heading = false)
+                val providerList = runCatching { SourceProviders(store).load() }.getOrDefault(emptyList())
+                settingsRow(scrapers, getString(R.string.t_source_providers), if (providerList.isEmpty()) getString(R.string.t_none_added) else getString(R.string.t_x_of_x_on, providerList.count { it.enabled }, providerList.size),
+                    getString(R.string.t_your_stremio_scraper_add_ons_such),
+                    status = providerList.any { it.enabled }) { navigate { sourceProvidersPage() } }
+                val torznab = runCatching { TorznabIndexers(store).load() }.getOrDefault(emptyList())
+                settingsRow(scrapers, getString(R.string.tz_torznab), if (torznab.isEmpty()) getString(R.string.t_not_set_up) else getString(R.string.t_x_of_x_on, torznab.count { it.enabled }, torznab.size),
+                    getString(R.string.tz_row_desc), status = torznab.any { it.enabled } && DebridServices.connected(store).isNotEmpty()) { navigate { torznabPage() } }
+            }
+            SOURCE_HOSTERS -> {
+                page(L10n.tr(R.string.tc_file_hosters, "File hosters"), "")
+                val hosters = settingsGroup("", null, heading = false)
+                settingsRow(hosters, L10n.tr(R.string.tc_play_a_hoster_or_rar_link, "Play a hoster or RAR link"), "", L10n.tr(R.string.tc_paste_a_video_or_rar_link_from_a, "Paste a video or RAR link from a file hoster. RAR links play too, single or in parts, without extracting. Needs a supported debrid service.")) { hosterLinkDialog(null) }
+                settingsRow(hosters, "Mega-Debrid", if (MegaDebrid.connected(store)) "Connected" else getString(R.string.t_not_set_up),
+                    L10n.tr(R.string.tc_unlocks_hoster_links_only_uses_your_megadebrid_login, "Unlocks hoster links only. Uses your Mega-Debrid login and password."), status = MegaDebrid.connected(store)) { megaDebridDialog() }
+            }
+            SOURCE_P2P -> { page("P2P streaming", "Preview"); p2pSettings() }
+            SOURCE_SEARCH -> { page(getString(R.string.t_search), ""); searchSettingsRows(settingsGroup("", null, heading = false)) }
+            else -> {
+                page(getString(R.string.rg_links_to_show), "")
+                // One switch per kind of link: off hides every link of that kind and skips its searches, while the
+                // services, add-ons and indexers behind it stay set up for when it is turned back on.
+                val kinds = settingsGroup("", null, heading = false)
+                listOf(SourceKinds.DEBRID to (R.string.t_debrid_links to R.string.t_debrid_links_hint),
+                    SourceKinds.USENET to (R.string.t_usenet_links to R.string.t_usenet_links_hint),
+                    SourceKinds.DIRECT to (R.string.t_direct_links to R.string.t_direct_links_hint)).forEach { (kind, text) ->
+                    settingsToggle(kinds, getString(text.first), getString(text.second), SourceKinds.enabled(store, kind)) { on ->
+                        SourceKinds.setEnabled(store, kind, on)
+                    }
+                }
+                // IPTV: two switches, its Live TV channels and its film and show links (each source also has its own switch).
+                // Both change in place: the page, its scroll and focus stay as they are.
+                settingsToggle(kinds, getString(R.string.iptv_links), getString(R.string.iptv_links_hint), iptvOn()) { on ->
+                    // The films switch keeps its own state from now on, whatever it followed before.
+                    if (store.get(IptvAccounts.VOD_OFF).isBlank()) store.put(IptvAccounts.VOD_OFF, if (IptvAccounts.vodOn(store)) "false" else "true")
+                    store.put(IptvAccounts.OFF, if (on) "false" else "true")
+                    // The menu gains or loses Live TV in place.
+                    updateLiveNavigation()
+                }
+                settingsToggle(kinds, getString(R.string.iptv_vod_links), getString(R.string.iptv_vod_links_hint), IptvAccounts.vodOn(store)) { on ->
+                    store.put(IptvAccounts.VOD_OFF, if (on) "false" else "true")
+                }
+            }
+        }
+        body.addView(View(this), margin(-1, 24))
+        focusAfterRender(generation)
+    }
+
     private fun p2pSettings() {
-        val card = settingsGroup("P2P streaming · preview", "library")
+        val card = settingsGroup("", null, heading = false)
         if (!dev.pov.tv.data.P2pEngine.available()) {
             settingsRow(card, "P2P streaming", "Not in this build", "This build doesn't include the P2P engine.") {}
             return
         }
         val on = dev.pov.tv.data.P2p.enabled(store)
         settingsRow(card, "P2P streaming", if (on) getString(R.string.t_on) else getString(R.string.t_off),
-            "Plays torrents straight from other peers when no debrid service has them. Links are sorted by seeders.",
+            getString(R.string.tc_p2p_row) + " " + getString(R.string.tc_p2p_sorted),
             status = on) {
             if (on) confirm("Turn P2P streaming off? Torrents will need a debrid service again.") {
                 dev.pov.tv.data.P2p.setEnabled(store, false); dev.pov.tv.data.P2pEngine.stop(); refreshSettings()
@@ -16294,6 +17015,25 @@ class MainActivity : Activity() {
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
+    /** The add-on trailers come from first: paste its link, or remove the saved one. */
+    private fun chooseTrailerAddon(saved: String) {
+        fun paste() = inputSetting(getString(R.string.t_trailer_addon), getString(R.string.t_add_on_manifest_link), if (saved.isBlank()) "" else "$saved/manifest.json") { link ->
+            load(generation, {
+                val base = SourceProviders.endpoint(link)
+                val manifest = Net.json("$base/manifest.json")
+                base.takeIf { AddonTrailers.servesDetails(manifest, "movie") || AddonTrailers.servesDetails(manifest, "series") }.orEmpty()
+            }) { base ->
+                if (base.isEmpty()) toast(getString(R.string.t_trailer_addon_none))
+                else { store.put(AddonTrailers.KEY, base); heroTrailer?.stop(); refreshSettings() }
+            }
+        }
+        if (saved.isBlank()) { paste(); return }
+        PovAlertBuilder(this).setTitle(getString(R.string.t_trailer_addon))
+            .setItems(arrayOf(getString(R.string.t_paste_an_add_on_link), getString(R.string.t_remove))) { _, index ->
+                if (index == 0) paste() else { store.remove(AddonTrailers.KEY); heroTrailer?.stop(); refreshSettings() }
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
     /**
      * Color by type, Aurora or Sunset badges on the links page and the player's Streams panel. A wide window with each
      * style's name, a short line and a sample of its badges (language flags included), so all fit without scrolling.
@@ -16382,6 +17122,100 @@ class MainActivity : Activity() {
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
+    /** Settings → Usenet Catalog: the two catalogs, whether they show on Home, and the indexers they ask. */
+    private fun usenetCatalogPage() {
+        current = { usenetCatalogPage() }
+        destination = "settings"; refreshNavigation()
+        val id = page(L10n.tr(R.string.tc_usenet_catalog, "Usenet Catalog"), L10n.tr(R.string.tc_the_newest_movies_and_shows_posted_on_your_2, "The newest movies and shows posted on your indexers."))
+        val catalogs = settingsGroup("Catalogs", "library")
+        IndexerCatalog.ALL.forEach { posted -> settingsRow(catalogs, shelfTitle(indexerCatalogTitle(posted)), "", L10n.tr(R.string.tc_open_the_full_list, "Open the full list.")) {
+            navigate { rowGrid(CatalogApi.HomeShelf(indexerCatalogTitle(posted), posted.type, emptyList(), id = posted.row)) } } }
+        val rows = settingsGroup(getString(R.string.tc_on_home), "home")
+        IndexerCatalog.ALL.forEach { posted ->
+            settingsToggle(rows, if (posted == IndexerCatalog.MOVIES) L10n.tr(R.string.tc_new_movies_row, "New movies row") else L10n.tr(R.string.tc_new_shows_row, "New shows row"), "", posted.row !in homeRows.hidden) { on -> homeRows.setVisible(posted.row, on) } }
+        settingsRow(rows, L10n.tr(R.string.tc_change_the_order, "Change the order"), "", L10n.tr(R.string.tc_move_these_rows_among_your_other_home_rows, "Move these rows among your other Home rows.")) { navigate { homeRowsPage() } }
+        val chosen = settingsGroup(L10n.tr(R.string.tc_indexers_to_use, "Indexers to use"), "library")
+        val indexers = IndexerCatalog.available(store)
+        if (indexers.isEmpty()) settingsRow(chosen, L10n.tr(R.string.tc_add_an_indexer, "Add an indexer"), getString(R.string.t_not_set_up), L10n.tr(R.string.tc_the_catalogs_need_at_least_one_newznab_indexer, "The catalogs need at least one Newznab indexer that is switched on.")) { navigate { usenetPage() } }
+        indexers.forEach { indexer -> settingsToggle(chosen, indexer.name,
+            if (indexer.backupOnly) L10n.tr(R.string.tc_backup_only_off_here_unless_you_turn_it, "Backup only: off here unless you turn it on.") else L10n.tr(R.string.tc_up_to_2_searches_an_hour_for_each, "Up to 2 searches an hour for each catalog."), IndexerCatalog.uses(store, indexer)) { on ->
+            IndexerCatalog.setUses(store, indexer, on) } }
+        val options = settingsGroup("Options", null)
+        settingsToggle(options, L10n.tr(R.string.tc_recent_titles_only, "Recent titles only"), L10n.tr(R.string.tc_hides_older_movies_and_ended_shows_that_were, "Hides older movies and ended shows that were posted again."), IndexerCatalog.recentOnly(store)) { on ->
+            store.put(IndexerCatalog.RECENT_ONLY, if (on) "true" else "false") }
+        settingsRow(options, L10n.tr(R.string.tc_refresh_now, "Refresh now"), "", L10n.tr(R.string.tc_the_lists_are_kept_for_an_hour_this, "The lists are kept for an hour. This asks your indexers again the next time one opens.")) {
+            IndexerCatalog.ALL.forEach { it.forget() }; toast(L10n.tr(R.string.tc_the_lists_will_be_loaded_again, "The lists will be loaded again")) }
+        focusAfterRender(id)
+    }
+
+    /** Mega-Debrid signs in with a login and password; one try per press, as it blocks after four wrong ones. */
+    private fun megaDebridDialog() {
+        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val login = TvEditText(this).apply { hint = "Login"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(MegaDebrid.login(store)) }
+        val password = TvEditText(this).apply { hint = "Password"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val status = text(L10n.tr(R.string.tc_needs_a_premium_account_your_login_is_stored, "Needs a premium account. Your login is stored encrypted."), 14, muted)
+        content.addView(login, margin(-1, -2)); content.addView(password, margin(-1, -2, top = 8)); content.addView(status, margin(-1, -2, top = 8))
+        val builder = PovAlertBuilder(this).setTitle("Mega-Debrid").setView(content).setPositiveButton("Connect", null).setNegativeButton(getString(R.string.t_cancel), null)
+        if (MegaDebrid.connected(store)) builder.setNeutralButton("Disconnect") { _, _ -> MegaDebrid.disconnect(store); refreshSettings() }
+        val dialog = builder.create(); dialog.show()
+        val connect = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        connect.setOnClickListener {
+            val name = login.text.toString(); val secret = password.text.toString()
+            connect.isEnabled = false; status.text = L10n.tr(R.string.tc_signing_in, "Signing in…")
+            worker.execute {
+                val result = runCatching { MegaDebrid.connect(store, name, secret) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    connect.isEnabled = true
+                    result.onSuccess { dialog.dismiss(); toast(L10n.tr(R.string.tc_megadebrid_connected, "Mega-Debrid connected")); refreshSettings() }
+                        .onFailure { status.text = "Mega-Debrid: ${it.message ?: "could not sign in."}"; connect.requestFocus() }
+                }
+            }
+        }
+    }
+
+    /** Play one file-hoster link. Nothing is unlocked until the viewer presses Play. */
+    private fun hosterLinkDialog(prefill: String?) {
+        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val address = TvEditText(this).apply {
+            hint = "https://…"; setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(prefill.orEmpty())
+        }
+        val status = text(L10n.tr(R.string.tc_video_and_rar_links_both_work_for_a, "Video and RAR links both work. For a RAR in parts, paste all the links with a space between them. Compressed or password-protected RARs can't play."), 14, muted)
+        content.addView(address, margin(-1, -2)); content.addView(status, margin(-1, -2, top = 8))
+        val builder = PovAlertBuilder(this).setTitle(L10n.tr(R.string.tc_play_a_hoster_or_rar_link, "Play a hoster or RAR link")).setView(content)
+            .setPositiveButton("Play", null).setNegativeButton(getString(R.string.t_cancel), null)
+        if (DeviceLayout.tv && !publicPreview) builder.setNeutralButton(getString(R.string.t_use_phone), null)
+        val dialog = builder.create()
+        dialog.show(); dialog.submitOnEnter(address)
+        val go = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener {
+            accountDialogs.phoneHoster { sent -> if (dialog.isShowing) { val links = dev.pov.tv.data.HosterLinks.find(sent); address.setText(links.joinToString(" ")); status.text = links.size.let { if (it > 1) L10n.tr(R.string.tc_x_links_received_press_play, "%1\$s links received. Press Play.", it) else L10n.tr(R.string.tc_link_received_press_play, "Link received. Press Play.") }; go.requestFocus() } }
+        }
+        go.setOnClickListener {
+            val links = dev.pov.tv.data.HosterLinks.find(address.text.toString())
+            if (links.isEmpty()) { status.text = getString(R.string.tc_paste_https_link); return@setOnClickListener }
+            go.isEnabled = false
+            worker.execute {
+                val result = runCatching { dev.pov.tv.data.HosterLinks.open(store, links) { step -> runOnUiThread { if (dialog.isShowing) status.text = step } } }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    go.isEnabled = true
+                    result.onSuccess { found ->
+                        dialog.dismiss()
+                        playingMedia = found.name to found.size
+                        // The place is kept under the hoster link itself: unlocked addresses expire and change.
+                        val key = "hoster:" + java.security.MessageDigest.getInstance("SHA-256").digest(links.sorted().joinToString("\n").toByteArray()).joinToString("") { "%02x".format(it) }
+                        play(found.url, found.name.substringBeforeLast('.'), null, key, found.service)
+                    }.onFailure { error -> status.text = (error as? Exception)?.message?.take(400) ?: L10n.tr(R.string.tc_this_link_could_not_be_opened, "This link could not be opened."); go.requestFocus() }
+                }
+            }
+        }
+        if (prefill != null) go.requestFocus()
+    }
+
     private fun editSourceProvider(provider: SourceProvider?, prefill: String? = null) {
         val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
         val name = TvEditText(this).apply { hint = getString(R.string.t_provider_name); setSingleLine(); setText(provider?.name.orEmpty()) }
@@ -16425,7 +17259,7 @@ class MainActivity : Activity() {
             // A Torznab address isn't a Stremio add-on: it belongs in Settings → Torznab, so it goes there.
             if (provider == null && TorznabIndexers.looksLikeTorznab(typedAddress)) {
                 dialog.dismiss(); toast(getString(R.string.tz_moved_from_addons))
-                navigate { torznabPage() }; editTorznab(null, TorznabIndexers.URL, typedAddress.trim()); return@setOnClickListener
+                navigate { torznabPage(list = true) }; editTorznab(null, TorznabIndexers.URL, typedAddress.trim()); return@setOnClickListener
             }
             try { SourceProviders.name(typedName); SourceProviders.endpoint(typedAddress) }
             catch (error: Exception) { status.text = uiErrorMessage(error); return@setOnClickListener }
@@ -16975,6 +17809,8 @@ class MainActivity : Activity() {
             view.translationZ = if (focused) 1f else 0f
             zoomCard(view, if (focused) theme.layout.focusScale else 1f, 130)
             if (focused) scheduleFeature(item, view)
+            // Rested on: its logo and artwork are fetched now, so the opening card has them from its first frame.
+            if (focused) view.postDelayed({ if (view.isFocused && !isFinishing && !isDestroyed) OpeningArtwork.preload(this, item.imdbId.orEmpty()) }, 350)
         }
         frame.setOnClickListener { action() }
         return frame.pressable(6)
@@ -17142,6 +17978,7 @@ class MainActivity : Activity() {
             host.addView(button(getString(R.string.t_back)) { onBackPressed() }, margin(150, 38, top = 12))
             return
         }
+        showTitlePanel(items.first())
         val width = DeviceLayout.canvasWidth - theme.layout.railWidthDp - theme.layout.contentInsetDp * 2
         val posters = theme.layout.cards == CardFormat.POSTER
         val count = if (flix) (if (posters) posterColumns(width) else if (DeviceLayout.phone) DeviceLayout.phoneColumns(width) else 4) else (width / (cardWidth() + theme.layout.cardGapDp)).coerceAtLeast(1)
@@ -17934,26 +18771,9 @@ class MainActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.widthPixels / DeviceLayout.canvasWidth.toFloat()).roundToInt()
     private var notice: TextView? = null
     private val hideNotice = Runnable {
-        // A link still being prepared keeps its status showing once a short notice over it is done.
-        statusBubble?.let { toast(it.text.toString(), sticky = true); return@Runnable }
         notice?.animate()?.alpha(0f)?.translationY(dp(12).toFloat())?.setDuration(220)?.withEndAction { notice?.visibility = View.GONE }?.start()
     }
 
-    /**
-     * A link being prepared ("Preparing your video", "Checking link 2 of 7…") shows its progress in the notice bubble,
-     * which stays until [end]: a line added to the page sat below the whole list of links, out of sight.
-     */
-    private inner class StatusBubble(first: String) {
-        var text: CharSequence = first
-            set(value) { field = value; if (statusBubble === this) toast(value.toString(), sticky = true) }
-        fun end() {
-            if (statusBubble !== this) return
-            statusBubble = null
-            notice?.let { it.removeCallbacks(hideNotice); hideNotice.run() }
-        }
-    }
-    private var statusBubble: StatusBubble? = null
-    private fun statusBubble(message: String) = StatusBubble(message).also { statusBubble = it; toast(message, sticky = true) }
     /** A link that could not be prepared or played: why, in the notice bubble where it is seen. */
     private fun linkFailed(error: Exception) = toast(uiErrorMessage(error))
 
@@ -18012,23 +18832,26 @@ class MainActivity : Activity() {
  * title and buttons stay in view above a long form and above the keyboard.
  */
 private class CappedScroll(context: android.content.Context, private val maxHeight: Int, private val reserve: Int = 0,
-                           /** Shrink to what the on-screen keyboard leaves free (phones); off, only [maxHeight] applies. */
-                           private val followKeyboard: Boolean = true) : android.widget.ScrollView(context) {
+                           /** TV: the room the title and buttons take is measured, so more of the form shows above the keyboard. */
+                           private val measured: Boolean = false) : android.widget.ScrollView(context) {
     private val frame = android.graphics.Rect()
     private var lastVisible = 0
+    private var around = 0
     /** Room the dialog's title and button row need besides this form. */
     private val chrome = (190 * resources.displayMetrics.density).toInt()
     private val minimum = (90 * resources.displayMetrics.density).toInt()
     // The keyboard opening or closing changes the free space: measure again.
     private val watcher = android.view.ViewTreeObserver.OnGlobalLayoutListener {
         getWindowVisibleDisplayFrame(frame)
+        // Taken while no keyboard is up: everything of the dialog that isn't this form.
+        if (measured && around == 0 && height > 0 && frame.height() > resources.displayMetrics.heightPixels * 85 / 100) around = rootView.height - height
         if (frame.height() != lastVisible) { lastVisible = frame.height(); requestLayout() }
     }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); viewTreeObserver.addOnGlobalLayoutListener(watcher) }
     override fun onDetachedFromWindow() { viewTreeObserver.removeOnGlobalLayoutListener(watcher); super.onDetachedFromWindow() }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         getWindowVisibleDisplayFrame(frame)
-        val free = if (followKeyboard && frame.height() > 0) frame.height() - chrome - reserve else maxHeight
+        val free = if (frame.height() > 0) frame.height() - (if (around > 0) around else chrome + reserve) else maxHeight
         super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(minOf(maxHeight, free).coerceAtLeast(minimum), View.MeasureSpec.AT_MOST))
     }
 }

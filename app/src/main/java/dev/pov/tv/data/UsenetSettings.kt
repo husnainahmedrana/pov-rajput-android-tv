@@ -72,10 +72,34 @@ class NewsProviders(private val get: (String) -> String, private val put: (Strin
         fun total(get: (String) -> String) = get(TOTAL_KEY).toIntOrNull()?.takeIf { it in TOTAL_CHOICES } ?: 0
         const val MAX_PIPELINE_DEPTH = dev.pov.tv.usenet.NntpPool.MAX_DEPTH
 
+        /** TorBox's own news server, part of its Pro plan. */
+        val TORBOX = Preset("TorBox (Pro plan)", "nntp.torbox.app", 10)
+
+        /**
+         * TorBox's newer server, beside [TORBOX]: signed in to with the account's email and API key, where [TORBOX] has a login
+         * of its own. It turns an address away for a while after a rejected login.
+         */
+        val TORBOX_BETA = Preset("TorBox Beta (Pro plan)", "news-beta.torbox.app", 10)
+
+        /** [providers] with the beta's login added or replaced; TorBox's standard server stays as the viewer has it. */
+        fun withTorBoxBeta(providers: List<NewsProvider>, email: String, key: String): List<NewsProvider> =
+            if (providers.any { it.host == TORBOX_BETA.host }) providers.map { if (it.host == TORBOX_BETA.host) it.copy(user = email, password = key, enabled = true) else it }
+            else providers + create("TorBox Beta", TORBOX_BETA.host, TORBOX_BETA.port, true, email, key, TORBOX_BETA.maxConnections, false)
+
+        /** The beta's password is the API key: [providers] with a replaced key, or null when none used the old one. */
+        fun withNewTorBoxKey(providers: List<NewsProvider>, old: String, new: String): List<NewsProvider>? =
+            if (old.isBlank() || old == new || providers.none { it.host == TORBOX_BETA.host && it.password == old }) null
+            else providers.map { if (it.host == TORBOX_BETA.host && it.password == old) it.copy(password = new) else it }
+
+        /** [providers] with the TorBox news server's login added, or replaced where that server is already there. */
+        fun withTorBox(providers: List<NewsProvider>, user: String, password: String): List<NewsProvider> =
+            if (providers.any { it.host == TORBOX.host }) providers.map { if (it.host == TORBOX.host) it.copy(user = user, password = password) else it }
+            else providers + create("TorBox", TORBOX.host, TORBOX.port, true, user, password, TORBOX.maxConnections, false)
+
         /** Well-known providers' secure servers. Every field stays editable after picking one. */
         val PRESETS = listOf(
             Preset("Newshosting", "news.newshosting.com", 100), Preset("Easynews", "news.easynews.com", 60), Preset("Tweaknews (Newshosting deal)", "newshosting.tweaknews.eu", 40), Preset("Tweaknews (standalone)", "news.tweaknews.eu", 40),
-            Preset("Eweka", "news.eweka.nl", 50), Preset("UsenetServer", "news.usenetserver.com", 20), Preset("Giganews", "news.giganews.com", 100),
+            Preset("Eweka", "news.eweka.nl", 50), Preset("UsenetServer", "news.usenetserver.com", 20), TORBOX, TORBOX_BETA, Preset("Giganews", "news.giganews.com", 100),
             Preset("Frugal Usenet", "news.frugalusenet.com", 100), Preset("NewsDemon", "news.newsdemon.com", 50), Preset("Usenet.Farm", "news.usenet.farm", 40),
             Preset("UsenetExpress", "news.usenetexpress.com", 50), Preset("NewsgroupDirect", "news.newsgroupdirect.com", 100),
             Preset("Newsgroup Ninja", "news.newsgroup.ninja", 50), Preset("Supernews", "news.supernews.com", 30), Preset("Pure Usenet", "news.pureusenet.nl", 20),

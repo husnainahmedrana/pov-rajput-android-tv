@@ -117,6 +117,8 @@
                 android:drawableStart="@drawable/pov_ic_subtitles" android:nextFocusUp="@id/exo_progress" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_speed" style="@style/POVPlayerAction" android:text="@string/t_speed_1x"
                 android:drawableStart="@drawable/pov_ic_speed" android:nextFocusUp="@id/exo_progress" />
+            <dev.pov.tv.PlayerActionButton android:id="@+id/pov_quality" style="@style/POVPlayerAction" android:text="@string/tc_quality"
+                android:drawableStart="@drawable/pov_ic_quality" android:nextFocusUp="@id/exo_progress" android:visibility="gone" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_screen_fit" style="@style/POVPlayerAction" android:text="@string/t_screen_fit_default"
                 android:drawableStart="@drawable/pov_ic_screen" android:nextFocusUp="@id/exo_progress" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_browse" style="@style/POVPlayerAction" android:text="@string/t_browse"

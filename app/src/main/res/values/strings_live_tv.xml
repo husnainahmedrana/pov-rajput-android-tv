@@ -115,7 +115,7 @@
     <string name="iptv_library_subtitle">Films and shows from this IPTV source</string>
     <string name="iptv_all_categories">All categories</string>
     <string name="iptv_library_empty">Nothing here yet. Try another category.</string>
-    <string name="iptv_library_off">Turn on this source and IPTV Sources (Settings → Sources → Link types) to browse its films and shows.</string>
+    <string name="iptv_library_off">Turn on this source and IPTV Sources (Settings → Sources → Links to show) to browse its films and shows.</string>
     <string name="iptv_import">Import</string>
     <string name="iptv_import_live">Live channels</string>
     <string name="iptv_import_vod">Films and shows</string>

@@ -5,9 +5,9 @@
     <string name="ssync_pick_hint_touch">Sentita una battuta? Scorri fino a lei e toccala quando viene detta</string>
     <string name="ssync_lined_up">Allineato · %1$s</string>
     <string name="ssync_speech">Sincronizza con il parlato</string>
-    <string name="ssync_speech_starting">In ascolto del parlato…</string>
-    <string name="ssync_speech_listening">In ascolto del parlato… %1$s ascoltati</string>
-    <string name="ssync_speech_paused">Avvia il video così Nabrio può sentire il parlato</string>
+    <string name="ssync_speech_starting">Allineamento dei sottotitoli al parlato del video…</string>
+    <string name="ssync_speech_listening">Allineamento dei sottotitoli al parlato del video… %1$s controllati</string>
+    <string name="ssync_speech_paused">Riproduci il video perché Nabrio possa allineare il parlato</string>
     <string name="ssync_speech_done">Sincronizzato con il parlato · %1$s</string>
     <string name="ssync_speech_failed">Nessuna corrispondenza chiara. Riprova durante una scena con dialoghi o scegli una riga ascoltata.</string>
 </resources>

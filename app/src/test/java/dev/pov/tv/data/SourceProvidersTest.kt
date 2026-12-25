@@ -128,12 +128,18 @@ class SourceProvidersTest {
     @Test fun `duplicates merge provider names and metadata but different files survive`() {
         val result = resolver(listOf(alpha, beta)) { url ->
             if (url.contains("alpha.example")) payload(torrent(), torrent(index = 1))
-            else payload(torrent().put("behaviorHints", JSONObject().put("videoSize", 123456L)), torrent(index = null))
+            else payload(torrent().put("behaviorHints", JSONObject().put("videoSize", 1234567890L)), torrent(index = null))
         }.sources(identity)
         assertEquals(3, result.size)
         assertEquals("Alpha + Beta", result.first().provider)
-        assertEquals(123456L, result.first().sizeBytes)
+        assertEquals(1234567890L, result.first().sizeBytes)
         assertEquals(listOf(0, 1, null), result.map { it.fileIndex })
+    }
+    @Test fun `tiny files and HubCloud pages are left out, unknown sizes stay`() {
+        fun sized(url: String, bytes: Long) = direct(url).put("behaviorHints", JSONObject().put("videoSize", bytes))
+        val result = resolver(listOf(alpha)) { payload(sized("https://video.example/tiny", 838_000L), sized("https://video.example/full", 838_000_000L),
+            direct("https://video.example/unknown"), direct("https://hubcloud.example/drive/abc")) }.sources(identity)
+        assertEquals(setOf("https://video.example/full", "https://video.example/unknown"), result.map { it.directUrl }.toSet())
     }
     @Test fun `direct links deduplicate exactly and keep distinct signed query strings`() {
         val result = resolver(listOf(alpha, beta)) { url ->

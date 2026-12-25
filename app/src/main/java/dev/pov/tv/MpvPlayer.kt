@@ -416,7 +416,7 @@ internal class MpvPlayer(
         trackParameters = trackSelectionParameters
         // The viewer's preferred languages (Settings → Audio & Subtitles) for mpv's own choice when a file loads.
         trackSelectionParameters.preferredAudioLanguages.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("alang", it.joinToString(",")) }
-        trackSelectionParameters.preferredTextLanguages.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("slang", it.joinToString(",")) }
+        trackSelectionParameters.preferredTextLanguages.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("slang", it.flatMap { code -> if (code.equals(SubtitlePreferences.BRAZILIAN, true)) listOf(code, "pob", "pt", "por") else listOf(code) }.joinToString(",")) }
         for ((property, type, mpvType) in listOf(Triple("aid", C.TRACK_TYPE_AUDIO, "audio"), Triple("sid", C.TRACK_TYPE_TEXT, "sub"))) {
             // Automatic must write "auto" explicitly: after Off left "no" (or a chosen track id), writing nothing
             // would leave mpv there while the menu says Automatic.

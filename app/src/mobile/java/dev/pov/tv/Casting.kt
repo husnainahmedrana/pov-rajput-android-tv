@@ -159,12 +159,15 @@ internal object Casting {
         val remote = session()?.remoteMediaClient ?: return false
         val context = activity.applicationContext
         val store = SecureStore(context)
-        val routed = MediaFlowProxy(store).route(request.url, request.headers, PlaybackDebrid.normalize(request.debridService),
+        val routed = if (request.converted) MediaFlowProxy.Route(request.url, emptyMap(), false) else MediaFlowProxy(store).route(request.url, request.headers, PlaybackDebrid.normalize(request.debridService),
             MediaFlowProxy.Origin.decode(request.origin))
         val name = request.mediaName.substringBefore(" · ").lineSequence().first().trim().ifBlank { request.title }
         // The TV can open plain links itself; everything that needs this phone's logins or headers is served from here.
         val direct = routed.headers.isEmpty() && !UsenetLinks.isNzb(routed.url) && !Easynews.isHost(routed.url)
+        // The next converted video may use the same torrent; one it doesn't use was taken out when its own was added.
+        if (request.converted) converted = false
         endCurrent()
+        converted = request.converted
         // Subtitles are served from this phone too (the TV reads WebVTT only, from servers that allow it): Wi-Fi needed.
         val host = ExternalPlayer.lanAddress(context)
         if (!direct && host == null) { failed(IllegalStateException(activity.getString(R.string.t_cast_needs_wifi))); return true }
@@ -250,7 +253,7 @@ internal object Casting {
             request.posterUrl.takeIf { it.startsWith("https://") }?.let { addImage(WebImage(Uri.parse(it))) }
         }
         val info = MediaInfo.Builder(address).setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType(CastRequest.contentType(name, address)).setMetadata(metadata)
+            .setContentType(if (request.converted) "application/x-mpegurl" else CastRequest.contentType(name, address)).setMetadata(metadata)
             .setMediaTracks(textTracks).setTextTrackStyle(textStyle(activity)).build()
         val context = activity.applicationContext
         val history = PlaybackStore(context)
@@ -342,7 +345,11 @@ internal object Casting {
     }
 
     /** The current video is over (stopped, replaced, disconnected): final progress, and the phone stops serving it. */
+    /** The current video is TorBox's converted one: the torrent kept for it leaves the library when it ends. */
+    private var converted = false
+
     private fun endCurrent() {
+        if (converted) app?.let { context -> converted = false; worker.execute { runCatching { dev.pov.tv.data.TorBoxApi(SecureStore(context)).removeConverted() } } }
         progress?.finish(); progress = null; loaded = null
         stopServing()
     }

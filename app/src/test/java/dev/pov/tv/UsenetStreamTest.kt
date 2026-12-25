@@ -31,6 +31,8 @@ class UsenetStreamTest {
     private class FakeServer(val missing: Set<String> = emptySet(), val password: String = "secret", val maxConnections: Int = 100, val corrupt: Boolean = false) {
         /** Halfway through each article, the server pauses this long (a slow connection to a far server). */
         @Volatile var pauseMidArticleMs = 0L
+        /** A server that doesn't answer whether an article exists. */
+        @Volatile var noStat = false
         private class Article(val file: ByteArray, val begin: Int, val size: Int, val part: Int, val total: Int, val name: String)
         private val articles = HashMap<String, Article>()
         private var posted = 0
@@ -104,6 +106,8 @@ class UsenetStreamTest {
                                 } finally { if (counted) sendingHere.decrementAndGet() }
                             }
                         }
+                        command.startsWith("STAT <") && !noStat -> command.removePrefix("STAT <").removeSuffix(">").let { key ->
+                            line(if (key in articles && key !in missing) "223 0 <$key>" else "430 No such article") }
                         else -> line("500 What?")
                     }
                     if (!input.ready()) out.flush()
@@ -144,6 +148,28 @@ class UsenetStreamTest {
     @After fun tearDown() { pools.forEach { it.close() }; servers.forEach { it.close() } }
 
     private fun server(missing: Set<String> = emptySet(), maxConnections: Int = 100) = FakeServer(missing, maxConnections = maxConnections).also { servers += it }
+
+    /** TorBox allows 10 connections and all of them stream: the check must not need one more. */
+    @Test fun theMissingPartsCheckUsesTheStreamsOwnConnection() {
+        val server = server(missing = setOf("f1-p3@test"), maxConnections = 1)
+        val file = ByteArray(40_000) { it.toByte() }
+        val ids = server.post(file, List(4) { 10_000 }, "a.mkv").segments.map { it.messageId }
+        val pool = NntpPool(server.server(), 1, 2).also { pools += it }
+        server.pauseMidArticleMs = 50
+        val reading = (1..20).map { pool.fetch(ids[it % 2], false) }
+        assertEquals(listOf("f1-p3@test"), pool.missing(ids))
+        reading.forEach { assertEquals(10_000, checkNotNull(it.await(10_000)).size) }
+        assertEquals(1, server.accepted.get())
+    }
+
+    @Test fun aServerThatCannotCheckStillStreamsOnTheSameConnection() {
+        val server = server(maxConnections = 1).apply { noStat = true }
+        val ids = server.post(ByteArray(20_000), List(2) { 10_000 }, "a.mkv").segments.map { it.messageId }
+        val pool = NntpPool(server.server(), 1, 2).also { pools += it }
+        try { pool.missing(ids); throw AssertionError("the check should fail") } catch (_: IOException) {}
+        assertEquals(10_000, checkNotNull(pool.fetch(ids[0], true).await(10_000)).size)
+        assertEquals(1, server.accepted.get())
+    }
     private fun pool(server: FakeServer, connections: Int, depth: Int = 1, pass: String = server.password) =
         NntpPool(server.server(pass), connections, depth).also { pools += it }
 

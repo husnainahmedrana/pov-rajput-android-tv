@@ -115,7 +115,7 @@
     <string name="iptv_library_subtitle">Films en series van deze IPTV-bron</string>
     <string name="iptv_all_categories">Alle categorieën</string>
     <string name="iptv_library_empty">Hier staat nog niets. Probeer een andere categorie.</string>
-    <string name="iptv_library_off">Zet deze bron en IPTV-bronnen aan (Instellingen → Bronnen → Linktypen) om de films en series te bekijken.</string>
+    <string name="iptv_library_off">Zet deze bron en IPTV-bronnen aan (Instellingen → Bronnen → Links die je ziet) om de films en series te bekijken.</string>
     <string name="iptv_import">Importeren</string>
     <string name="iptv_import_live">Livezenders</string>
     <string name="iptv_import_vod">Films en series</string>

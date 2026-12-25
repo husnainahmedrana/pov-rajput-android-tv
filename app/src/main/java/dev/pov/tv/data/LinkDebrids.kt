@@ -76,6 +76,10 @@ class LinkDebrids internal constructor(
             "torrin" -> torrin(key, hash)
             else -> error(L10n.tr(R.string.t_unknown_debrid_service, "Unknown debrid service."))
         } ?: return null
+        return links(service, key, files, source, identity)
+    }
+
+    private fun links(service: String, key: String, files: List<DebridFile>, source: SourceItem, identity: PlaybackIdentity): PreparedSource.Links? {
         val eligible = try { EpisodeFilename.choices(files.map { VideoCandidate(it.id, it.name, it.size) }, source.title, identity) }
             catch (_: IllegalStateException) { return null }
         check(keyFor(service) == key) { L10n.tr(R.string.t_the_x_account_changed_please_try, "The %1\$s account changed. Please try again.", DebridServices.name(service)) }
@@ -258,15 +262,79 @@ class LinkDebrids internal constructor(
         val auth = bearer(key)
         val response = json(transport.json("POST", "$DEBRID_LINK/seedbox/add", auth, JSONObject().put("url", magnet(hash)).put("async", false)))
         if (!response.optBoolean("success")) return null
-        val value = response.optJSONObject("value") ?: return null
-        val id = value.optString("id")
-        val files = value.optJSONArray("files")?.let { array -> (0 until array.length()).mapNotNull { array.optJSONObject(it) } }.orEmpty()
-        val ready = value.optInt("downloadPercent") == 100 && files.isNotEmpty() && files.all { isHttps(it.optString("downloadUrl")) }
-        if (!ready) {
-            if (TORRENT_ID.matches(id)) runCatching { transport.delete("$DEBRID_LINK/seedbox/$id/remove", auth) }
+        val added = response.optJSONObject("value") ?: return null
+        val id = added.optString("id")
+        // One with many files answers as a single ZIP; asked for by its id, it lists them.
+        val value = if (added.optBoolean("isZip") && added.optInt("downloadPercent") == 100 && TORRENT_ID.matches(id)) debridLinkTorrent(id, auth) ?: added else added
+        val files = debridLinkFiles(value)
+        if (files == null) {
+            // Adding a torrent the seedbox already holds answers with that one: a download the viewer started stays.
+            val created = value.optLong("created")
+            val theirs = id in KEPT || created > 0 && System.currentTimeMillis() / 1000 - created > NEW_ENTRY_S
+            if (!theirs && TORRENT_ID.matches(id)) runCatching { transport.delete("$DEBRID_LINK/seedbox/$id/remove", auth) }
             return null
         }
-        return files.mapIndexed { index, file -> DebridFile(index.toLong(), file.optString("name"), file.optLong("size"), file.optString("downloadUrl")) }
+        return files
+    }
+
+    /** The seedbox torrent [id]. An id Debrid-Link doesn't know is answered with the whole seedbox: only the one asked for counts. */
+    private fun debridLinkTorrent(id: String, auth: Map<String, String>): JSONObject? =
+        json(transport.get("$DEBRID_LINK/seedbox/list?ids=$id", auth)).optJSONArray("value")
+            ?.let { list -> (0 until list.length()).firstNotNullOfOrNull { at -> list.optJSONObject(at)?.takeIf { it.optString("id") == id } } }
+
+    /**
+     * What [identity] can play from a torrent still downloading: a season pack's episode plays once its own file is
+     * there, without the rest. Null until every file it could be is ready.
+     */
+    private fun debridLinkReady(torrent: JSONObject, key: String, source: SourceItem, identity: PlaybackIdentity): PreparedSource.Links? {
+        if (torrent.optBoolean("isZip")) return null
+        val rows = torrent.optJSONArray("files")?.let { array -> (0 until array.length()).mapNotNull { array.optJSONObject(it) } }.orEmpty()
+        val files = rows.mapIndexed { index, file -> DebridFile(index.toLong(), file.optString("name"), file.optLong("size"), file.optString("downloadUrl")) }
+        val found = files.takeIf { it.isNotEmpty() }?.let { links("debridlink", key, it, source, identity) } ?: return null
+        return found.takeIf { it.files.isNotEmpty() && it.files.all { file -> rows[file.id.toInt()].optInt("downloadPercent") == 100 && isHttps(file.link) } }
+    }
+
+    /** A seedbox torrent's files once it is complete, else null. */
+    private fun debridLinkFiles(torrent: JSONObject): List<DebridFile>? {
+        val files = torrent.optJSONArray("files")?.let { array -> (0 until array.length()).mapNotNull { array.optJSONObject(it) } }.orEmpty()
+        val ready = torrent.optInt("downloadPercent") == 100 && files.isNotEmpty() && files.all { isHttps(it.optString("downloadUrl")) }
+        return if (!ready) null else files.mapIndexed { index, file -> DebridFile(index.toLong(), file.optString("name"), file.optLong("size"), file.optString("downloadUrl")) }
+    }
+
+    /**
+     * Downloads [source] in the Debrid-Link seedbox and waits for it, for as long as it moves, telling [waiting] how far
+     * it is (its line, and percent or -1). It stays in the seedbox, also when the wait ends early (throwing from [waiting]).
+     */
+    fun downloadOnDebridLink(source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
+        val name = DebridServices.name("debridlink")
+        val key = credential("debridlink"); val auth = bearer(key)
+        var line = L10n.tr(R.string.tc_waiting_for_x, "Waiting for %1\$s…", name); var percent = -1
+        waiting(line, percent)
+        val id = debridLinkAdd(source.infoHash)
+        var movedAt = now(); var missed = 0
+        while (true) {
+            val torrent = try {
+                debridLinkTorrent(id, auth)
+            } catch (error: ApiException) {
+                // One lost answer isn't the end of it; being told to slow down is.
+                if (error.code in setOf(401, 403, 429) || error.errorKey == "floodDetected" || ++missed > 4) throw error
+                null
+            }
+            if (torrent != null) {
+                missed = 0
+                debridLinkReady(torrent, key, source, identity)?.let { return it }
+                // Complete, and still nothing in it for this title.
+                if (debridLinkFiles(torrent) != null) throw IllegalStateException(L10n.tr(R.string.t_no_eligible_video_files_are_available, "No eligible video files are available."))
+                val at = torrent.optInt("downloadPercent").coerceIn(0, 100)
+                if (at > percent) {
+                    percent = at; movedAt = now()
+                    if (at > 0) line = L10n.tr(R.string.tc_x_is_fetching, "%1\$s is fetching this release · %2\$s%%", name, at)
+                }
+            }
+            check(now() - movedAt < STALLED_NANOS) { L10n.tr(R.string.tc_x_not_moving, "%1\$s keeps downloading this, but it isn't moving now. Play it again later.", name) }
+            // Every 10 s: asking too often locks the account out for an hour. Each second only looks for Back.
+            repeat(10) { waiting(line, percent); pause(1_000) }
+        }
     }
 
     /**
@@ -294,7 +362,7 @@ class LinkDebrids internal constructor(
     }
 
     /**
-     * Deepbrid (experimental): no cache API, so the magnet is added and read for a few seconds; a cached torrent is
+     * Deepbrid: no cache API, so the magnet is added and read for a few seconds; a cached torrent is
      * "downloaded" at once and lists one short link per file. Those links carry no names and redirect to the file, so
      * each is followed (the key goes only to Deepbrid's own host) to learn its name and size. A torrent that isn't ready,
      * or fails, is removed again unless it was already on the account.
@@ -411,7 +479,9 @@ class LinkDebrids internal constructor(
      * A private tracker's torrent added to the Debrid-Link seedbox from its .torrent (with the passkey, see
      * [TorrentFiles]) and left there downloading; Debrid-Link seeds it by the account's own settings.
      */
-    fun debridLinkKeep(hash: String) {
+    fun debridLinkKeep(hash: String) { debridLinkAdd(hash) }
+
+    private fun debridLinkAdd(hash: String): String {
         val value = hash.lowercase(Locale.ROOT)
         require(HASH.matches(value)) { "This source has no valid torrent hash." }
         val file = TorrentFiles.file(value) ?: throw IllegalStateException(L10n.tr(R.string.tz_torrent_file_gone, "This link's .torrent is no longer on this device. Search again and pick it once more."))
@@ -420,6 +490,7 @@ class LinkDebrids internal constructor(
             added.optString("error").takeIf { it.isNotBlank() }?.let { "Debrid-Link: $it" }
                 ?: L10n.tr(R.string.tz_debridlink_refused, "Debrid-Link did not take this torrent.")
         }
+        return added.optJSONObject("value")?.optString("id").orEmpty().also { KEPT += it }
     }
 
     private fun deepbridIds(auth: Map<String, String>): Set<String> = try {
@@ -466,6 +537,12 @@ class LinkDebrids internal constructor(
     }
 
     companion object {
+        /** Seedbox torrents the viewer asked for this session: a later check never removes them. */
+        private val KEPT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** A seedbox entry older than this wasn't made by the check that found it. */
+        private const val NEW_ENTRY_S = 120
+        /** A download that hasn't moved for this long isn't waited for any more. */
+        private const val STALLED_NANOS = 5 * 60 * 1_000_000_000L
         val IDS = listOf("realdebrid", "alldebrid", "premiumize", "debridlink", "deepbrid", "torrin")
         /** Services that can only tell whether a link is cached by trying it. */
         val CHECK_ON_PLAY = setOf("realdebrid", "alldebrid", "debridlink", "deepbrid")

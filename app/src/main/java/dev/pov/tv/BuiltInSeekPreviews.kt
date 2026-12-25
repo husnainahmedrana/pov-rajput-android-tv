@@ -621,7 +621,7 @@ internal data class LightCopy(val url: String, val headers: Map<String, String>,
         /** The best candidates from [links] for a film of [filmBytes] (0 unknown) playing from [filmUrl], best first. */
         fun from(links: List<dev.pov.tv.data.SourceItem>, filmUrl: String, filmBytes: Long): List<LightCopy> = links.asSequence()
             .filter { it.directUrl.startsWith("http") && it.directUrl != filmUrl && !dev.pov.tv.data.UsenetLinks.isNzb(it.directUrl) }
-            .filter { it.addonCached != false }
+            .filter { it.addonCached != false && dev.pov.tv.data.HosterLinks.hosterOf(it.directUrl) == null }
             .filter { (it.qualityHeight ?: 0) in 480..1080 }
             .filter { val size = it.sizeBytes ?: 0L; size in 200_000_000L..6_000_000_000L && (filmBytes <= 0 || size * 5 <= filmBytes * 2) }
             .filter { !HEAVY.containsMatchIn(it.title) }

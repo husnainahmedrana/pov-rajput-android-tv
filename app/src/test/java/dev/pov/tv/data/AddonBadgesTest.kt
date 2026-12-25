@@ -9,6 +9,8 @@ class AddonBadgesTest {
         assertEquals(AddonBadges.PENGUPLAY, AddonBadges.of("https://pengu.uk/eyJzb3VyY2UiOiIxIn0", "My streams"))
         assertEquals(AddonBadges.CNCVERSE, AddonBadges.of("https://cncverse.dpdns.org/abc123", "Indian"))
         assertEquals(AddonBadges.PLAVIO, AddonBadges.of("https://hd.plavio.site/c/eyJzb3VyY2VzIjpbIlBsYXZpb0hEIl19", "Movies"))
+        assertEquals(AddonBadges.MOVIEZZ, AddonBadges.of("https://moviezz.pxxl.pro/u/0123456789abcdef0123456789abcdef", "My streams"))
+        assertEquals(AddonBadges.MOVIEZZ, AddonBadges.of("https://self.hosted.example", "Moviezz"))
         assertEquals(AddonBadges.PENGUPLAY, AddonBadges.of("https://self.hosted.example", "PenguPlay"))
         assertEquals(AddonBadges.DEBRIDIO, AddonBadges.of("https://addon.debridio.com/eyJwcm92aWRlciI6InRvcmJveCJ9", "My scraper"))
         assertEquals(AddonBadges.DEBRIDIO, AddonBadges.of("https://other.example", "Debridio"))

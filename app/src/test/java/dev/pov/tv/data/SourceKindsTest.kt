@@ -99,7 +99,7 @@ class SourceKindsTest {
         // The same title again is still skipped while its only kind is off.
         val before = asked.size
         val error = runCatching { search(silo) }.exceptionOrNull()
-        assertEquals(true, error?.message?.contains("Link types"))
+        assertEquals(true, error?.message?.contains("Links to show"))
         assertEquals(before, asked.size)
         // And it is asked again once Usenet is back on.
         off = emptySet()
@@ -126,6 +126,6 @@ class SourceKindsTest {
                 configuredProviders = { listOf(SourceProvider("t", "Torrents", "https://torrents.example")) },
                 kindOn = { false }, seenKinds = { _, _ -> setOf(SourceKinds.DEBRID) }).search(PlaybackIdentity("tt1234567", "movie", "Example"))
         }.exceptionOrNull()
-        assertEquals(true, error?.message?.contains("Link types"))
+        assertEquals(true, error?.message?.contains("Links to show"))
     }
 }

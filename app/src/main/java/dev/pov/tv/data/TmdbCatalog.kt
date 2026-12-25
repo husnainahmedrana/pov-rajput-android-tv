@@ -144,7 +144,11 @@ class TmdbCatalog internal constructor(
                             val relatedTmdbId: Long = 0, val hasMoreRelated: Boolean = false,
                             val facts: List<Pair<String, String>> = emptyList(), val crew: List<CastMember> = emptyList(),
                             /** Where it streams in the viewer's country (subscription or free; no rent or buy): name and logo. */
-                            val streaming: List<Pair<String, String>> = emptyList())
+                            val streaming: List<Pair<String, String>> = emptyList(),
+                            /** TMDB's id of the film series this movie belongs to; 0 when it is in none. */
+                            val collectionId: Long = 0)
+    /** A film series in release order; [dates] are the release dates (yyyy-MM-dd) by IMDb id, blank ones left out. */
+    data class MovieCollection(val name: String, val items: List<MediaItemData>, val dates: Map<String, String>)
     data class RelatedPage(val items: List<MediaItemData>, val nextPage: Int?)
 
     /**
@@ -174,7 +178,8 @@ class TmdbCatalog internal constructor(
         }.distinctBy { it.id }.take(20)
         val facts = runCatching { DetailFacts.from(data, type) }.getOrDefault(emptyList())
         val crew = DetailCrew.from(data, type)
-        if (!withSimilar) return DetailExtras(topics, emptyList(), id, facts = facts, crew = crew, streaming = streaming(data))
+        val collectionId = data.optJSONObject("belongs_to_collection")?.optLong("id")?.coerceAtLeast(0) ?: 0
+        if (!withSimilar) return DetailExtras(topics, emptyList(), id, facts = facts, crew = crew, streaming = streaming(data), collectionId = collectionId)
         val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
         val genres = data.optJSONArray("genres")?.let { list ->
             (0 until list.length()).mapNotNull { list.optJSONObject(it)?.optLong("id")?.takeIf { it > 0 } }.take(3)
@@ -197,7 +202,20 @@ class TmdbCatalog internal constructor(
         val more = sources.any { source -> source.optInt("total_pages", 1) > 1 || source.optJSONArray("results")?.let { list ->
             (0 until list.length()).any { list.optJSONObject(it)?.optLong("id")?.let { candidate -> candidate > 0 && candidate != id && candidate !in selectedIds } == true }
         } == true }
-        return DetailExtras(topics, similar, id, more, facts, crew)
+        return DetailExtras(topics, similar, id, more, facts, crew, collectionId = collectionId)
+    }
+
+    /** The films of a series, oldest first; ones without a date (announced, not out) come last. Null with fewer than two. */
+    fun collection(id: Long): MovieCollection? {
+        require(id > 0)
+        val data = json("/collection/$id")
+        val parts = data.optJSONArray("parts") ?: return null
+        fun date(entry: JSONObject) = entry.optString("release_date").takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }.orEmpty()
+        val sorted = (0 until parts.length()).mapNotNull { parts.optJSONObject(it) }.sortedBy { date(it).ifEmpty { "9999" } }
+        val items = resolveEntries(org.json.JSONArray(sorted), "movie", limit = 100).distinctBy { it.imdbId }
+        if (items.size < 2) return null
+        val dates = sorted.mapNotNull { entry -> ids.get("movie:${entry.optLong("id")}")?.let { it to date(entry) } }.filter { it.second.isNotEmpty() }.toMap()
+        return MovieCollection(data.optString("name"), items, dates)
     }
 
     /** Page 1 also recovers candidates displaced by the initial fresh-title selection. */

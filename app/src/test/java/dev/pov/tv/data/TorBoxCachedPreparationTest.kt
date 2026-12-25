@@ -17,8 +17,9 @@ class TorBoxCachedPreparationTest {
 
     private class Credentials : TorBoxCredentials {
         var key = "fixture-secret"
-        override fun get(key: String) = this.key
-        override fun put(key: String, value: String) { this.key = value }
+        private val others = HashMap<String, String>()
+        override fun get(key: String) = if (key == "torbox.token") this.key else others[key].orEmpty()
+        override fun put(key: String, value: String) { if (key == "torbox.token") this.key = value else others[key] = value }
     }
     private inner class Harness {
         val credentials = Credentials()

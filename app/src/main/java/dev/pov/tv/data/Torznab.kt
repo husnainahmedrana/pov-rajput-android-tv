@@ -386,11 +386,14 @@ class Torznab(
          * The logo on an indexer's links and in the player, as for Torrentio's: Jackett's or Prowlarr's, or for a plain
          * Torznab address the add-on it belongs to (a Comet or StremThru instance), else none.
          */
-        internal fun logoOf(indexer: TorznabIndexer): String? = when (indexer.kind) {
+        internal fun logoOf(indexer: TorznabIndexer): String? = ownIndex(indexer.name) ?: when (indexer.kind) {
             TorznabIndexers.JACKETT -> AddonBadges.JACKETT
             TorznabIndexers.PROWLARR -> AddonBadges.PROWLARR_TORZNAB
             else -> AddonBadges.of(indexer.url)?.takeIf { it in AddonBadges.SCRAPERS }
         }
+
+        /** Zilean and bitmagnet show their own logo however they are reached (their address, Prowlarr or Jackett). */
+        private fun ownIndex(name: String) = AddonBadges.of("", name)?.takeIf { it == AddonBadges.ZILEAN || it == AddonBadges.BITMAGNET }
 
         internal fun address(indexer: TorznabIndexer, parameters: String) =
             "${indexer.url}?$parameters&limit=100" + if (indexer.apiKey.isBlank()) "" else "&apikey=${Net.encode(indexer.apiKey)}"

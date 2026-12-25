@@ -70,6 +70,15 @@ object InAppPlaybackSession {
     var sourceUrl = ""
         private set
     val hasSource get() = sourceUrl.isNotEmpty()
+    /** TorBox sends the video converted to this height (the player's Quality); 0 plays the file itself. */
+    var quality = 0
+        private set
+    /** The file's own link and picture width, while a converted copy plays. */
+    private var qualityOf = ""
+    var qualityWidth = 0
+        private set
+    /** The link of the file itself: what is remembered, compared and looked up, whatever quality plays. */
+    val fileUrl get() = qualityOf.ifEmpty { sourceUrl }
     private var sourceKey = ""
     private var sourceHeaders = emptyMap<String, String>()
     /** Subtitles the link's add-on sent with the stream. */
@@ -317,8 +326,13 @@ object InAppPlaybackSession {
         val address = intent.getStringExtra("url").orEmpty()
         val uri = try { Uri.parse(address) } catch (_: RuntimeException) { null }
         if (uri == null || uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank() || uri.userInfo != null) return false
+        val wasConverted = quality > 0
         stopInternal(notify = false)
+        OpenSteps.mark("previous video")
         sourceUrl = address
+        quality = intent.getIntExtra("quality", 0); qualityOf = intent.getStringExtra("quality_of").orEmpty(); qualityWidth = intent.getIntExtra("quality_width", 0)
+        if (wasConverted && quality == 0) removeConverted()
+        keptTorrent = if (quality > 0) dev.pov.tv.data.TorBoxApi(SecureStore(context.applicationContext)).converted() else ""
         // The player gets the IPTV account's connection to itself: file reads stop and wait until playback ends.
         dev.pov.tv.data.IptvReads.playing = true
         easynewsSingle = false
@@ -341,16 +355,7 @@ object InAppPlaybackSession {
         })
         // The loading card's first line: Usenet links report their own steps; the rest name where the video comes from.
         if (saved == null) { if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) UsenetStartTimes.begin() else UsenetStartTimes.cancel() }
-        PlaybackStatus.reset(if (dev.pov.tv.data.UsenetLinks.isNzb(sourceUrl)) null
-            // P2P: the engine on this device fetches from peers; the player updates this with peers and speed.
-            else if (dev.pov.tv.data.P2pEngine.ADDRESS.matches(sourceUrl)) "Connecting to the swarm…"
-            // Easynews Web (its streaming servers); with Easynews NNTP on, UsenetDataSource then says "Easynews NNTP".
-            else if (isEasynewsWeb(sourceUrl)) L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s", "Easynews Web")
-            // A debrid link names its service; a direct add-on link names the add-on ("Connecting to PlavioHD").
-            else L10n.tr(R.string.t_status_connecting_x, "Connecting to %1\$s",
-                debridService?.let(dev.pov.tv.data.DebridServices::name)
-                    ?: intent.getStringExtra("source_provider")?.trim()?.takeIf { it.isNotBlank() }?.take(40)
-                    ?: L10n.tr(R.string.t_status_video_server, "the video server")))
+        PlaybackStatus.reset(PlaybackStatus.connecting(sourceUrl, debridService, intent.getStringExtra("source_provider")))
         sourceAddon = saved?.getString("source_addon") ?: intent.getStringExtra("source_addon")
         sourceOrigin = saved?.getString("source_origin") ?: intent.getStringExtra("source_origin").orEmpty()
         streamSubtitles = dev.pov.tv.data.StreamSubtitle.fromJson(intent.getStringExtra("stream_subtitles"))
@@ -368,8 +373,12 @@ object InAppPlaybackSession {
         // A Usenet name-search link has no catalog title: no history, Continue Watching or trackers.
         if (saved == null && !dev.pov.tv.data.UsenetSearch.isNameSearch(identity)) { history.show(sourceKey, identity)
             // A deliberate new play lifts a Continue Watching removal on every tracker that gets this play, not only the main one.
-            identity?.let { media -> dev.pov.tv.data.Trackers.historyTargets(secureStore).forEach { id -> runCatching { trackerApi(id).allowPlayback(media) } } }
+            // On the trackers' own queue, ahead of this play's first update: encrypting and saving it for each tracker
+            // held the screen, and the opening card with it, for up to 0.6 s on a TV.
+            identity?.let { media -> syncWorker.execute { runCatching {
+                dev.pov.tv.data.Trackers.historyTargets(secureStore).forEach { id -> runCatching { trackerApi(id).allowPlayback(media) } } } } }
         }
+        OpenSteps.mark("history and trackers")
         val position = (saved?.getLong("position") ?: intent.getLongExtra("resume", 0L)).coerceAtLeast(0)
         remotePercent = saved?.getDouble("remotePercent") ?: if (position == 0L) intent.getDoubleExtra("resume_percent", 0.0) else 0.0
         if (!remotePercent.isFinite() || remotePercent !in 0.0..100.0) remotePercent = 0.0
@@ -465,8 +474,9 @@ object InAppPlaybackSession {
         // cross-protocol redirects by default, while Stremio and VLC follow them.
         val playing = sourceUrl
         // Chosen debrid services and add-ons stream through the viewer's MediaFlow Proxy; the saved link stays the original.
-        val routed = dev.pov.tv.data.MediaFlowProxy(secureStore).route(playing, sourceHeaders, debridService,
-            dev.pov.tv.data.MediaFlowProxy.Origin.decode(sourceOrigin))
+        // A converted video is a playlist made for this device: it isn't sent through the proxy, which carries files.
+        val routed = if (quality > 0) dev.pov.tv.data.MediaFlowProxy.Route(playing, emptyMap(), false) else dev.pov.tv.data.MediaFlowProxy(secureStore).route(playing, sourceHeaders, debridService,
+            dev.pov.tv.data.MediaFlowProxy.Origin.decode(if (RarSlice.marked(playing)) "" else sourceOrigin))
         proxied = routed.proxied
         // Debrid and Usenet-backed links can take well over the default 8 s to send their first bytes.
         // AIOStreams (Usenet especially) fetches a seek's new spot from the news server first: it gets twice as long.
@@ -491,16 +501,17 @@ object InAppPlaybackSession {
                 // MKVs that list their seek index only through a second seek head get it pointed at, or can't seek.
                 MkvChainedIndex.Factory(
                 // Easynews links get the saved login inside the player; it is never in the link or the intent.
-                EasynewsRoutingDataSource.Factory(TailAhead.Factory(fast), { if (easynewsSingle) 1 else dev.pov.tv.data.Easynews.connections(secureStore) },
+                // A video inside a single stored RAR is read as if it were the file itself.
+                RarSlice.Factory(EasynewsRoutingDataSource.Factory(TailAhead.Factory(if (quality > 0) http else fast), { if (easynewsSingle) 1 else dev.pov.tv.data.Easynews.connections(secureStore) },
                     usenet = { address -> UsenetPlayback.session(address, secureStore, application?.cacheDir) { note -> UsenetLog.i("failure: $note") } }) { dev.pov.tv.data.Easynews.credentials(secureStore)?.let { (user, password) ->
-                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } }))))
+                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } })))))
         // Every byte the player gets is counted for Show download speed (Settings → Playback).
         PlaybackSpeed.reset()
         // Debrid and direct files keep their opening bytes; Usenet has its own memory budget, and live channels never
         // re-read the same bytes, so nothing is kept for either.
-        StartBytes.reset(if (liveStream || dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url)
+        StartBytes.reset(if (liveStream || quality > 0 || dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url)
         // A debrid file's end (its seek index) is fetched while its start opens; other servers may allow one connection only.
-        TailAhead.begin(routed.url.takeIf { !liveStream && !routed.proxied && debridService in dev.pov.tv.data.DebridServices.IDS &&
+        TailAhead.begin(RarSlice.last(routed.url).takeIf { !liveStream && quality == 0 && !routed.proxied && debridService in dev.pov.tv.data.DebridServices.IDS &&
             !dev.pov.tv.data.UsenetLinks.isNzb(playing) && PlaybackConnections.count(application!!) > 1 }, routed.headers)
         val mediaSources = DefaultMediaSourceFactory(PlaybackSpeed.counting(playerSources))
             // A Usenet link already found unplayable fails straight away instead of being asked three more times.
@@ -510,7 +521,7 @@ object InAppPlaybackSession {
             })
         // Settings → Playback → Player engine mpv, or the Auto switch after this player couldn't play the file: mpv
         // behind the same player interface, reading the link through a loopback server built from the same sources.
-        usingMpv = mpvFallback || PlayerEngine.get(application!!) == PlayerEngine.MPV
+        usingMpv = quality == 0 && (mpvFallback || PlayerEngine.get(application!!) == PlayerEngine.MPV)
         mpvServer?.close(); mpvServer = null
         if (usingMpv) {
             val name = mediaName.substringBefore(" · ").lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { title }
@@ -521,10 +532,11 @@ object InAppPlaybackSession {
         // not adaptive, not Usenet. LONG/MAXIMUM gates the guard below; STANDARD keeps 10 s inside loadControl.
         val usenetPlaying = dev.pov.tv.data.UsenetLinks.isNzb(playing)
         val readAhead = ReadAheadPreferences(application!!)
-        val tvProgressiveFile = DeviceLayout.tv && !liveStream && !usenetPlaying &&
+        val tvProgressiveFile = DeviceLayout.tv && !liveStream && !usenetPlaying && quality == 0 &&
             ReadAheadPreferences.isHttpUrl(playing) && !ReadAheadPreferences.isAdaptiveStreamingUrl(playing)
         val remuxGuard = tvProgressiveFile && readAhead.mode != ReadAhead.STANDARD
         loadGuard = null
+        OpenSteps.mark("sources")
         val exo: Player = if (usingMpv) MpvPlayer(application!!, extendedReadAhead = remuxGuard) { UsenetPlayback.refusal(playing) } else ExoPlayer.Builder(application!!, renderers)
             .setMediaSourceFactory(mediaSources)
             // A bigger cushion after each stall (Kodi-like) for links that only just keep up with the film's bitrate.
@@ -558,6 +570,7 @@ object InAppPlaybackSession {
         val openApp = PendingIntent.getActivity(application, 0, Intent(application, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         mediaSession = MediaSession.Builder(application!!, exo).setSessionActivity(openApp).build()
+        OpenSteps.mark("player")
         exo.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 // PlayerView has received onCues before this batched callback. Apply custom
@@ -633,7 +646,7 @@ object InAppPlaybackSession {
                     val media = identity; val account = playbackAccount
                     // Header-bound links keep their headers; if those have expired, resuming falls back to a fresh search.
                     if (media != null && account != null) runCatching {
-                        dev.pov.tv.data.LastPlayedLinks(SecureStore(application!!)).save(media, sourceUrl, sourceKey, debridService, account, mediaName, mediaSize, sourceHeaders, sourceAddon, sourceOrigin)
+                        dev.pov.tv.data.LastPlayedLinks(SecureStore(application!!)).save(media, fileUrl, sourceKey, debridService, account, mediaName, mediaSize, sourceHeaders, sourceAddon, sourceOrigin, quality = keptQuality)
                     }
                     // The release now playing becomes the title's Last played, however it was opened.
                     if (media != null && media.imdbId.startsWith("tt") && mediaName.isNotBlank()) runCatching { LastPickStore(application!!).played(media, mediaName) }
@@ -746,7 +759,10 @@ object InAppPlaybackSession {
         // A resume (Continue watching, a link switched mid-film) doesn't want the Usenet video's opening fetched early.
         dev.pov.tv.usenet.UsenetMedia.fetchOpening = position <= 0L && remotePercent <= 0.0
         dev.pov.tv.usenet.UsenetStream.seekPending = false
+        // The session's media id is the launcher resume link (identity only), so a remote can reopen this film or episode.
         exo.setMediaItem(MediaItem.Builder().setUri(mpvServer?.address ?: routed.url)
+            .setMimeType(if (quality > 0) MimeTypes.APPLICATION_M3U8 else null)
+            .setMediaId(identity?.let { LauncherResumeLink.uri(application!!, it).toString() } ?: MediaItem.DEFAULT_MEDIA_ID)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build())
         exo.seekTo(position)
         exo.prepare()
@@ -836,6 +852,31 @@ object InAppPlaybackSession {
 
     fun stop() = stopInternal(notify = true)
 
+    /**
+     * Another video is about to open while this one still plays (the mini player): its decoder is let go on the player's
+     * own thread first and [done] follows on the main one. Closing it in one go held the screen, and the opening card
+     * with it, for about 2 s on a TV. [done] comes at once when there is nothing to wait for, and after
+     * [WIND_DOWN_MS] in any case; [stop] or [start] then closes what is left.
+     */
+    fun windDown(done: () -> Unit) {
+        val exo = player as? ExoPlayer
+        if (exo == null || exo.playbackState == Player.STATE_IDLE) { done(); return }
+        saveLocal()
+        releasing = true                                              // nothing it reports from here on is news
+        handler.removeCallbacks(checkpoint)
+        var told = false
+        val once = Runnable { if (!told) { told = true; done() } }
+        val began = android.os.SystemClock.elapsedRealtime()
+        exo.stop()
+        // Messages are handled in order: this one after the stop has let the decoder go.
+        exo.createMessage { _, _ -> handler.post {
+            if (!told) dev.pov.tv.DiagLog.i("PovStart") { "previous video let go in ${android.os.SystemClock.elapsedRealtime() - began} ms" }
+            once.run()
+        } }.send()
+        handler.postDelayed(once, WIND_DOWN_MS)
+    }
+    private const val WIND_DOWN_MS = 2_500L
+
     private fun stopInternal(notify: Boolean) {
         dev.pov.tv.data.DebridStats.endPlay()
         // Usenet stats: the stream stays open for resuming, so its provider figures are saved now (off the main thread).
@@ -863,10 +904,29 @@ object InAppPlaybackSession {
         exo?.release(); player = null
         usingMpv = false
         UsenetSessions.close()
+        // The player closed: the torrent added for the converted video goes (a restart decides for itself).
+        if (notify && quality > 0) removeConverted()
+        quality = 0; qualityOf = ""; qualityWidth = 0
         sourceUrl = ""; sourceKey = ""; sourceHeaders = emptyMap(); streamSubtitles = emptyList(); title = ""; mediaName = ""; mediaSize = null; identity = null; debridService = null; sourceAddon = null; sourceOrigin = ""; proxied = false; playbackAccount = null; lastLinkSaved = false
         remotePercent = 0.0; error = null
         dev.pov.tv.data.IptvReads.playing = ExternalPlayer.handedOver
         if (notify) notifyChanged()
+    }
+
+    /** What a resume starts with: this converted size, or the original when it plays although Settings converts big files. */
+    private val keptQuality: Int get() = if (quality > 0) quality
+        else if (debridService == "torbox" && dev.pov.tv.data.TorBoxApi(SecureStore(application!!)).startHeight() > 0) -1 else 0
+
+    /** The torrent this converted video plays from; another video may add its own before this one has ended. */
+    private var keptTorrent = ""
+    /** The next video is a converted one too and may use the same torrent: nothing is taken out when this one stops. */
+    fun leaveTorrent() { keptTorrent = "" }
+
+    private fun removeConverted() {
+        val app = application ?: return
+        val kept = keptTorrent.ifBlank { return }
+        Thread { runCatching { dev.pov.tv.data.TorBoxApi(SecureStore(app)).removeConverted(kept) }
+            .onFailure { dev.pov.tv.DiagLog.i("PovQuality", "the added torrent stays in TorBox (${it.javaClass.simpleName})") } }.start()
     }
 
     internal fun saveState(out: Bundle) {
@@ -885,6 +945,7 @@ object InAppPlaybackSession {
         val exo = player ?: return null
         return Intent(context, PlayerActivity::class.java).putExtra("reuse_session", true)
             .putExtra("url", sourceUrl).putExtra("title", title).putExtra("key", sourceKey)
+            .putExtra("quality", quality).putExtra("quality_of", qualityOf).putExtra("quality_width", qualityWidth)
             .putExtra("headers", JSONObject(sourceHeaders).toString())
             .putExtra("media_name", mediaName).putExtra("media_size", mediaSize ?: 0L)
             .putExtra("debrid_service", debridService).putExtra("playback_account", playbackAccount).putExtra("source_addon", sourceAddon)
@@ -913,6 +974,7 @@ object InAppPlaybackSession {
      * or, when the size isn't known, a picture about 4K tall. Read on the player's own thread while it buffers.
      */
     private fun heavyVideo(): Boolean {
+        if (quality > 0) return false
         val current = player ?: return false
         val durationMs = runCatching { current.duration }.getOrDefault(C.TIME_UNSET)
         val size = mediaSize ?: 0L
@@ -1271,14 +1333,14 @@ object InAppPlaybackSession {
         val subtitle = chosenAdded(tracks)
         // The correction belongs to the one added subtitle it was worked out for: an embedded track (or none)
         // clears it, and coming back to that subtitle applies its stored answer again (see SubtitleSync).
-        // Speech is heard only while an added subtitle (one Nabrio can read whole) is shown, or a sync listens.
-        speech.enabled = subtitle != null || speechJob != null
+        // Speech is heard only while the viewer's own Sync to speech listens.
+        speech.enabled = speechJob != null
         if (!SubtitleSync.autoTrackChanged(subtitle?.url)) return
         val added = subtitle ?: return
         val app = application ?: return
         val attached = streamSubtitles.map { AutoSubtitleSync.Subtitle(it.url, it.language, true) }
         AutoSubtitleSync.run(app, AutoSubtitleSync.Subtitle(added.url, added.language, added.score == Int.MAX_VALUE), attached,
-            identity, sourceUrl, sourceHeaders, mediaSize) { result, trySpeech ->
+            identity, fileUrl, sourceHeaders, mediaSize) { result, _ ->
             handler.post {
                 if (!isCurrent(exo)) return@post
                 val applied = SubtitleSync.autoResult(added.url, result?.offsetMs ?: 0L, result?.factor ?: 1.0)
@@ -1286,9 +1348,6 @@ object InAppPlaybackSession {
                     dev.pov.tv.DiagLog.i("PovSubtitles", "auto sync: ${result.offsetMs} ms × ${result.factor} (${if (result.byWords) "words" else "timing"})")
                     syncedBubble(app, R.string.t_subtitles_synced_automatically_x, result.offsetMs, result.factor)
                 }
-                // No subtitle made for this file to compare with: the speech in the video decides, once enough is heard.
-                // Only from sound the app already decodes: passthrough to a receiver is never switched off for this.
-                else if (trySpeech && !SubtitleSync.manual && !usingMpv) startSpeechSync(exo, added.url, manual = false, listener = null)
             }
         }
     }
@@ -1317,9 +1376,8 @@ object InAppPlaybackSession {
         fun done(result: dev.pov.tv.data.SpeechAligner.Result?)
     }
 
-    /** One subtitle being lined up with speech. [manual]: the viewer asked (sound decoded in the app while it listens). */
+    /** One subtitle being lined up with speech, which only starts when the viewer asks (sound is decoded in the app meanwhile). */
     private class SpeechJob(val url: String) {
-        var manual = false
         var lines: List<dev.pov.tv.data.SubtitleAligner.Line>? = null
         var listenedMs = 0L
         var triedAtHeardMs = -1L
@@ -1338,47 +1396,43 @@ object InAppPlaybackSession {
     fun syncToSpeech(listener: SpeechSyncListener) {
         val exo = player; val url = chosenAddedSubtitleUrl()
         if (exo == null || url == null || usingMpv) { listener.done(null); return }
-        startSpeechSync(exo, url, manual = true, listener = listener)
+        startSpeechSync(exo, url, listener)
     }
 
     /** The sync panel closed: listening goes on, and its answer still arrives as a short note. */
     fun stopWatchingSpeechSync(listener: SpeechSyncListener) { speechWaiters.remove(listener) }
 
-    private fun startSpeechSync(exo: Player, url: String, manual: Boolean, listener: SpeechSyncListener?) {
+    private fun startSpeechSync(exo: Player, url: String, listener: SpeechSyncListener) {
         val job = speechJob?.takeIf { it.url == url } ?: SpeechJob(url).also { fresh ->
             endSpeechSync(null)
             speechJob = fresh
             handler.post { speechTick(exo, fresh) }
-            // The automatic fallback says it started (a viewer who pressed the button gets the player's own note).
-            if (!manual) application?.let { app -> note(app, app.getString(R.string.ssync_speech_starting)) }
             Thread({
                 val lines = runCatching { dev.pov.tv.data.SubtitleAligner.parse(AutoSubtitleSync.text(url)) }.getOrDefault(emptyList())
                 dev.pov.tv.DiagLog.i("PovSpeech", "subtitle lines parsed: ${lines.size} (first ${lines.firstOrNull()?.startMs} ms, last ${lines.lastOrNull()?.endMs} ms) url=$url")
                 handler.post { if (speechJob === fresh) fresh.lines = lines }
             }, "pov-speech-lines").apply { isDaemon = true }.start()
         }
-        if (manual) {
-            // A fresh request listens for up to 4 minutes from now, and tries again at once with what was heard.
-            job.manual = true; job.listenedMs = 0L; job.triedAtHeardMs = -1L
-            setDecodeForSync(true)
-        }
-        listener?.let { if (it !in speechWaiters) speechWaiters += it }
+        // A fresh request listens for up to 4 minutes from now, and tries again at once with what was heard.
+        job.listenedMs = 0L; job.triedAtHeardMs = -1L
+        setDecodeForSync(true)
+        if (listener !in speechWaiters) speechWaiters += listener
         speech.enabled = true
     }
 
-    /** Every second (asked) or ten (automatic) while [job] listens; a replaced job's checks just stop. */
+    /** Every second while [job] listens; a replaced job's checks just stop. */
     private fun speechTick(exo: Player, job: SpeechJob) {
         if (speechJob !== job) return
-        // A new video, another subtitle, or the viewer moved the timing by hand (unless they asked for this): stop.
-        if (!isCurrent(exo) || chosenAddedSubtitleUrl() != job.url || SubtitleSync.manual && !job.manual) { endSpeechSync(null); return }
-        val step = if (job.manual) 1_000L else 10_000L
+        // A new video or another subtitle: stop.
+        if (!isCurrent(exo) || chosenAddedSubtitleUrl() != job.url) { endSpeechSync(null); return }
+        val step = 1_000L
         if (exo.isPlaying) job.listenedMs += step
         val heardMs = speech.timeline.heardSeconds() * 1000L
-        if (job.listenedMs % 10_000L == 0L) dev.pov.tv.DiagLog.i("PovSpeech", "tick manual=${job.manual} playing=${exo.isPlaying} pos=${exo.currentPosition} listened=${job.listenedMs / 1000}s heard=${heardMs / 1000}s lines=${job.lines?.size} busy=${job.busy} encodedOutput=$encodedOutput sync=${SubtitleSync.label()} | ${speech.describe()} | ${speech.takeStats()}")
+        if (job.listenedMs % 10_000L == 0L) dev.pov.tv.DiagLog.i("PovSpeech", "tick playing=${exo.isPlaying} pos=${exo.currentPosition} listened=${job.listenedMs / 1000}s heard=${heardMs / 1000}s lines=${job.lines?.size} busy=${job.busy} encodedOutput=$encodedOutput sync=${SubtitleSync.label()} | ${speech.describe()} | ${speech.takeStats()}")
         speechWaiters.toList().forEach { it.progress((heardMs / 1000).toInt(), !exo.isPlaying) }
         val lines = job.lines
-        // Tried first once 90 s are heard, then again every 15 s (asked) or 30 s (automatic) more.
-        val again = if (job.triedAtHeardMs < 0) true else heardMs - job.triedAtHeardMs >= if (job.manual) 15_000L else 30_000L
+        // Tried first once 90 s are heard, then again every 15 s more.
+        val again = if (job.triedAtHeardMs < 0) true else heardMs - job.triedAtHeardMs >= 15_000L
         if (lines != null && !job.busy && heardMs >= dev.pov.tv.data.SpeechAligner.MIN_HEARD_MS && again) {
             job.busy = true; job.triedAtHeardMs = heardMs
             Thread({
@@ -1404,17 +1458,15 @@ object InAppPlaybackSession {
                     job.busy = false
                     if (result != null && speechJob === job && isCurrent(exo)) {
                         val app = application
-                        val applied = if (job.manual) { SubtitleSync.applyHeard(result.offsetMs, result.factor); true }
-                            else SubtitleSync.autoResult(job.url, result.offsetMs, result.factor)
-                        if (applied && app != null) syncedBubble(app, R.string.t_subtitles_synced_to_speech_x, result.offsetMs, result.factor)
-                        endSpeechSync(result.takeIf { applied })
+                        SubtitleSync.applyHeard(result.offsetMs, result.factor)
+                        if (app != null) syncedBubble(app, R.string.t_subtitles_synced_to_speech_x, result.offsetMs, result.factor)
+                        endSpeechSync(result)
                     }
                 }
             }, "pov-speech-sync").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
         }
-        // Asked: 4 minutes of playing. Automatic: until 10 minutes of the video were heard without a clear answer, or
-        // 30 minutes played without enough heard (sound passed through to a receiver is never heard).
-        val giveUp = if (job.manual) job.listenedMs >= 240_000L else heardMs >= 600_000L || job.listenedMs >= 1_800_000L
+        // Up to 4 minutes of playing.
+        val giveUp = job.listenedMs >= 240_000L
         if (giveUp && !job.busy) { endSpeechSync(null); return }
         handler.postDelayed({ speechTick(exo, job) }, step)
     }
@@ -1424,7 +1476,7 @@ object InAppPlaybackSession {
         dev.pov.tv.DiagLog.i("PovSpeech", "end speech sync: result=$result")
         speechJob = null
         setDecodeForSync(false)
-        speech.enabled = chosenAddedSubtitleUrl() != null
+        speech.enabled = false
         val waiting = speechWaiters.toList(); speechWaiters.clear()
         waiting.forEach { it.done(result) }
     }
@@ -1497,6 +1549,32 @@ object InAppPlaybackSession {
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
     }
 
+    /** The file has both Portuguese subtitles, often tagged alike ("por") and told apart only by name: the viewer's one. */
+    private fun preferPortugueseSubtitleVariant(exo: Player, text: List<Tracks.Group>, chosen: Format) {
+        val wanted = SubtitlePreferences(application!!).language
+        if (wanted != "pt" && wanted != SubtitlePreferences.BRAZILIAN || dev.pov.tv.data.ExternalSubtitles.iso3(chosen.language.orEmpty()) != "por") return
+        val full = text.flatMap { group -> (0 until group.length).filter { group.isTrackSupported(it) && !SubtitleChoice.forced(group.getTrackFormat(it)) }.map { group to it } }
+        val pick = SubtitleChoice.portugueseVariant(full.map { (group, index) -> group.getTrackFormat(index) }, wanted == SubtitlePreferences.BRAZILIAN)?.let(full::get) ?: return
+        if (pick.first.isTrackSelected(pick.second)) return
+        dev.pov.tv.DiagLog.i("PovSubtitles", "Portuguese ($wanted) subtitles: ${pick.first.getTrackFormat(pick.second).label}")
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
+    }
+
+    /** Settings → Subtitles → Automatic: see [SubtitleChoice.automatic]. */
+    private fun automaticSubtitles(exo: Player, tracks: Tracks, text: List<Tracks.Group>) {
+        val all = text.flatMap { group -> (0 until group.length).filter(group::isTrackSupported).map { group to it } }
+        val chosen = all.indexOfFirst { (group, index) -> group.isTrackSelected(index) }.takeIf { it >= 0 } ?: return
+        val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.firstNotNullOfOrNull { group ->
+            (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it).language } }
+        val device = application!!.resources.configuration.locales[0].language
+        val pick = SubtitleChoice.automatic(all.map { (group, index) -> group.getTrackFormat(index) }, chosen, device, audio) ?: return
+        dev.pov.tv.DiagLog.i("PovSubtitles", "automatic: " + if (pick == SubtitleChoice.OFF) "the forced default isn't the audio's ($audio); off" else "the device's language ($device)")
+        val builder = exo.trackSelectionParameters.buildUpon()
+        exo.trackSelectionParameters = (if (pick == SubtitleChoice.OFF) builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            else all[pick].let { (group, index) -> builder.setOverrideForType(androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, index)) }).build()
+    }
+
     private fun preferFullSubtitles(exo: Player, tracks: Tracks) {
         if (subtitlesChecked) return
         val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
@@ -1511,11 +1589,12 @@ object InAppPlaybackSession {
         if (C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes) return
         fun forced(format: Format) = SubtitleChoice.forced(format)
         val chosen = text.firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it) } } ?: return
-        if (!forced(chosen)) { preferSpanishSubtitleVariant(exo, text, chosen); return }
+        if (SubtitlePreferences(application!!).language.isEmpty()) { automaticSubtitles(exo, tracks, text); return }
+        if (!forced(chosen)) { preferSpanishSubtitleVariant(exo, text, chosen); preferPortugueseSubtitleVariant(exo, text, chosen); return }
         // A forced track in another language (the file's default, when the viewer's language isn't in it) isn't swapped for
         // that language's full track: the online search for the viewer's language follows and replaces it.
         val wantedLanguage = SubtitlePreferences(application!!).language
-        if (wantedLanguage.length in 2..3 && dev.pov.tv.data.ExternalSubtitles.iso3(chosen.language.orEmpty()) != dev.pov.tv.data.ExternalSubtitles.iso3(wantedLanguage)) return
+        if ((wantedLanguage.length in 2..3 || wantedLanguage == SubtitlePreferences.BRAZILIAN) && dev.pov.tv.data.ExternalSubtitles.iso3(chosen.language.orEmpty()) != dev.pov.tv.data.ExternalSubtitles.iso3(wantedLanguage)) return
         val full = text.flatMap { group -> (0 until group.length).map { group to it } }.firstOrNull { (group, index) ->
             val format = group.getTrackFormat(index)
             group.isTrackSupported(index) && !forced(format) && (chosen.language == null || format.language == chosen.language)

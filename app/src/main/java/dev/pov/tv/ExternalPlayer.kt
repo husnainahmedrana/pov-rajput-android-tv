@@ -207,6 +207,11 @@ internal object ExternalPlayer {
         if (language.isEmpty()) return usable
         fun matches(code: String) = code.isNotBlank() && (code.equals(language, true) ||
             runCatching { java.util.Locale(code).isO3Language.equals(java.util.Locale(language).isO3Language, true) }.getOrDefault(false))
+        if (language == "pt" || language == SubtitlePreferences.BRAZILIAN) {
+            fun code(it: StreamSubtitle) = dev.pov.tv.data.ExternalSubtitles.variant(language, it.language)
+            val (portuguese, others) = usable.partition { dev.pov.tv.data.ExternalSubtitles.iso3(it.language) == "por" }
+            return portuguese.sortedByDescending { code(it) == language } + others
+        }
         return usable.filter { matches(it.language) } + usable.filterNot { matches(it.language) }
     }
 

@@ -344,6 +344,11 @@ internal class AccountDialogs(
         "Scan this with your phone's camera, then open or paste your WireGuard config there. It is encrypted on the phone for this TV only.",
         "QR code for the phone VPN page", "vpn") { json -> filled(json.optString("conf")) }
 
+    /** File-hoster links pasted on the phone, one per line, for "Play a hoster or RAR link". */
+    fun phoneHoster(filled: (links: String) -> Unit) = phoneDialog(L10n.tr(R.string.tc_send_a_hoster_link_from_your_phone, "Send a hoster link from your phone"),
+        L10n.tr(R.string.tc_scan_this_with_your_phones_camera_then_paste, "Scan this with your phone's camera, then paste the video or RAR link there. For a RAR in parts, paste all the links. They are encrypted on the phone for this TV only."),
+        L10n.tr(R.string.tc_qr_code_for_the_phone_hoster_link_page, "QR code for the phone hoster link page"), "hoster") { json -> filled(json.optString("links")) }
+
     private fun phoneDialog(title: String, intro: String, description: String, mode: String, received: (org.json.JSONObject) -> Unit) {
         if (!alive()) return
         val link = account.PhoneLink()

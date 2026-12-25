@@ -275,4 +275,31 @@ class LinkDebridsTest {
             assertTrue(runCatching { api(fake).debridLinkKeep("b".repeat(40)) }.isFailure)
         } finally { TorrentFiles.dir = before; folder.deleteRecursively() }
     }
+
+    @Test fun `a private torrent is waited for on Debrid-Link and then plays`() {
+        val folder = kotlin.io.path.createTempDirectory("torrents").toFile(); val before = TorrentFiles.dir
+        try {
+            TorrentFiles.dir = folder
+            java.io.File(folder, "$hash.torrent").writeBytes("d4:infod4:name1:aee".toByteArray())
+            fun list(percent: Int, link: String) = """{"success":true,"value":[{"id":"other","downloadPercent":100,"files":[{"name":"Wrong.mkv","size":9,"downloadUrl":"https://dl.example/wrong"}]},
+                {"id":"mine","downloadPercent":$percent,"files":[{"name":"Movie.mkv","size":9000000000,"downloadPercent":$percent,"downloadUrl":"$link"}]}]}"""
+            var at = 0
+            val steps = listOf(list(0, ""), list(40, ""), list(100, "https://dl.example/movie"))
+            val fake = object : LinkTransport by Fake(mapOf("UPLOAD https://debrid-link.com/api/v2/seedbox/add" to """{"success":true,"value":{"id":"mine"}}""")) {
+                override fun get(url: String, headers: Map<String, String>) = steps[at++]
+            }
+            var clock = 0L; val shown = mutableListOf<Int>()
+            val client = LinkDebrids({ "key-12345678" }, { _, _ -> }, fake, now = { clock }, pause = { clock += it * 1_000_000 })
+            val ready = client.downloadOnDebridLink(source, movie) { _, percent -> if (shown.lastOrNull() != percent) shown += percent }
+            assertEquals(listOf("https://dl.example/movie"), ready.files.map { it.link })
+            assertEquals(listOf(-1, 0, 40), shown)
+        } finally { TorrentFiles.dir = before; folder.deleteRecursively() }
+    }
+
+    @Test fun `a download already in the Debrid-Link seedbox is never removed by a check`() {
+        val old = System.currentTimeMillis() / 1000 - 3600
+        val fake = Fake(mapOf("POST https://debrid-link.com/api/v2/seedbox/add" to """{"success":true,"value":{"id":"theirs","created":$old,"downloadPercent":35,"files":[]}}"""))
+        assertNull(api(fake).prepare("debridlink", source, movie))
+        assertTrue(fake.calls.none { it.startsWith("DELETE") })
+    }
 }

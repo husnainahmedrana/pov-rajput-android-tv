@@ -160,6 +160,19 @@ internal class CatalogAddons(
         return found
     }
 
+    /** The IMDb id behind a show's TVDB number (indexers often give only that); needs the viewer's TMDB key. */
+    fun imdbFromTvdb(tvdb: String): String? {
+        val key = tmdbKey().trim()
+        if (key.isBlank() || tvdb.isBlank() || !tvdb.all(Char::isDigit)) return null
+        val remembered = "tvdb|$tvdb"
+        IDS[remembered]?.let { return it.takeIf(IMDB::matches) }
+        val bearer = key.startsWith("eyJ")
+        val url = "https://api.themoviedb.org/3/find/$tvdb?external_source=tvdb_id" + if (bearer) "" else "&api_key=${Net.encode(key)}"
+        val show = runCatching { JSONObject(tmdbGet(url, if (bearer) mapOf("Authorization" to "Bearer $key") else emptyMap()))
+            .optJSONArray("tv_results")?.optJSONObject(0)?.optLong("id") }.getOrNull()?.takeIf { it > 0 } ?: return null
+        return imdbFromTmdb("series", show.toString())?.also { IDS[remembered] = it }
+    }
+
     private fun tmdbImdb(kind: String, number: String, key: String): String? {
         val bearer = key.startsWith("eyJ")
         val url = "https://api.themoviedb.org/3/$kind/$number/external_ids" + if (bearer) "" else "?api_key=${Net.encode(key)}"

@@ -32,6 +32,8 @@ class SourceResolver internal constructor(
     /** The kinds of link to search one after another (null: all at once), and the kinds an add-on is known to give. */
     private val order: () -> SourceOrder.Plan? = { null },
     private val givenKinds: (SourceProvider) -> Set<String> = { emptySet() },
+    /** Turns a file-hoster link into the video's own address; null when no connected service can. */
+    private val hoster: () -> ((String) -> String)? = { null },
 ) {
     class IndexerSearch(val id: String, val name: String,
                         /**
@@ -67,7 +69,8 @@ class SourceResolver internal constructor(
         },
         p2p = { if (P2p.enabled(store) && SourceKinds.enabled(store, SourceKinds.DEBRID)) { source, identity -> P2pEngine.prepare(source, identity, P2p.cacheMb(store)) } else null },
         order = { SourceOrder.plan(store) },
-        givenKinds = { provider -> SourceKindsStore(store.applicationContext()).given(provider.id).ifEmpty { SourceOrder.known(provider.address, provider.name) } })
+        givenKinds = { provider -> SourceKindsStore(store.applicationContext()).given(provider.id).ifEmpty { SourceOrder.known(provider.address, provider.name) } },
+        hoster = { if (SourceKinds.enabled(store, SourceKinds.DEBRID) && HosterLinks.ready(store)) { link -> HosterLinks.open(store, listOf(link)) {}.url } else null })
     fun sources(identity: PlaybackIdentity): List<SourceItem> = search(identity).items
 
     internal data class SearchResult(val items: List<SourceItem>, val unavailableProviders: List<String>, val lateProviders: List<String> = emptyList(),
@@ -79,6 +82,8 @@ class SourceResolver internal constructor(
     /** One step of a search: what has arrived so far, how many add-ons answered, and which are still being waited for. */
     /** An arrival that is not an answer: a search reported the links it found so far. */
     private val PARTIAL = -1
+    /** A TorBox download that hasn't moved for this long (no seeds) isn't waited for any more; TorBox keeps it. */
+    private val STALLED_NANOS = 5 * 60 * 1_000_000_000L
 
     internal data class SearchProgress(val items: List<SourceItem>, val answered: Int, val total: Int, val waiting: List<String>,
                                        val unavailable: List<String>, val finished: Boolean)
@@ -103,7 +108,7 @@ class SourceResolver internal constructor(
         val configured = (configuredProviders?.invoke()
             ?: listOf(SourceProvider("legacy", "Source 1", sourceEndpoint()))).filter { it.enabled }
         val id = if (identity.type == "series") "${identity.imdbId}:${identity.season}:${identity.episode}" else identity.imdbId
-        // An add-on whose links for this title were all of kinds now switched off (Settings → Sources → Link types)
+        // An add-on whose links for this title were all of kinds now switched off (Settings → Sources → Links to show)
         // isn't asked at all; one not seen for this title yet, or with a kind still on, is. Another title's answer
         // never skips it: the kinds it gives can differ by title.
         // IPTV sources are always asked: they follow the IPTV switch themselves (and once counted as direct, so an old
@@ -122,7 +127,7 @@ class SourceResolver internal constructor(
         require(configured.isNotEmpty() || extras.isNotEmpty()) { "Add or enable a source provider in Settings before searching for links." }
         // Sources are on, but every kind of link they give is switched off: nothing is asked, and that isn't a failure to reach them.
         check(providers.isNotEmpty() || extras.isNotEmpty()) {
-            L10n.tr(R.string.t_all_link_types_off, "Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Link types.")
+            L10n.tr(R.string.t_all_link_types_off, "Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Links to show.")
         }
         // Validate before starting any requests; an empty legacy endpoint has the same setup guidance.
         val endpoints = providers.map { SourceProviders.endpoint(it.address) }
@@ -189,9 +194,11 @@ class SourceResolver internal constructor(
                 catch (error: InterruptedException) { throw error }
                 catch (error: java.util.concurrent.CancellationException) { throw error }
                 catch (_: Exception) {
+                    dev.pov.tv.DiagLog.i("PovAddonSearch") { "${provider.name}: failed after ${(System.nanoTime() - began) / 1_000_000} ms" }
                     val info = AddonManifests.info(endpoints[index], publicJson)
                     if (info != null && !info.offers("stream") && info.offers("subtitles")) emptyList() else null
                 }
+                if (items != null) dev.pov.tv.DiagLog.i("PovAddonSearch") { "${provider.name}: ${items.size} links after ${(System.nanoTime() - began) / 1_000_000} ms" }
                 // The answer's time travels back with it; only the waiting loop reports timing (see below), so an
                 // answer that arrives past its deadline is counted once, as late, and never also as a timing.
                 Triple(index, items, if (items == null) null else (System.nanoTime() - began) / 1_000_000)
@@ -306,11 +313,13 @@ class SourceResolver internal constructor(
         parseStreams(payload, provider, PlaybackIdentity("", "movie", ""), AddonBadges.of(address, provider),
             // IPTV sources are known by their provider id ("iptv-…"), as their saved source add-on is (see registerIptv).
             providerId = IptvAccounts.idOf(address)?.let { "iptv-$it" }.orEmpty())
-            .filter { it.directUrl.isNotBlank() }
+            // These play as they are, so a hoster's web page is no use here.
+            .filter { it.directUrl.isNotBlank() && HosterLinks.hosterOf(it.directUrl) == null }
             .distinctBy { if (it.sizeBytes != null) "${it.title.lowercase(Locale.ROOT)}|${it.sizeBytes}" else it.directUrl }
 
     private fun parseStreams(payload: JSONObject, provider: String, identity: PlaybackIdentity, addon: String? = null, newsProvider: String = "", providerId: String = ""): List<SourceItem> {
         val streams = payload.optJSONArray("streams") ?: return emptyList()
+        val unlocks = hoster() != null
         return (0 until minOf(streams.length(), 300)).mapNotNull { index ->
             val stream = streams.optJSONObject(index) ?: return@mapNotNull null
             // AIOStreams' stream data (sent when the instance has PROVIDE_STREAM_DATA on): its statistics, notices and
@@ -326,7 +335,14 @@ class SourceResolver internal constructor(
                 ?: AddonBadges.PLUNDER.takeIf { PLUNDER_LINK.containsMatchIn(stream.optString("url")) }
             val plunder = linkAddon == AddonBadges.PLUNDER
             val hash = stream.optString("infoHash").lowercase(Locale.ROOT).takeIf(HASH::matches).orEmpty()
-            val direct = stream.optString("url").takeIf(::isWebLink).orEmpty()
+            // A hoster link comes as the stream's address or as a page to open (externalUrl); other pages are not links.
+            val direct = stream.optString("url").takeIf(::isWebLink)
+                ?: stream.optString("externalUrl").takeIf { isWebLink(it) && HosterLinks.hosterOf(it) != null }.orEmpty()
+            // HubCloud's file page (Moviezz sends it as a 4K video): a web page, which can never play.
+            if (hash.isBlank() && HUBCLOUD_PAGE.containsMatchIn(direct)) return@mapNotNull null
+            val hosterName = HosterLinks.hosterOf(direct)
+            // Nothing connected can unlock it: it could only fail.
+            if (hosterName != null && !unlocks && hash.isBlank()) return@mapNotNull null
             // Stremio sends these through its local proxy; the player sends them itself.
             val headers = if (direct.isBlank()) emptyMap() else requestHeaders(stream)
             if (hash.isBlank() && direct.isBlank()) return@mapNotNull null
@@ -349,6 +365,9 @@ class SourceResolver internal constructor(
             // A torrent of several episodes (S01E01-07) sent without a file name: its size is the whole torrent's, so the
             // size and bitrate shown (and the auto-play limit) use this episode's share of it.
             val streamSize = SourceMetadata.sizeBytes(stream)
+            // A film or episode of under 10 MB is a broken or placeholder link (MovieBox through Moviezz: "1080p, 838 KB").
+            // Links of unknown size stay; live channels and add-on titles (no IMDb id) are not judged.
+            if (identity.imdbId.isNotBlank() && streamSize != null && streamSize in 1 until SMALLEST_VIDEO) return@mapNotNull null
             val span = if (identity.type == "series" && filename.isBlank() && streamSize != null)
                 SeasonPacks.episodeSpan(title, identity.season)?.takeIf { identity.episode in it } else null
             SourceItem(title = title, provider = provider, providerId = providerId, subtitles = attached,
@@ -358,6 +377,7 @@ class SourceResolver internal constructor(
                 sizeBytes = if (span != null && streamSize != null) streamSize / span.count() else streamSize,
                 qualityHeight = SourceMetadata.qualityHeight(stream), headers = headers,
                 addon = linkAddon?.takeIf { direct.isNotBlank() },
+                tracker = hosterName.orEmpty(),
                 scraper = if (plunder) AddonBadges.of("", stream.optString("name")).takeIf { it in AddonBadges.SCRAPERS }
                     else linkAddon?.takeIf { direct.isBlank() && it in AddonBadges.SCRAPERS },
                 usenet = AddonBadges.standaloneUsenet(linkAddon) || linkAddon == AddonBadges.AIOSTREAMS && (data?.optString("type")?.let { it == "usenet" || it == "stremio-usenet" }
@@ -392,6 +412,8 @@ class SourceResolver internal constructor(
 
     // A public AIOStreams instance sends no stream data; its formatted titles usually say "usenet" or show 📰.
     private val USENET_TITLE = Regex("(?i)(?<![a-z])usenet(?![a-z])|📰")
+    private val SMALLEST_VIDEO = 10_000_000L
+    private val HUBCLOUD_PAGE = Regex("(?i)^https?://(?:www\\.)?hubcloud\\.[a-z]+/drive/")
     private val ALTMOUNT_TITLE = Regex("(?i)(?<![a-z])alt[ ._-]?mount(?![a-z])")
     private val ALTMOUNT_NAME = Regex("(?i)^\\s*altmount(?![a-z])")
     private val ALTMOUNT_INDEXER_LINE = Regex("🌐\\s*([^\\n]+)")
@@ -492,13 +514,21 @@ class SourceResolver internal constructor(
      * [only] plays the link on that one service (picked by holding OK on a link) instead of the preferred one, and
      * never starts a download there.
      */
-    fun prepare(source: SourceItem, identity: PlaybackIdentity, only: String? = null): PreparedSource {
+    /**
+     * [waiting]: told how far TorBox is with a torrent it has to download first (its line, and percent or -1); the wait
+     * then lasts as long as the download moves. Without it the wait ends after 20 s. Throwing from it ends the wait.
+     */
+    fun prepare(source: SourceItem, identity: PlaybackIdentity, only: String? = null, waiting: ((String, Int) -> Unit)? = null): PreparedSource {
         validateIdentity(identity)
         require(identity.type != "series" || !EpisodeFilename.isExplicitMismatch(source.title, identity.season, identity.episode)) {
             L10n.tr(R.string.t_this_source_identifies_a_different_episode, "This source identifies a different episode. Choose another source.")
         }
         if (source.directUrl.isNotBlank()) {
             require(isWebLink(source.directUrl)) { "Only HTTP and HTTPS video sources are supported." }
+            if (HosterLinks.hosterOf(source.directUrl) != null) {
+                val unlock = checkNotNull(hoster()) { L10n.tr(R.string.tc_connect_a_debrid_service_that_unlocks_hoster_links, "Connect a debrid service that unlocks hoster links in Settings first.") }
+                return PreparedSource.Direct(unlock(source.directUrl), identity)
+            }
             return PreparedSource.Direct(source.directUrl, identity, source.headers)
         }
         val hash = source.infoHash.lowercase(Locale.ROOT)
@@ -524,6 +554,8 @@ class SourceResolver internal constructor(
         val order = DebridServices.playOrder(services, cachedOn) { it == RealDebridFilter.SERVICE && RealDebridFilter.refused(source) }
         for (service in order) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_cancelled, "Source preparation cancelled."))
+            // About to download there: no try first, it would add the torrent twice.
+            if (service == "debridlink" && source.downloadService == service) continue
             if (service in LinkDebrids.CHECK_ON_PLAY) {
                 // Ranked above a service that has the link: one try here, and any miss, pause or error moves on to that
                 // service, so putting Real-Debrid first never costs the play.
@@ -548,7 +580,7 @@ class SourceResolver internal constructor(
         val downloadService = source.downloadService ?: services.firstOrNull { it in DebridServices.TRANSFERS }
             ?: throw IllegalStateException(L10n.tr(R.string.t_this_link_isn_t_cached_on_3, "This link isn't cached on your connected services. Choose another link."))
         check(downloadService in services) { L10n.tr(R.string.t_the_selected_download_account_changed_refresh, "The selected download account changed. Refresh sources.") }
-        return prepareWith(downloadService, source.copy(cached = false), identity)
+        return prepareWith(downloadService, source.copy(cached = false), identity, waiting)
     }
 
     /**
@@ -567,9 +599,12 @@ class SourceResolver internal constructor(
         return prepareWith(service, source, identity)
     }
 
-    private fun prepareWith(service: String, source: SourceItem, identity: PlaybackIdentity): PreparedSource = when (service) {
+    private fun prepareWith(service: String, source: SourceItem, identity: PlaybackIdentity, waiting: ((String, Int) -> Unit)? = null): PreparedSource = when (service) {
         "offcloud" -> checkNotNull(offcloud()) { L10n.tr(R.string.t_connect_offcloud_in_settings_first, "Connect Offcloud in Settings first.") }.prepare(source, identity)
-        "torbox" -> prepareTorBox(source, identity)
+        "torbox" -> prepareTorBox(source, identity, waiting)
+        "debridlink" -> if (waiting != null && !source.cached) checkNotNull(links).downloadOnDebridLink(source, identity, waiting)
+            else checkNotNull(links).prepare(service, source, identity)
+                ?: throw IllegalStateException(L10n.tr(R.string.t_this_link_is_no_longer_cached, "This link is no longer cached on %1\$s. Refresh sources.", DebridServices.name(service)))
         else -> checkNotNull(links).prepare(service, source, identity)
             ?: throw IllegalStateException(L10n.tr(R.string.t_this_link_is_no_longer_cached, "This link is no longer cached on %1\$s. Refresh sources.", DebridServices.name(service)))
     }
@@ -617,23 +652,29 @@ class SourceResolver internal constructor(
 
     fun streamUrl(prepared: PreparedSource.Links, file: DebridFile): String = checkNotNull(links).streamUrl(prepared, file)
 
-    private fun prepareTorBox(source: SourceItem, identity: PlaybackIdentity): PreparedSource.Files {
+    private fun prepareTorBox(source: SourceItem, identity: PlaybackIdentity, waiting: ((String, Int) -> Unit)? = null): PreparedSource.Files {
         val hash = source.infoHash.lowercase(Locale.ROOT)
         require(HASH.matches(hash)) { "The selected source has no valid torrent hash." }
         // A link just found cached goes straight on: prepareCached checks it once more itself.
         if (source.cached || hash in torbox.cached(listOf(hash))) return torbox.prepareCached(source, identity)
         check(!source.cached) { L10n.tr(R.string.t_this_source_is_no_longer_cached_3, "This source is no longer cached. Refresh sources before starting a cloud download.") }
+        var line = L10n.tr(R.string.t_waiting_for_torbox, "Waiting for TorBox…"); var percent = -1
+        waiting?.invoke(line, percent)
         val transfer = torbox.addMagnet(hash)
         // Cached transfers normally expose files immediately. Uncached transfers stay in TorBox;
         // a bounded wait keeps the UI from spinning indefinitely and never deletes user transfers.
-        val deadline = monotonicNanos() + 20_000_000_000L
+        val began = monotonicNanos()
+        var deadline = began + if (waiting == null) 20_000_000_000L else STALLED_NANOS
+        var missed = 0
         do {
             if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_was_cancelled, "Source preparation was cancelled."))
             val folder = try {
                 torbox.folder("torrents", transfer)
             } catch (error: ApiException) {
                 // A freshly accepted transfer may not have appeared in the library yet.
-                if (error.code == 404 || error.errorKey == "ITEM_NOT_FOUND") null else throw error
+                if (error.code == 404 || error.errorKey == "ITEM_NOT_FOUND") null
+                // One lost answer isn't the end of a long wait.
+                else if (waiting != null && error.code != 401 && error.code != 403 && ++missed <= 4) null else throw error
             }
             if (folder != null && folder.ready && folder.files.isNotEmpty()) {
                 check(folder.id == transfer && folder.kind == "torrents") { L10n.tr(R.string.t_torbox_returned_a_different_transfer_open, "TorBox returned a different transfer. Open the selected file in your cloud library.") }
@@ -643,9 +684,16 @@ class SourceResolver internal constructor(
                 val preferred = EpisodeFilename.preferredId(eligible, source.title) ?: files.singleOrNull()?.id
                 return PreparedSource.Files(folder, files, identity, preferred)
             }
+            if (folder != null) missed = 0
+            if (waiting != null && folder != null && folder.percent > percent) {
+                percent = folder.percent; deadline = monotonicNanos() + STALLED_NANOS
+                if (percent > 0) line = L10n.tr(R.string.t_torbox_is_fetching_x, "TorBox is fetching this release · %1\$s%%", percent)
+            }
             val remaining = deadline - monotonicNanos()
             if (remaining <= 0) break
-            pause(minOf(1_500, (remaining + 999_999) / 1_000_000))
+            if (waiting == null) pause(minOf(1_500, (remaining + 999_999) / 1_000_000))
+            // Often at first, then every 10 s as TorBox asks; [waiting] is told each second, so Back ends the wait at once.
+            else repeat(if (monotonicNanos() - began < 20_000_000_000L) 2 else 10) { waiting(line, percent); pause(1_000) }
         } while (!Thread.currentThread().isInterrupted)
         throw IllegalStateException(L10n.tr(R.string.t_this_transfer_is_not_ready_to, "This transfer is not ready to play yet. It remains in your TorBox library; try again once TorBox has finished processing it."))
     }

@@ -327,6 +327,8 @@
     <string name="t_created_by">Gemaakt door</string>
     <string name="t_creating_your_account_and_backing_up">Account maken en back-up maken…</string>
     <string name="t_creator">Bedenker</string>
+    <string name="t_film_series">Filmreeks</string>
+    <string name="t_this_movie">Deze film</string>
     <string name="t_crew">Crew</string>
     <string name="t_crime">Misdaad</string>
     <string name="t_current_password">Huidig wachtwoord</string>
@@ -509,7 +511,7 @@
     <string name="t_get_your_own_free_key_at">Haal je gratis sleutel op seekr.tv/join en plak die hieronder. Seekr wordt beheerd door een onafhankelijke ontwikkelaar: als het je bevalt,</string>
     <string name="t_github_download_failed_x_try_again">GitHub-download mislukt (%1$s). Probeer het later opnieuw.</string>
     <string name="t_give_it_a_name_then_save">Geef een naam en kies dan Opslaan.</string>
-    <string name="t_give_them_longer_in_settings_playback">Geef ze meer tijd in Instellingen → Afspelen → Links en sorteren → Maximale zoektijd.</string>
+    <string name="t_give_them_longer_in_settings_playback">Geef ze meer tijd in Instellingen → Bronnen → Zoeken → Maximale zoektijd.</string>
     <string name="t_go_to_next_priority_when">Naar de volgende prioriteit als</string>
     <string name="t_good_afternoon">Goedemiddag.</string>
     <string name="t_good_evening">Goedenavond.</string>
@@ -924,7 +926,6 @@
     <string name="t_preparing_the_selected_file">Het geselecteerde bestand voorbereiden…</string>
     <string name="t_preparing_the_selected_source">De geselecteerde bron voorbereiden…</string>
     <string name="t_preparing_x">%1$s voorbereiden…</string>
-    <string name="t_preparing_your_video">Je video voorbereiden…</string>
     <string name="t_presets_netflix_prime_youtube_style">Voorinstellingen · stijl Netflix, Prime, YouTube…</string>
     <string name="t_presets_one_tap_sets_font_colors">Voorinstellingen · één tik stelt lettertype, kleuren en rand in</string>
     <string name="t_press_and_hold">Ingedrukt houden</string>
@@ -1859,7 +1860,6 @@
     <string name="t_status_connecting_x">Verbinden met %1$s</string>
     <string name="t_status_opening_release_x">Release openen op %1$s</string>
     <string name="t_status_checking_release">Controleren of de release compleet is</string>
-    <string name="t_status_first_data">Afspelen wordt voorbereid</string>
     <string name="t_status_buffering">Bufferen</string>
     <string name="t_status_video_server">de videoserver</string>
     <string name="t_play_videos_with">Video’s afspelen met</string>
@@ -1873,8 +1873,8 @@
     <string name="t_come_back_to_nabrio">Terug naar Nabrio</string>
     <string name="t_come_back_to_nabrio_hint">Kodi en Dune HD Media Center blijven open als een video eindigt. Om zelf terug te gaan naar de resultaten heeft Nabrio Weergeven boven andere apps nodig. Zonder dat wordt de voortgang toch opgeslagen; druk op Terug of Home.</string>
     <string name="t_this_device_has_no_display_over">Dit apparaat heeft geen pagina voor Weergeven boven andere apps. De voortgang wordt toch opgeslagen.</string>
-    <string name="t_torbox_usenet">TorBox Usenet (experimenteel)</string>
-    <string name="t_torbox_usenet_hint">TorBox (Pro) en Deepbrid zijn experimenteel. Nabrio haalt de NZB op met je Usenet-headers en stuurt het bestand, nooit de indexerlink. Deepbrid speelt meteen af; TorBox speelt meteen af wat het al heeft en start anders zodra het de release heeft opgehaald.</string>
+    <string name="t_torbox_usenet">TorBox Usenet</string>
+    <string name="t_torbox_usenet_hint">TorBox vereist het Pro-abonnement. Nabrio haalt de NZB op met je Usenet-headers en stuurt het bestand, nooit de indexerlink. Deepbrid speelt meteen af; TorBox speelt meteen af wat het al heeft en start anders zodra het de release heeft opgehaald.</string>
     <string name="t_getting_the_nzb">NZB ophalen…</string>
     <string name="t_checking_torbox">TorBox controleren…</string>
     <string name="t_torbox_removed_this_usenet_download">TorBox heeft deze Usenet-download verwijderd.</string>
@@ -1884,7 +1884,7 @@
     <string name="t_waiting_for_torbox">Wachten op TorBox…</string>
     <string name="t_torbox_is_still_fetching">TorBox haalt deze release nog op. Hij staat in je TorBox-bibliotheek zodra hij klaar is.</string>
     <string name="t_torbox_did_not_return_a_usenet_download">TorBox gaf geen Usenet-download terug.</string>
-    <string name="t_deepbrid_usenet">Deepbrid (experimenteel)</string>
+    <string name="t_deepbrid_usenet">Deepbrid</string>
     <string name="t_your_news_providers">Je nieuwsproviders</string>
     <string name="t_play_usenet_links_with">Usenet-links afspelen met</string>
     <string name="t_sending_it_to_deepbrid">Naar Deepbrid sturen…</string>
@@ -1959,6 +1959,16 @@
     <string name="t_the_set_holds_another_archive">"Deze set bevat nog een archief (%1$s), dat niet kan worden gestreamd."</string>
     <string name="t_trailer_language">"Taal van trailers"</string>
     <string name="t_trailer_language_hint">"Trailers in deze taal als die er is, anders de Engelse. Met een TMDB-sleutel komen ze van TMDB; zonder via de zoekfunctie van YouTube."</string>
+    <string name="t_trailer_addon">"Trailer-add-on"</string>
+    <string name="t_trailer_addon_hint">"Trailers van je add-ons gaan voor, daarna die van YouTube. Add-ons die je al hebt toegevoegd, zoals AIOMetadata, werken zonder hier iets in te stellen."</string>
+    <string name="t_trailer_addon_none">"Deze add-on biedt geen details voor films of series."</string>
+    <string name="t_addon_trailers">"Trailers van add-ons"</string>
+    <string name="t_addon_trailers_hint">"Eerst de trailers van je add-ons, daarna die van YouTube. Uit: alleen YouTube; je add-ons blijven bewaard."</string>
+    <string name="t_addon_trailer_quality">"Kwaliteit van add-on-trailers"</string>
+    <string name="t_addon_trailer_quality_hint">"Kies een lagere als trailers haperen. Sommige trailers zijn er maar in één formaat."</string>
+    <string name="t_addon_trailer_720">"Vloeiend · tot 720p"</string>
+    <string name="t_addon_trailer_1080">"Full HD · tot 1080p"</string>
+    <string name="t_addon_trailer_original">"Origineel · grootste bestand, snel internet nodig"</string>
     <string name="t_trailer_language_auto">"Automatisch · Engels"</string>
     <string name="t_forced_only_subtitles">Alleen geforceerd (borden en anderstalige zinnen)</string>
     <string name="t_not_released_yet">Nog niet uitgebracht</string>
@@ -1985,7 +1995,7 @@
     <string name="t_usenet_links_hint">Je nieuwsproviders en indexers, Easynews en Usenet-links van add-ons. Uit verbergt ze allemaal; er wordt niets verwijderd.</string>
     <string name="t_direct_links">Directe links</string>
     <string name="t_direct_links_hint">Add-ons die zelf weblinks streamen, zonder debrid of Usenet (PenguPlay, CNCVerse…). Uit verbergt ze; je IPTV heeft hieronder een eigen schakelaar.</string>
-    <string name="t_all_link_types_off">Alle soorten links van je bronnen staan uit. Zet er een aan in Instellingen → Bronnen → Soorten links.</string>
+    <string name="t_all_link_types_off">Alle soorten links van je bronnen staan uit. Zet er een aan in Instellingen → Bronnen → Links die je ziet.</string>
     <string name="t_solid_menu">Effen menuachtergrond</string>
     <string name="t_solid_menu_hint">Het geopende zijmenu krijgt een effen zwarte achtergrond, zodat de bannertekst er niet doorheen schijnt.</string>
     <string name="t_my_list_nav">Mijn lijst</string>

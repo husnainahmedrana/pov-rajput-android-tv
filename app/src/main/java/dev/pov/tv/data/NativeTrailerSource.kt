@@ -16,7 +16,9 @@ import java.util.concurrent.TimeUnit
  */
 internal class NativeTrailerSource {
     data class Audio(val url: String, val length: Long)
-    data class Source(val url: String, val length: Long, val userAgent: String, val audio: Audio? = null)
+    data class Source(val url: String, val length: Long, val userAgent: String, val audio: Audio? = null,
+        /** The same trailer as a playlist of short pieces, when YouTube offers one: it keeps playing where the file is cut off. */
+        val playlist: String? = null, val vp9: Boolean = false)
     private val http = OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
         .readTimeout(12,TimeUnit.SECONDS).callTimeout(15,TimeUnit.SECONDS).build()
     private var key: String? = null
@@ -32,7 +34,7 @@ internal class NativeTrailerSource {
         val now = System.currentTimeMillis()
         val useVp9 = highQuality && vp9
         val cacheKey = "$id:$useVp9:$language"
-        cache[cacheKey]?.takeIf { now - it.first in 0..1_200_000L }?.let { return it.second }
+        cache[cacheKey]?.takeIf { now - it.first in 0..10_800_000L }?.let { return it.second }
         if (now < blockedUntil) return null
         if (key == null || now - keyAt !in 0..10_800_000L) {
             val html = request(Request.Builder().url("https://www.youtube.com/watch?v=$id&hl=en").build()) ?: return null
@@ -44,9 +46,9 @@ internal class NativeTrailerSource {
         // visionOS first: since late 2026 YouTube cuts the Android and iOS clients' stream links off after ~5 MB (a 403
         // partway into the trailer) unless a proof-of-origin token is sent; the visionOS client's links play to the end.
         // The Android client stays as the fallback.
-        val source = CLIENTS.firstNotNullOfOrNull { client -> player(apiKey, id, client)?.let { parse(it, useVp9, language, client.userAgent) } } ?: return null
+        val source = CLIENTS.firstNotNullOfOrNull { client -> if (System.currentTimeMillis() < blockedUntil) null else player(apiKey, id, client)?.let { parse(it, useVp9, language, client.userAgent) } } ?: return null
         cache[cacheKey] = now to source
-        while (cache.size > 12) cache.remove(cache.keys.first())
+        while (cache.size > 40) cache.remove(cache.keys.first())
         return source
     }
     private fun player(apiKey: String, id: String, client: Client): JSONObject? {
@@ -59,9 +61,16 @@ internal class NativeTrailerSource {
             .header("Accept-Language","en-US,en;q=0.9")
         visitor?.let { builder.header("X-Goog-Visitor-Id", it) }
         val response = request(builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()) ?: return null
-        return runCatching { JSONObject(response) }.getOrNull()?.takeIf { it.optJSONObject("playabilityStatus")?.optString("status") == "OK" }
+        val answer = runCatching { JSONObject(response) }.getOrNull() ?: return null
+        // "Sign in to confirm you're not a bot": YouTube wants fewer requests, so it is left alone for a while.
+        answer.optJSONObject("playabilityStatus")?.takeIf { it.optString("status") != "OK" }?.let {
+            dev.pov.tv.DiagLog.i("TrailerLanguage", "YouTube refused $id: ${it.optString("status")}, ${it.optString("reason").take(80)}")
+        }
+        if (botCheck(answer)) { blockedUntil = System.currentTimeMillis() + 300_000; return null }
+        return answer.takeIf { it.optJSONObject("playabilityStatus")?.optString("status") == "OK" }
     }
     private fun request(request: Request): String? = http.newCall(request).execute().use {
+        if (!it.isSuccessful) dev.pov.tv.DiagLog.i("TrailerLanguage", "YouTube answered HTTP ${it.code}")
         if (it.code == 429) blockedUntil = System.currentTimeMillis()+600_000
         if (it.isSuccessful) it.body?.string() else null
     }
@@ -75,6 +84,8 @@ internal class NativeTrailerSource {
             Client("3", "20.10.35", "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip",
                 mapOf("clientName" to "ANDROID", "osName" to "Android", "osVersion" to "14", "androidSdkVersion" to 34, "platform" to "MOBILE")))
         private const val UA = "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip"
+        internal fun botCheck(answer: JSONObject): Boolean = answer.optJSONObject("playabilityStatus")
+            ?.let { it.optString("status") == "LOGIN_REQUIRED" && it.optString("reason").contains("bot", ignoreCase = true) } == true
         private const val VP9 = "video/x-vnd.on2.vp9"
         private val VP9_MIME = Regex("""^video/webm;\s*codecs="?vp9"?$""")
         private fun hardwareVp9(): Boolean = runCatching {
@@ -125,7 +136,11 @@ internal class NativeTrailerSource {
                 }
             }
             val chosen = inLanguage.maxByOrNull { it.first } ?: audio.maxByOrNull { it.first }
-            return candidates.maxByOrNull { it.first }?.second?.copy(audio = chosen?.second)
+            val playlist = streaming.optString("hlsManifestUrl").takeIf { address ->
+                runCatching { URI(address) }.getOrNull()?.let { it.scheme == "https" && it.userInfo == null && it.host?.endsWith(".googlevideo.com") == true } == true
+            }
+            return candidates.maxByOrNull { it.first }?.second?.copy(audio = chosen?.second, playlist = playlist, vp9 = vp9)
+                ?: playlist?.let { Source("", 0, userAgent, playlist = it, vp9 = vp9) }
         }
     }
 }

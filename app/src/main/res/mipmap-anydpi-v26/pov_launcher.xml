@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two layers, so each device cuts the icon to its own shape; a car's home screen showed the old one as a black square. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/pov_icon_back" />
+    <foreground android:drawable="@drawable/pov_icon_front" />
+</adaptive-icon>

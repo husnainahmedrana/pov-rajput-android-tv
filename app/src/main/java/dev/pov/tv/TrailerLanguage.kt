@@ -107,6 +107,56 @@ internal object TrailerLanguage {
         return pick(found, choice, item.title).also { dev.pov.tv.DiagLog.i("TrailerLanguage", "\"$query\": ${found.size} results, picked $it") }
     }
 
+    /**
+     * For a title no catalog or add-on has a trailer for (many older films): YouTube's search for its official trailer
+     * (network). Only videos that are plainly this title's trailer are taken, see [pickNamed].
+     */
+    fun searchAny(item: MediaItemData): List<String> {
+        if (item.title.isBlank() || item.year.take(4).length < 4) return emptyList()
+        val key = "any:${item.type}:${item.imdbId}"
+        searchedAt(key)?.let { return it }
+        val query = "${item.title} ${item.year.take(4)} official trailer"
+        val html = Net.raw("https://www.youtube.com/results?search_query=${Net.encode(query)}&hl=en&gl=US",
+            headers = mapOf("Accept-Language" to "en-US,en;q=0.9", "User-Agent" to BROWSER, "Accept" to "text/html", "Cookie" to "SOCS=CAI"))
+        val found = results(html)
+        val picked = pickNamed(found, item.title, item.year)
+        dev.pov.tv.DiagLog.i("TrailerLanguage", "\"$query\": ${found.size} results, picked $picked")
+        // A page without any results is YouTube not answering, not a title without a trailer.
+        if (found.isNotEmpty()) remember(searches, key, picked)
+        return picked
+    }
+
+    /**
+     * The results that are the trailer of the title [name] of [year]: the video's title opens with the name, followed by
+     * a separator or a word trailers are described with (not "2", "Boy" or another film's subtitle), says "trailer",
+     * names no other year, and is as long as a trailer. Those that say "official" or the year come first; up to three.
+     */
+    internal fun pickNamed(results: List<Result>, name: String, year: String): List<String> {
+        val wanted = words(name)
+        val released = year.take(4).toIntOrNull()
+        if (wanted.isEmpty() || released == null) return emptyList()
+        val usable = results.take(15).filter { result ->
+            val text = " ${words(result.title)} "
+            val end = (1..result.title.length).firstOrNull { words(result.title.take(it)) == wanted } ?: return@filter false
+            // The name must end there, not go on in the same word ("Honeymoon" for "Honey").
+            val rest = result.title.substring(end)
+            if (rest.firstOrNull()?.isLetterOrDigit() == true) return@filter false
+            val next = words(rest).substringBefore(' ')
+            val years = Regex("\\b(?:19|20)\\d{2}\\b").findAll(rest).map { it.value.toInt() }.toList()
+            (rest.trimStart().firstOrNull() in SEPARATORS || next in AFTER_NAME || next == released.toString()) &&
+                next.toIntOrNull()?.let { it == released } != false && " trailer " in text &&
+                years.all { it in released - 1..released + 1 } && result.seconds in 40..300 &&
+                NOT_A_TRAILER.none { it in plain(result.title) } && NOT_THIS_ONE.none { it in text }
+        }
+        return usable.sortedByDescending { result ->
+            val text = " ${words(result.title)} "
+            (if (" official " in text) 1 else 0) + (if (" $released " in text) 1 else 0)
+        }.map { it.id }.distinct().take(3)
+    }
+    private val SEPARATORS = setOf('|', '(', '[')
+    private val AFTER_NAME = setOf("official", "trailer", "movie", "film", "theatrical", "original", "hd", "4k", "full", "hindi", "final", "first", "teaser", "series", "season")
+    private val NOT_THIS_ONE = listOf(" concept ", " tv spot ", " remake ", " spoof ", " recreated ", " tribute ", " game ", " gameplay ", " full movie ", " ai ", " fan ")
+
     private const val BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     /** A search result: its video id, title and length in seconds (0 when YouTube gave none, as for a live stream). */

@@ -18,6 +18,8 @@ internal data class CastRequest(
     val posterUrl: String = "",
     /** Subtitles the link's add-on sent with it (more are looked up in the viewer's language). */
     val subtitles: List<StreamSubtitle> = emptyList(),
+    /** TorBox's converted video: a playlist the TV opens straight from TorBox, whatever the file's name says. */
+    val converted: Boolean = false,
 ) {
     companion object {
         /** The type the Cast receiver needs to open the file, from its name or address. */

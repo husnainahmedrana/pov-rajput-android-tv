@@ -76,6 +76,9 @@ internal class SourceSearchPreferences(context: Context) {
             L10n.tr(R.string.t_late_x_in_a_row, "late %1\$s× in a row", late).takeIf { late > 0 }).joinToString(" · ")
     }
 
+    /** How many searches in a row this one answered too late. */
+    fun lateInARow(providerId: String): Int = speed.getInt("$providerId.late", 0)
+
     companion object {
         /** Picked with Up/Down: seconds (0 = no limit), good links (0 = off), and seconds before auto-play. */
         val TIME_LIMIT_RANGE = 0..60

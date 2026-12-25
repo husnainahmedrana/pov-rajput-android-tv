@@ -5,9 +5,9 @@
     <string name="ssync_pick_hint_touch">Heard a line? Swipe to it, tap it as it is spoken</string>
     <string name="ssync_lined_up">Lined up · %1$s</string>
     <string name="ssync_speech">Sync to speech</string>
-    <string name="ssync_speech_starting">Listening for speech…</string>
-    <string name="ssync_speech_listening">Listening for speech… %1$s heard</string>
-    <string name="ssync_speech_paused">Play the video so Nabrio can hear the speech</string>
+    <string name="ssync_speech_starting">Matching subtitles to the video\'s speech…</string>
+    <string name="ssync_speech_listening">Matching subtitles to the video\'s speech… %1$s checked</string>
+    <string name="ssync_speech_paused">Play the video so Nabrio can match its speech</string>
     <string name="ssync_speech_done">Synced to speech · %1$s</string>
     <string name="ssync_speech_failed">No clear match. Try again during a scene with talking, or pick a heard line.</string>
 </resources>

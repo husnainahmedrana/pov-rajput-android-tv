@@ -28,6 +28,9 @@ class NntpServer(val host: String, val port: Int, val tls: Boolean, val user: St
 class MissingArticleException(messageId: String) : IOException(L10n.tr(R.string.t_the_news_server_no_longer_has, "The news server no longer has article %1\$s.", messageId))
 
 /** The server refused the login or the connection (too many connections, wrong password): retrying will not help. */
+/** The server doesn't answer whether an article exists (STAT); its connection carries on. */
+class CheckRefusedException(code: Int) : IOException("The news server answered $code to a check.")
+
 class NntpRefusedException(val code: Int, message: String) : IOException(message)
 
 /** The article arrived whole but its contents are unusable: that article fails (a backup provider may have a good copy), the connection carries on. */
@@ -172,10 +175,10 @@ internal class NntpConnection(
     fun missing(ids: List<String>): List<String> {
         ids.forEach { send("STAT <$it>") }
         flush()
-        return ids.filter { id ->
-            val (code, _) = status()
-            when (code) { 223 -> false; 430, 423 -> true; else -> throw IOException("The news server answered $code to a check.") }
-        }
+        // Every answer is read before any problem is reported, so the connection stays usable for articles.
+        val codes = ids.map { status().first }
+        codes.firstOrNull { it != 223 && it != 430 && it != 423 }?.let { throw CheckRefusedException(it) }
+        return ids.filterIndexed { index, _ -> codes[index] != 223 }
     }
 
     /** Skips the article that follows a 222 answer without decoding it. */
@@ -261,13 +264,6 @@ internal class NntpConnection(
 /** A one-off sign-in, for the Test button in Settings. */
 object Nntp {
     /** Connects and signs in; returns how long it took in milliseconds, or throws with the reason. */
-    /** Which of [ids] [server] doesn't have. */
-    fun missing(server: NntpServer, ids: List<String>): List<String> {
-        if (ids.isEmpty()) return ids
-        val connection = NntpConnection(server)
-        try { connection.connect(); return connection.missing(ids) } finally { connection.close() }
-    }
-
     fun check(server: NntpServer): Long {
         val started = System.nanoTime()
         val connection = NntpConnection(server)

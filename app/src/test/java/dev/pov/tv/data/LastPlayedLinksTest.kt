@@ -31,6 +31,12 @@ class LastPlayedLinksTest {
         f.links.save(movie, "https://media.example.invalid/other", "key", "offcloud")
         assertNull(reopened.find(movie)?.size)
     }
+    @Test fun `a video left in a converted size goes on in it`() {
+        val f = Fixture(); f.links.save(movie, "https://media.example.invalid/video", "key", "offcloud", quality = 1080)
+        assertEquals(1080, f.links.find(movie)?.quality)
+        f.links.save(movie, "https://media.example.invalid/video", "key", "offcloud")
+        assertEquals(0, f.links.find(movie)?.quality)
+    }
     @Test fun `plain HTTP add-on links and their request headers are kept`() {
         val f = Fixture(); f.links.save(movie, "http://media.example.invalid/video", "key", null, headers = mapOf("Referer" to "https://site.example.invalid/"))
         assertEquals("https://site.example.invalid/", f.links.find(movie)?.headers?.get("Referer"))

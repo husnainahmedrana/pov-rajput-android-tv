@@ -52,6 +52,7 @@ class LiveZapSourceTest {
         activity = Robolectric.buildActivity(MainActivity::class.java).get()
         activity.setTheme(R.style.AppTheme)
         ReflectionHelpers.setField(activity, "store", SecureStore(activity))
+        ReflectionHelpers.setField(activity, "torbox", dev.pov.tv.data.TorBoxApi(SecureStore(activity)))
         ReflectionHelpers.setField(activity, "publicPreview", true)
         ReflectionHelpers.setField(activity, "history", PlaybackStore(activity))
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "shell")
@@ -120,7 +121,7 @@ class LiveZapSourceTest {
         val link = SourceItem(title = "link", provider = identity.title, directUrl = "", detail = "")
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "resolve",
             from(SourceItem::class.java, link), from(PlaybackIdentity::class.java, identity),
-            from(String::class.java, null), from(Boolean::class.javaPrimitiveType, true))
+            from(String::class.java, null), from(Boolean::class.javaPrimitiveType, true), from(Int::class.javaPrimitiveType, 0))
     }
 
     /** Channel Down in the player: the name it shows at once for the channel stepped to. */

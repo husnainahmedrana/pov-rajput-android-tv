@@ -13,6 +13,8 @@ object AddonBadges {
     const val PENGUPLAY = "penguplay"
     const val CNCVERSE = "cncverse"
     const val PLAVIO = "plavio"
+    /** Moviezz: movies, anime and live TV as web links (moviezz.pxxl.pro). */
+    const val MOVIEZZ = "moviezz"
     /**
      * Links from the viewer's own IPTV sources (the in-app add-on at iptv.nabrio.invalid): a generic IPTV logo on the
      * link list, in its count bar and in the player's logo corner (beside its IPTV badge, as Usenet links do).
@@ -38,15 +40,18 @@ object AddonBadges {
     /** Torznab results from the viewer's Jackett, and from one of their Prowlarr's torrent indexers. */
     const val JACKETT = "jackett"
     const val PROWLARR_TORZNAB = "prowlarrtz"
+    /** Torrent indexes people run themselves (Zilean, bitmagnet), added as Torznab indexers. */
+    const val ZILEAN = "zilean"
+    const val BITMAGNET = "bitmagnet"
     /** Indexer logo ids of the Usenet aggregators, beside the logo of the indexer a result came from. */
     const val NZBHYDRA2 = "nzbhydra2"
     const val PROWLARR_INDEXER = "prowlarr"
-    val IDS = setOf(PENGUPLAY, CNCVERSE, PLAVIO, IPTV, AIOSTREAMS, ALTMOUNT, STREAMNZB, DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU, PLUNDER)
+    val IDS = setOf(PENGUPLAY, CNCVERSE, PLAVIO, MOVIEZZ, IPTV, AIOSTREAMS, ALTMOUNT, STREAMNZB, DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU, PLUNDER)
     /**
      * Torrent scrapers: their logo goes on their own links only (never in the link list's header), on ready-made debrid
      * links and on plain torrents the viewer's own debrid plays alike, and in the player before the debrid service's logo.
      */
-    val SCRAPERS = setOf(DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU, JACKETT, PROWLARR_TORZNAB)
+    val SCRAPERS = setOf(DEBRIDIO, TORRENTIO, COMET, METEOR, STREMTHRU, JACKETT, PROWLARR_TORZNAB, ZILEAN, BITMAGNET)
     /** Usenet add-ons on their own (not behind AIOStreams): their logo, the news provider, then the indexer. */
     fun standaloneUsenet(addon: String?) = addon == ALTMOUNT || addon == STREAMNZB
     /** Usenet add-ons whose links show their logo, the news provider and the indexer. */
@@ -72,14 +77,15 @@ object AddonBadges {
     fun newsProvider(text: String): String? = text.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }.let { plain ->
         NEWS_PROVIDER_IDS.mapNotNull { id -> plain.indexOf(id).takeIf { it >= 0 }?.let { id to it } }.minByOrNull { it.second }?.first }
     /** A provider's logo: its name decides first (Tweaknews on a newshosting.com server is Tweaknews), then its server. */
-    fun newsProvider(name: String, host: String): String? = newsProvider(name) ?: newsProvider(host)
+    fun newsProvider(name: String, host: String): String? =
+        if (host.endsWith("torbox.app", ignoreCase = true)) "torbox" else newsProvider(name) ?: newsProvider(host)
 
     fun indexer(name: String): String? = name.lowercase(Locale.ROOT).let { lower -> INDEXERS.firstOrNull { it.first in lower }?.second }
 
-    private val HOSTS = mapOf("pengu.uk" to PENGUPLAY, "cncverse.dpdns.org" to CNCVERSE, "plavio.site" to PLAVIO, "debridio.com" to DEBRIDIO, "torrentio.strem.fun" to TORRENTIO,
+    private val HOSTS = mapOf("pengu.uk" to PENGUPLAY, "cncverse.dpdns.org" to CNCVERSE, "plavio.site" to PLAVIO, "moviezz.pxxl.pro" to MOVIEZZ, "debridio.com" to DEBRIDIO, "torrentio.strem.fun" to TORRENTIO,
         "meteorfortheweebs.midnightignite.me" to METEOR, "stremthrufortheweebs.midnightignite.me" to STREMTHRU, "cometfortheweebs.midnightignite.me" to COMET)
     /** Self-hosted and public copies named after the add-on: comet.elfhosted.com, stremthru.example.org… */
-    private val HOST_LABELS = listOf("stremthru" to STREMTHRU, "comet" to COMET, "torrentio" to TORRENTIO, "meteor" to METEOR, "plunder" to PLUNDER)
+    private val HOST_LABELS = listOf("stremthru" to STREMTHRU, "comet" to COMET, "torrentio" to TORRENTIO, "meteor" to METEOR, "plunder" to PLUNDER, "zilean" to ZILEAN, "bitmagnet" to BITMAGNET)
 
     private val HOST = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/?#@]*@)?([^/?#:|]+)")
 
@@ -94,6 +100,7 @@ object AddonBadges {
             name.contains("pengu", ignoreCase = true) -> PENGUPLAY
             name.contains("cncverse", ignoreCase = true) -> CNCVERSE
             name.contains("plavio", ignoreCase = true) -> PLAVIO
+            name.contains("moviezz", ignoreCase = true) -> MOVIEZZ
             name.contains("aiostreams", ignoreCase = true) -> AIOSTREAMS
             name.contains("altmount", ignoreCase = true) -> ALTMOUNT
             name.contains("streamnzb", ignoreCase = true) -> STREAMNZB
@@ -103,6 +110,8 @@ object AddonBadges {
             name.contains("stremthru", ignoreCase = true) -> STREMTHRU
             Patterns.of("(?i)(?<![a-z])comet(?![a-z])").containsMatchIn(name) -> COMET
             Patterns.of("(?i)(?<![a-z])meteor(?![a-z])").containsMatchIn(name) -> METEOR
+            name.contains("zilean", ignoreCase = true) -> ZILEAN
+            name.contains("bitmagnet", ignoreCase = true) -> BITMAGNET
             else -> null
         }
     }

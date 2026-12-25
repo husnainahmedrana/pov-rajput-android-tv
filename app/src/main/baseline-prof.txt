@@ -5,3 +5,13 @@ HSPLandroidx/media3/ui/**->**(**)**
 Landroidx/media3/ui/**;
 HSPLandroidx/media3/exoplayer/**->**(**)**
 Landroidx/media3/exoplayer/**;
+HSPLandroidx/media3/common/**->**(**)**
+Landroidx/media3/common/**;
+HSPLandroidx/media3/session/**->**(**)**
+Landroidx/media3/session/**;
+HSPLandroidx/media3/datasource/**->**(**)**
+Landroidx/media3/datasource/**;
+HSPLandroidx/media3/extractor/**->**(**)**
+Landroidx/media3/extractor/**;
+HSPLandroidx/media3/decoder/**->**(**)**
+Landroidx/media3/decoder/**;

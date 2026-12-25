@@ -34,8 +34,6 @@
     <string name="tz_prowlarr_synced">Prowlarr: %1$s aggiunti, %2$s rimossi</string>
     <string name="tz_prowlarr_up_to_date">Prowlarr: già aggiornato</string>
     <string name="tz_prowlarr_no_answer">Prowlarr non ha risposto. Controlla che sia in esecuzione.</string>
-    <string name="tz_download_on_debridlink">Scaricarlo su Debrid-Link? Resta nella tua seedbox, condiviso secondo le impostazioni di Debrid-Link; riproducilo di nuovo qui quando ha finito.</string>
-    <string name="tz_added_to_debridlink">Aggiunto a Debrid-Link. Riproducilo di nuovo quando il download è finito.</string>
     <string name="tz_torrent_file_gone">Il .torrent di questo link non è più su questo dispositivo. Cerca di nuovo e sceglilo ancora.</string>
     <string name="tz_debridlink_refused">Debrid-Link non ha accettato questo torrent.</string>
 </resources>

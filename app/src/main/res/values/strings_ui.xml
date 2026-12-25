@@ -327,6 +327,8 @@
     <string name="t_created_by">Created by</string>
     <string name="t_creating_your_account_and_backing_up">Creating your account and backing up…</string>
     <string name="t_creator">Creator</string>
+    <string name="t_film_series">Film series</string>
+    <string name="t_this_movie">This movie</string>
     <string name="t_crew">Crew</string>
     <string name="t_crime">Crime</string>
     <string name="t_current_password">Current password</string>
@@ -509,7 +511,7 @@
     <string name="t_get_your_own_free_key_at">"Get your own free key at seekr.tv/join and paste it below. Seekr is run by an independent developer: if it works well for you, "</string>
     <string name="t_github_download_failed_x_try_again">GitHub download failed (%1$s). Try again later.</string>
     <string name="t_give_it_a_name_then_save">Give it a name, then Save.</string>
-    <string name="t_give_them_longer_in_settings_playback">Give them longer in Settings → Playback → Links &amp; sorting → Max search time.</string>
+    <string name="t_give_them_longer_in_settings_playback">Give them longer in Settings → Sources → Search → Max search time.</string>
     <string name="t_go_to_next_priority_when">Go to the next priority when</string>
     <string name="t_good_afternoon">Good afternoon.</string>
     <string name="t_good_evening">Good evening.</string>
@@ -924,7 +926,6 @@
     <string name="t_preparing_the_selected_file">Preparing the selected file…</string>
     <string name="t_preparing_the_selected_source">Preparing the selected source…</string>
     <string name="t_preparing_x">Preparing %1$s…</string>
-    <string name="t_preparing_your_video">Preparing your video…</string>
     <string name="t_presets_netflix_prime_youtube_style">Presets · Netflix, Prime, YouTube-style…</string>
     <string name="t_presets_one_tap_sets_font_colors">Presets · one tap sets font, colors and outline</string>
     <string name="t_press_and_hold">Press and hold</string>
@@ -1859,7 +1860,6 @@
     <string name="t_status_connecting_x">Connecting to %1$s</string>
     <string name="t_status_opening_release_x">Opening the release on %1$s</string>
     <string name="t_status_checking_release">Checking the release is complete</string>
-    <string name="t_status_first_data">Getting ready to play</string>
     <string name="t_status_buffering">Buffering</string>
     <string name="t_status_video_server">the video server</string>
     <string name="t_play_videos_with">Play videos with</string>
@@ -1873,8 +1873,8 @@
     <string name="t_come_back_to_nabrio">Come back to Nabrio</string>
     <string name="t_come_back_to_nabrio_hint">Kodi and Dune HD Media Center stay open when a video ends. To come back to the results by itself, Nabrio needs Display over other apps. Without it, progress is still saved; press Back or Home to return.</string>
     <string name="t_this_device_has_no_display_over">This device has no Display over other apps page. Progress is still saved.</string>
-    <string name="t_torbox_usenet">TorBox Usenet (experimental)</string>
-    <string name="t_torbox_usenet_hint">TorBox (Pro) and Deepbrid are experimental. Nabrio gets the NZB with your Usenet headers and sends the file, never the indexer link. Deepbrid plays at once; TorBox plays what it already has at once and otherwise starts when it has fetched the release.</string>
+    <string name="t_torbox_usenet">TorBox Usenet</string>
+    <string name="t_torbox_usenet_hint">TorBox needs the Pro plan. Nabrio gets the NZB with your Usenet headers and sends the file, never the indexer link. Deepbrid plays at once; TorBox plays what it already has at once and otherwise starts when it has fetched the release.</string>
     <string name="t_getting_the_nzb">Getting the NZB…</string>
     <string name="t_checking_torbox">Checking TorBox…</string>
     <string name="t_torbox_removed_this_usenet_download">TorBox removed this Usenet download.</string>
@@ -1884,7 +1884,7 @@
     <string name="t_waiting_for_torbox">Waiting for TorBox…</string>
     <string name="t_torbox_is_still_fetching">TorBox is still fetching this release. It will be in your TorBox library when it’s done.</string>
     <string name="t_torbox_did_not_return_a_usenet_download">TorBox did not return a Usenet download.</string>
-    <string name="t_deepbrid_usenet">Deepbrid (experimental)</string>
+    <string name="t_deepbrid_usenet">Deepbrid</string>
     <string name="t_your_news_providers">Your news providers</string>
     <string name="t_play_usenet_links_with">Play Usenet links with</string>
     <string name="t_sending_it_to_deepbrid">Sending it to Deepbrid…</string>
@@ -1959,6 +1959,16 @@
     <string name="t_the_set_holds_another_archive">"This set holds another archive inside (%1$s), which can't be streamed."</string>
     <string name="t_trailer_language">"Trailer language"</string>
     <string name="t_trailer_language_hint">"Trailers in this language when one exists, else the English one. With a TMDB key they come from TMDB; without one, from YouTube\'s search."</string>
+    <string name="t_trailer_addon">"Trailer add-on"</string>
+    <string name="t_trailer_addon_hint">"Trailers from your add-ons play first, YouTube\'s after them. Add-ons you already added, such as AIOMetadata, work without setting anything here."</string>
+    <string name="t_trailer_addon_none">"That add-on doesn\'t offer details for movies or shows."</string>
+    <string name="t_addon_trailers">"Trailers from add-ons"</string>
+    <string name="t_addon_trailers_hint">"Your add-ons\' trailers first, YouTube\'s after them. Off: only YouTube\'s; your add-ons stay saved."</string>
+    <string name="t_addon_trailer_quality">"Add-on trailer quality"</string>
+    <string name="t_addon_trailer_quality_hint">"Choose a lower one if trailers stop and start. Some trailers come in one size only."</string>
+    <string name="t_addon_trailer_720">"Smooth · up to 720p"</string>
+    <string name="t_addon_trailer_1080">"Full HD · up to 1080p"</string>
+    <string name="t_addon_trailer_original">"Original · largest file, needs fast internet"</string>
     <string name="t_trailer_language_auto">"Automatic · English"</string>
     <string name="t_forced_only_subtitles">Forced only (signs and foreign lines)</string>
     <string name="t_not_released_yet">Not released yet</string>
@@ -1985,7 +1995,7 @@
     <string name="t_usenet_links_hint">Your news providers and indexers, Easynews and Usenet links from add-ons. Off hides them all; nothing is removed.</string>
     <string name="t_direct_links">Direct links</string>
     <string name="t_direct_links_hint">Add-ons that stream web links themselves, without debrid or Usenet (PenguPlay, CNCVerse…). Off hides them; your IPTV has its own switch below.</string>
-    <string name="t_all_link_types_off">Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Link types.</string>
+    <string name="t_all_link_types_off">Every kind of link your sources give is switched off. Turn one on in Settings → Sources → Links to show.</string>
     <string name="t_solid_menu">Solid menu background</string>
     <string name="t_solid_menu_hint">The open side menu gets a solid black background, so the banner text doesn\'t show through.</string>
     <string name="t_my_list_nav">My List</string>

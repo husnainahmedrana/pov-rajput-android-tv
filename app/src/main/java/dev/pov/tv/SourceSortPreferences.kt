@@ -73,7 +73,7 @@ internal class SourceSortPreferences(private val context: Context) {
     val languages: SourceLanguageOrder?
         get() = if (!languageFirst) null
             else AudioPreferences(context).let { audio ->
-                SourceLanguageOrder(audio.language, SubtitlePreferences(context).language.takeUnless(SubtitlePreferences::noFullSubtitles).orEmpty(), if (audio.englishFallback) "en" else "",
+                SourceLanguageOrder(audio.language, SubtitlePreferences.forLinks(SubtitlePreferences(context).language), if (audio.englishFallback) "en" else "",
                     // Latino first, then the other Spanish links, unless the viewer chose a second language.
                     second = audio.secondLanguage.takeIf { audio.language.isNotEmpty() }.orEmpty()
                         .ifEmpty { if (audio.language == dev.pov.tv.data.SourceLanguages.LATIN_SPANISH) "es" else "" })
@@ -81,7 +81,10 @@ internal class SourceSortPreferences(private val context: Context) {
     private val languageLabel: String?
         get() = languages?.let { order -> if (order.audio.isNotEmpty()) L10n.tr(R.string.t_x_first, "%1\$s first", languageName(order.audio)) else L10n.tr(R.string.t_x_subtitles_first, "%1\$s subtitles first", languageName(order.subtitle)) }
     /** The sort in its chosen order, e.g. "Highest quality · English first · Smallest first". */
-    val label: String get() = order.priority.mapNotNull { key ->
+    val label: String get() = labels.joinToString(" · ")
+    /** For the Sort button above the links: two choices in words, more as the first and a count ("Library first +3"). */
+    val shortLabel: String get() = labels.let { if (it.size <= 2) label else "${it.first()} +${it.size - 1}" }
+    private val labels: List<String> get() = order.priority.mapNotNull { key ->
         when (key) {
             SourceSortOrder.LIBRARY -> L10n.tr(R.string.t_library_first, "Library first").takeIf { libraryFirst }
             SourceSortOrder.LANGUAGE -> languageLabel
@@ -92,7 +95,7 @@ internal class SourceSortPreferences(private val context: Context) {
             SourceSortOrder.SOURCE -> L10n.tr(R.string.t_source_first, "Source first").takeIf { sourceFirst }
             else -> if (order.sizeAscending) L10n.tr(R.string.t_smallest_first, "Smallest first") else L10n.tr(R.string.t_largest_first, "Largest first")
         }
-    }.joinToString(" · ")
+    }
 
     fun sorted(sources: List<SourceItem>): List<SourceItem> = languages?.sorted(sources, order) ?: order.sorted(sources)
 
@@ -200,7 +203,7 @@ internal class SourceSortPreferences(private val context: Context) {
             val preferences = SourceSortPreferences(context)
             val density = context.resources.displayMetrics.density
             fun dp(value: Int) = (value * density).roundToInt()
-            val audio = AudioPreferences(context).language; val subtitle = SubtitlePreferences(context).language.takeUnless(SubtitlePreferences::noFullSubtitles).orEmpty()
+            val audio = AudioPreferences(context).language; val subtitle = SubtitlePreferences.forLinks(SubtitlePreferences(context).language)
             val languageSummary = listOfNotNull(audio.takeIf { it.isNotEmpty() }?.let { "${languageName(it)} audio" },
                 subtitle.takeIf { it.isNotEmpty() }?.let { "${languageName(it)} subtitles" }).joinToString(", ").ifEmpty { L10n.tr(R.string.t_set_an_audio_or_subtitle_language, "set an audio or subtitle language in Settings") }
             fun name(key: String) = when (key) { SourceSortOrder.LIBRARY -> L10n.tr(R.string.t_library, "Library"); SourceSortOrder.LANGUAGE -> L10n.tr(R.string.t_language, "Language"); SourceSortOrder.PREFERRED -> L10n.tr(R.string.t_preferred, "Preferred"); SourceSortOrder.QUALITY -> L10n.tr(R.string.t_quality, "Quality"); SourceSortOrder.AGE -> L10n.tr(R.string.t_age, "NZB age"); SourceSortOrder.GRABS -> L10n.tr(R.string.gs_grabs, "Grabs"); SourceSortOrder.SOURCE -> L10n.tr(R.string.t_source, "Source"); else -> L10n.tr(R.string.t_file_size, "File size") }

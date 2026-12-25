@@ -36,10 +36,12 @@ internal class ExternalSubtitles(
              builtIn: Boolean = true,
              /** OpenSubtitles.com itself: the main source for VIP members ([openSubtitlesLogin]), else only when nothing else found any. */
              openSubtitlesApi: OpenSubtitlesApi? = null, openSubtitlesLogin: Pair<String, String>? = null): List<ExternalSubtitle> {
-        if (language.length != 2) return emptyList()
+        if (!searchable(language)) return emptyList()
+        fun right(found: ExternalSubtitle) = variant(language, found.language) == language
         val wanted = iso3(language)
-        val withStream = attached.filter { sameLanguage(it.language, wanted) && safeUrl(it.url) }.distinctBy { it.url }.take(limit)
-            .map { ExternalSubtitle(it.url, language, label(language, it.source.ifBlank { "Stream" }), mimeOf(it.url), Int.MAX_VALUE) }
+        val withStream = attached.filter { sameLanguage(it.language, wanted) && safeUrl(it.url) }.distinctBy { it.url }
+            .map { variant(language, it.language).let { spoken -> ExternalSubtitle(it.url, spoken, label(spoken, it.source.ifBlank { "Stream" }), mimeOf(it.url), Int.MAX_VALUE) } }
+            .sortedByDescending(::right).take(limit)
         if (!IMDB.matches(identity.imdbId)) return withStream
         val found = if (!builtIn) emptyList() else runCatching { openSubtitles(identity, language, fileName) }.getOrDefault(emptyList()) +
             (if (wyzieKey.isBlank()) emptyList() else runCatching { wyzie(identity, language, fileName, wyzieKey) }.getOrDefault(emptyList())) +
@@ -50,9 +52,9 @@ internal class ExternalSubtitles(
         val session = if (!builtIn || openSubtitlesApi?.usable != true) null
             else openSubtitlesLogin?.let { (user, pass) -> runCatching { openSubtitlesApi.login(user, pass) }.getOrNull() }
         val vip = session?.vip == true
-        val direct = if (!builtIn || openSubtitlesApi?.usable != true || (found.isNotEmpty() && !vip)) emptyList()
-            else runCatching { openSubtitlesDirect(openSubtitlesApi, session, identity, language, fileName, vip) }.getOrDefault(emptyList())
-        val builtIn = (direct + found).distinctBy { it.url }.sortedByDescending { it.score }.take(limit)
+        val direct = if (!builtIn || openSubtitlesApi?.usable != true || (found.any(::right) && !vip)) emptyList()
+            else runCatching { openSubtitlesDirect(openSubtitlesApi, session, identity, language, fileName, vip, otherVariant = found.isEmpty()) }.getOrDefault(emptyList())
+        val builtIn = (direct + found).distinctBy { it.url }.sortedWith(compareByDescending(::right).thenByDescending { it.score }).take(limit)
         // Each add-on keeps its own best two, so the viewer's own subtitle add-ons are never crowded out.
         // Asked all at once (six at a time): one slow add-on (subs.ro unpacks archives) no longer holds up the rest.
         val asked = addons.distinctBy { it.base }.filterNot { it.base.trimEnd('/').equals(OPEN_SUBTITLES, ignoreCase = true) }
@@ -60,11 +62,12 @@ internal class ExternalSubtitles(
             val pool = java.util.concurrent.Executors.newFixedThreadPool(asked.size.coerceIn(1, 6))
             try {
                 asked.map { addon -> pool.submit(java.util.concurrent.Callable {
-                    runCatching { addonSubtitles(addon, identity, language, fileName) }.getOrDefault(emptyList()).sortedByDescending { it.score }.take(2)
+                    runCatching { addonSubtitles(addon, identity, language, fileName) }.getOrDefault(emptyList()).sortedWith(compareByDescending(::right).thenByDescending { it.score }).take(2)
                 }) }.flatMap { runCatching { it.get(ADDON_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList()) }
             } finally { pool.shutdownNow() }
         }
-        return (withStream + builtIn + fromAddons).distinctBy { it.url }
+        // The first one is shown: the viewer's own Portuguese before the other one, whichever source has it.
+        return (withStream + builtIn + fromAddons).distinctBy { it.url }.sortedByDescending(::right)
     }
 
     /**
@@ -100,10 +103,13 @@ internal class ExternalSubtitles(
      * best-named matches are downloaded and unpacked to [dir]; for an episode, the file for that episode is taken from
      * a season pack.
      */
-    private fun subdl(identity: PlaybackIdentity, language: String, fileName: String, key: String, dir: File): List<ExternalSubtitle> {
+    private fun subdl(identity: PlaybackIdentity, language: String, fileName: String, key: String, dir: File): List<ExternalSubtitle> =
+        variants(language).firstNotNullOfOrNull { spoken -> subdl(identity, spoken, if (spoken == BRAZILIAN) "BR_PT" else spoken, fileName, key, dir).ifEmpty { null } }.orEmpty()
+
+    private fun subdl(identity: PlaybackIdentity, language: String, code: String, fileName: String, key: String, dir: File): List<ExternalSubtitle> {
         val episode = identity.type == "series" && identity.season > 0 && identity.episode > 0
         val query = buildString {
-            append("api_key=${Net.encode(key)}&imdb_id=${identity.imdbId}&languages=${language.uppercase(Locale.ROOT)}&subs_per_page=10")
+            append("api_key=${Net.encode(key)}&imdb_id=${identity.imdbId}&languages=${code.uppercase(Locale.ROOT)}&subs_per_page=10")
             append(if (identity.type == "series") "&type=tv" else "&type=movie")
             if (episode) append("&season_number=${identity.season}&episode_number=${identity.episode}")
         }
@@ -111,7 +117,7 @@ internal class ExternalSubtitles(
         if (!json.optBoolean("status")) return emptyList()
         val list = json.optJSONArray("subtitles") ?: return emptyList()
         val picks = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-            .filter { it.optString("url").startsWith("/subtitle/") && it.optString("language").equals(language, ignoreCase = true) }
+            .filter { it.optString("url").startsWith("/subtitle/") && it.optString("language").equals(code, ignoreCase = true) }
             .sortedByDescending { score(fileName, it.optString("release_name")) }.take(2)
         dir.mkdirs()
         return picks.mapNotNull { item ->
@@ -147,13 +153,14 @@ internal class ExternalSubtitles(
     }
 
     private fun openSubtitlesDirect(api: OpenSubtitlesApi, session: OpenSubtitlesApi.Session?, identity: PlaybackIdentity, language: String,
-                                    fileName: String, main: Boolean): List<ExternalSubtitle> {
+                                    fileName: String, main: Boolean, otherVariant: Boolean): List<ExternalSubtitle> {
         // Today's downloads already used up: not even searched until they reset.
         if (api.usedUp(session)) return emptyList()
-        val best = api.search(identity, language, fileName, session).firstOrNull() ?: return emptyList()
+        val (spoken, best) = variants(language).take(if (otherVariant) 2 else 1)
+            .firstNotNullOfOrNull { code -> api.search(identity, code, fileName, session).firstOrNull()?.let { code to it } } ?: return emptyList()
         val link = api.download(best.fileId, session)
         if (!safeUrl(link)) return emptyList()
-        return listOf(ExternalSubtitle(link, language, label(language, OpenSubtitlesApi.SOURCE), SUBRIP,
+        return listOf(ExternalSubtitle(link, spoken, label(spoken, OpenSubtitlesApi.SOURCE), SUBRIP,
             if (main) Int.MAX_VALUE - 1 else score(fileName, best.release + " " + best.fileName) + 1))
     }
 
@@ -177,21 +184,25 @@ internal class ExternalSubtitles(
             // Season packs can list other episodes' files.
             if (episode && item.optInt("season") > 0 && (item.optInt("season") != identity.season || item.optInt("episode") != identity.episode)) return@mapNotNull null
             val name = listOf("subtitleFileName", "movieReleaseName", "release", "title").map(item::optString).firstOrNull { it.isNotBlank() }.orEmpty()
-            ExternalSubtitle(url, language, label(language, source), mimeOf(url), score(fileName, name))
+            val spoken = variant(language, item.optString("lang"))
+            ExternalSubtitle(url, spoken, label(spoken, source), mimeOf(url), score(fileName, name))
         }
     }
 
-    private fun wyzie(identity: PlaybackIdentity, language: String, fileName: String, key: String): List<ExternalSubtitle> {
+    private fun wyzie(identity: PlaybackIdentity, language: String, fileName: String, key: String): List<ExternalSubtitle> =
+        variants(language).firstNotNullOfOrNull { spoken -> wyzie(identity, spoken, if (spoken == BRAZILIAN) "pb" else spoken, fileName, key).ifEmpty { null } }.orEmpty()
+
+    private fun wyzie(identity: PlaybackIdentity, language: String, code: String, fileName: String, key: String): List<ExternalSubtitle> {
         val episode = identity.type == "series" && identity.season > 0 && identity.episode > 0
         val query = buildString {
-            append("id=${identity.imdbId}&language=$language&key=${Net.encode(key)}")
+            append("id=${identity.imdbId}&language=$code&key=${Net.encode(key)}")
             if (episode) append("&season=${identity.season}&episode=${identity.episode}")
         }
         val results = JSONArray(fetch("$WYZIE/search?$query"))
         return (0 until results.length()).mapNotNull { index ->
             val item = results.optJSONObject(index) ?: return@mapNotNull null
             val url = item.optString("url")
-            if (!url.startsWith("https://") || !item.optString("language").equals(language, ignoreCase = true)) return@mapNotNull null
+            if (!url.startsWith("https://") || !item.optString("language").equals(code, ignoreCase = true)) return@mapNotNull null
             val mime = when (item.optString("format").lowercase(Locale.ROOT)) { "srt", "" -> SUBRIP; "vtt" -> VTT; "ass", "ssa" -> SSA; else -> return@mapNotNull null }
             val name = listOf("release", "fileName", "media").map(item::optString).firstOrNull { it.isNotBlank() }.orEmpty()
             ExternalSubtitle(url, language, label(language, "Wyzie"), mime, score(fileName, name))
@@ -251,8 +262,19 @@ internal class ExternalSubtitles(
         private val WORDS = Regex("[a-z0-9]+")
         private val NOISE = setOf("the", "a", "of", "and", "srt", "eng", "english", "sub", "subs", "mkv", "mp4")
 
-        fun label(language: String, source: String) =
-            "${Locale.forLanguageTag(language).getDisplayLanguage(Locale.ENGLISH).ifBlank { language }} · $source"
+        fun label(language: String, source: String) = (if (language == BRAZILIAN) "Portuguese (Brazil)"
+            else Locale.forLanguageTag(language).getDisplayLanguage(Locale.ENGLISH).ifBlank { language }) + " · $source"
+
+        /** Portuguese as written in Brazil: a subtitle choice of its own, beside plain "pt" (Portugal's). */
+        const val BRAZILIAN = "pt-BR"
+        private val BRAZILIAN_TAG = Regex("(?i)^(?:pob|pb|pt[-_]?br|br[-_]pt)(?![a-z])|brazil|brasil|\\(br\\)|portuguese[ -]br(?![a-z])")
+        fun brazilian(raw: String): Boolean = BRAZILIAN_TAG.containsMatchIn(raw.trim())
+        /** Languages subtitles can be looked up for: two-letter codes and Portuguese (Brazil). */
+        fun searchable(language: String) = language.length == 2 || language == BRAZILIAN
+        /** What to ask a source for, best first: each Portuguese falls back to the other; any other language is itself. */
+        private fun variants(language: String): List<String> = when (language) { BRAZILIAN -> listOf(BRAZILIAN, "pt"); "pt" -> listOf("pt", BRAZILIAN); else -> listOf(language) }
+        /** The language of a subtitle tagged [raw] that matches the [wanted] one: which Portuguese it is, else [wanted]. */
+        fun variant(wanted: String, raw: String): String = if (wanted != "pt" && wanted != BRAZILIAN) wanted else if (brazilian(raw)) BRAZILIAN else "pt"
 
         /** ISO 639-2 code for comparing "en", "eng" and "en-US"; OpenSubtitles writes Brazilian Portuguese as "pob". */
         fun iso3(code: String): String = when (val clean = code.trim().lowercase(Locale.ROOT).replace('_', '-')) {

@@ -252,7 +252,7 @@ class CloudAccount(private val context: Context, private val store: Store) {
 
         /**
          * Returns the address for the QR code. Its #fragment holds the TV's public key and never reaches the server
-         * that way. [mode] picks what the phone page asks for: sign-in (blank), "addon" or "vpn". The public key is
+         * that way. [mode] picks what the phone page asks for: sign-in (blank), "addon", "vpn" or "hoster". The public key is
          * also sent to the server for the typed code; the check number shows if it were ever swapped.
          */
         fun start(mode: String = ""): String {

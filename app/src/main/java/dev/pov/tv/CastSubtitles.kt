@@ -38,7 +38,7 @@ internal object CastSubtitles {
         val ordered = ExternalPlayer.orderSubtitles(attached, language).map { Triple(it.url, it.language, ExternalSubtitles.label(it.language, it.source.ifBlank { "Stream" })) }
         val wanted = ExternalSubtitles.iso3(language)
         val haveWanted = language.isNotEmpty() && ordered.any { ExternalSubtitles.iso3(it.second) == wanted }
-        val found = if (identity == null || language.length != 2 || haveWanted) emptyList()
+        val found = if (identity == null || !ExternalSubtitles.searchable(language) || haveWanted) emptyList()
             else runCatching { ExternalSubtitles().find(identity, language, fileName, attached = attached) }.getOrDefault(emptyList())
                 .filter { it.mime != ExternalSubtitles.SSA }.map { Triple(it.url, it.language, it.label) }
         // The wanted language first, then whatever the add-on sent.

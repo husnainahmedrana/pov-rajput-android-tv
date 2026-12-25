@@ -84,6 +84,7 @@ class UpdateActivity : Activity() {
         window.decorView.setBackgroundColor(BACKGROUND)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BACKGROUND)
+            clipChildren = false      // the selected button grows past its row; the notes clip themselves (clipToOutline)
             if (phone) {
                 // Android 15 draws edge to edge: keep the title below the status bar and the buttons above the gesture bar.
                 setPadding(dp(20), dp(20), dp(20), dp(16))

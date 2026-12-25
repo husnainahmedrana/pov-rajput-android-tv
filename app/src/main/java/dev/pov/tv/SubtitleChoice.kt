@@ -29,6 +29,21 @@ internal object SubtitleChoice {
     /** A "Forced" track: named so, or flagged so unless its name says it is the full one. */
     fun forced(format: Format): Boolean = forcedScore(format) > 0
 
+    /**
+     * Automatic subtitles: the full track in the device's language when the file has one. Files made for another country
+     * mark their own language (often its forced track) as the default. Else a forced default stays only when it belongs to
+     * the audio; [OFF] when it doesn't. Null: the file's own default is right.
+     */
+    fun automatic(formats: List<Format>, chosen: Int, deviceLanguage: String, audioLanguage: String?): Int? {
+        val device = iso3(deviceLanguage)
+        val full = if (device.isEmpty()) emptyList() else formats.indices.filter { iso3(formats[it].language) == device && !forced(formats[it]) }
+        if (chosen in full) return null
+        full.firstOrNull()?.let { return it }
+        val language = iso3(formats[chosen].language); val audio = iso3(audioLanguage)
+        return if (forced(formats[chosen]) && language.isNotEmpty() && audio.isNotEmpty() && language != audio) OFF else null
+    }
+    const val OFF = -1
+
     private val LATIN = Regex("(?i)latin|latam|(?<![a-z])lat(?![a-z])|m[eé]xico|es-419|es-mx")
     private val CASTILIAN = Regex("(?i)castell?ano|castilian|espa[nñ]a|spain|(?<![a-z])cast(?![a-z])|(?<![a-z])esp(?![a-z])|es-es|european")
 
@@ -36,6 +51,14 @@ internal object SubtitleChoice {
     fun latin(format: Format) = LATIN.containsMatchIn(text(format))
     fun castilian(format: Format) = !latin(format) && CASTILIAN.containsMatchIn(text(format))
     fun spanish(format: Format) = format.language?.lowercase()?.let { it.startsWith("es") || it == "spa" } == true
+
+    /** The first Portuguese track that is ([brazil]) or isn't Brazilian by its tag or name; null when they can't be told apart. */
+    fun portugueseVariant(formats: List<Format>, brazil: Boolean): Int? {
+        val tracks = formats.indices.filter { iso3(formats[it].language) == "por" }
+        fun brazilian(index: Int) = ExternalSubtitles.brazilian(formats[index].language.orEmpty()) || ExternalSubtitles.brazilian(formats[index].label.orEmpty())
+        if (tracks.none(::brazilian) || tracks.all(::brazilian)) return null
+        return tracks.firstOrNull { brazilian(it) == brazil }
+    }
 
     private fun iso3(code: String?) = ExternalSubtitles.iso3(code.orEmpty()).takeUnless { it == "und" }.orEmpty()
 

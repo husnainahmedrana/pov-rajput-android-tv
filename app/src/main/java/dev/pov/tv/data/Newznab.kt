@@ -34,7 +34,9 @@ class Newznab(
                   /** The indexer behind an aggregator (NZBHydra2's hydraIndexerName, Prowlarr's tag: "NZBgeek"), when it says. */
                   val source: String = "",
                   /** The aggregator's logo id when the result came through one: "nzbhydra2" or "prowlarr". */
-                  val via: String = "")
+                  val via: String = "",
+                  /** Usenet Catalog: the film's ids and whether the post is in an adult category. */
+                  val imdb: String = "", val tmdb: String = "", val tvdb: String = "", val adult: Boolean = false)
     class Answer(val releases: List<Release>, /** "API 12/100 · grabs 1/50", when the indexer says. */ val usage: String)
     private class Caps(val movie: Set<String>, val tv: Set<String>)
 
@@ -114,6 +116,10 @@ class Newznab(
             // An indexer refusing the extra search (a bad request, a hiccup) keeps what the id search found.
             if (error is ApiException && error.code == 429) throw error; emptyList() } }
     }
+
+    /** The indexer's latest movie or TV posts, without any search words. */
+    fun latest(indexer: NewznabIndexer, type: String, agent: String, offset: Int): Answer =
+        parse(get(address(indexer, (if (type == "movie") "t=movie&cat=2000" else "t=tvsearch&cat=5000") + if (offset > 0) "&offset=$offset" else ""), agent))
 
     private fun seasonSearch(indexer: NewznabIndexer, identity: PlaybackIdentity, caps: Caps, agent: String, noteUsage: (String) -> Unit): List<Release> {
         val imdb = identity.imdbId.removePrefix("tt")
@@ -277,7 +283,12 @@ class Newznab(
             val prowlarr = Regex("(?s)<prowlarrindexer\\b[^>]*>(.*?)</prowlarrindexer>").find(item)?.groupValues?.get(1)?.let(::unescape)?.trim()
             val via = when { hydra != null -> AddonBadges.NZBHYDRA2; prowlarr != null -> AddonBadges.PROWLARR_INDEXER; else -> "" }
             releases += Release(title, link, size?.takeIf { it > 0 }, posted, attribute("grabs")?.toIntOrNull(), languages,
-                (hydra ?: prowlarr).orEmpty().take(40), via)
+                (hydra ?: prowlarr).orEmpty().take(40), via,
+                imdb = (attribute("imdb") ?: attribute("imdbid"))?.removePrefix("tt")?.takeIf { it.length in 1..10 && it.all(Char::isDigit) && it.trimStart('0').isNotEmpty() }
+                    ?.let { "tt" + it.trimStart('0').padStart(7, '0') }.orEmpty(),
+                tmdb = (attribute("tmdb") ?: attribute("tmdbid"))?.takeIf { it.length in 1..9 && it.all(Char::isDigit) && it.trimStart('0').isNotEmpty() }.orEmpty(),
+                tvdb = (attribute("tvdbid") ?: attribute("tvdb"))?.takeIf { it.length in 1..9 && it.all(Char::isDigit) && it.trimStart('0').isNotEmpty() }.orEmpty(),
+                adult = attributes.any { it.first == "category" && it.second.length == 4 && it.second.startsWith("6") })
         }
         val limits = Regex("<(?:newznab:)?apilimits\\b[^>]*>").find(text)?.value
         fun limit(name: String) = limits?.let { Regex("\\b$name=\"(\\d+)\"").find(it)?.groupValues?.get(1) }

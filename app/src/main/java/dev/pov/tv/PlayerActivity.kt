@@ -43,6 +43,7 @@ class PlayerActivity : Activity() {
     private lateinit var view: PlayerView
     private lateinit var controls: PlayerControlVisibility.Binding
     private lateinit var speedButton: Button
+    private lateinit var qualityButton: Button
     private var activeDialog: Dialog? = null
     private var activeTrackType: Int? = null
     private var activeTrackChoices: List<PlayerTrackChoice> = emptyList()
@@ -101,6 +102,10 @@ class PlayerActivity : Activity() {
     private lateinit var loadingStrip: FrameStrip
     private lateinit var loadingLine: TextView
     private lateinit var loadingFormat: TextView
+    /** Since when TorBox is asked for a converted video before anything plays (0: it isn't); the card says so and counts. */
+    private var askingSince = 0L
+    /** Opened from a page's opening card: the loading screen is there from the first frame and simply goes on from it. */
+    private var fromCard = false
     private val loadingTick = object : Runnable {
         override fun run() { updateLoadingPanel(); if (::splash.isInitialized && splash.visibility == View.VISIBLE) splashHandler.postDelayed(this, 250) }
     }
@@ -111,7 +116,7 @@ class PlayerActivity : Activity() {
     private var endedAt = 0L
     private val rowIds = listOf(R.id.pov_stop, androidx.media3.ui.R.id.exo_rew, androidx.media3.ui.R.id.exo_play_pause,
         androidx.media3.ui.R.id.exo_ffwd, R.id.pov_next_episode, R.id.pov_jump_30, R.id.pov_jump_60, R.id.pov_jump_90, R.id.pov_jump_120,
-        R.id.pov_audio, R.id.pov_subtitles, R.id.pov_speed, R.id.pov_screen_fit, R.id.pov_browse,
+        R.id.pov_audio, R.id.pov_subtitles, R.id.pov_speed, R.id.pov_quality, R.id.pov_screen_fit, R.id.pov_browse,
         R.id.pov_info, R.id.pov_episodes)
     private var streamsDialog: Dialog? = null
     private val streamsChanged: () -> Unit = { if (!stopped && streamsDialog != null && streamsDialog === activeDialog && activeDialog?.isShowing == true) showStreams() }
@@ -186,7 +191,9 @@ class PlayerActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        OpenSteps.begin()
         super.onCreate(savedInstanceState)
+        fromCard = savedInstanceState == null && intent.getBooleanExtra("opening", false) && !intent.getBooleanExtra("reuse_session", false)
         swallowBack = savedInstanceState == null && swallowNextBack.also { swallowNextBack = false }
         cachedLinkAttempt = intent.getBooleanExtra("cached_playback", false)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -195,6 +202,7 @@ class PlayerActivity : Activity() {
         InAppPlaybackSession.initialize(this)
         view = LayoutInflater.from(this).inflate(R.layout.pov_player, null, false) as PlayerView
         setContentView(view)
+        OpenSteps.mark("layout")
         controls = PlayerControlVisibility.bind(view)
         controls.visibilityChanged = { updatePauseLogo() }
         configureButtons()
@@ -255,16 +263,21 @@ class PlayerActivity : Activity() {
                 // Pinch out fills the screen (no black bars), pinch in shows the whole picture again.
                 onPinch = { zoomIn -> setScreenFit(if (zoomIn) PlayerScreenFit.FILL else PlayerScreenFit.FIT, announce = true) })
         }
+        OpenSteps.mark("controls")
         buildSplash()
+        OpenSteps.mark("card")
         // A live channel already playing (Live TV's picture, the mini player) just grows to full screen and back: the
         // black fade in and out flashed between the two pictures.
         if (!(intent.getBooleanExtra("reuse_session", false) && intent.getBooleanExtra("live", false) && InAppPlaybackSession.hasActive())) openCurtain()
+        if (fromCard) { setSplash(true); splashTitle.text = intent.getStringExtra("title").orEmpty().ifBlank { getString(R.string.t_loading) } }
         // A recreation (font scale, density, ...) keeps the live session: the session plays the picked link, while
         // this intent may still name the first one. Only a fresh launch without the reuse extra starts anew.
         val reuse = shouldReuseSession(
             hasActive = InAppPlaybackSession.hasActive(),
             reuseSession = intent.getBooleanExtra("reuse_session", false),
             recreated = savedInstanceState != null)
+        intent.getIntExtra("start_quality", 0).takeIf { it > 0 && !reuse && savedInstanceState == null }?.let { convertThenStart(it, false); return }
+        intent.getIntExtra("usual_quality", 0).takeIf { it > 0 && !reuse && savedInstanceState == null }?.let { convertThenStart(it, true); return }
         if (!reuse && savedInstanceState == null && BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("cached_playback", false) &&
             // A live channel has no timeline to preview; an IPTV account often allows one connection only, and the
             // preview decoder would be a second one.
@@ -276,7 +289,10 @@ class PlayerActivity : Activity() {
 
     private fun startSession(savedInstanceState: Bundle? = null) {
         streamStarting = true; p2pStart = null
-        if (!InAppPlaybackSession.start(this, intent, savedInstanceState)) {
+        OpenSteps.mark("before start")
+        val opened = InAppPlaybackSession.start(this, intent, savedInstanceState)
+        OpenSteps.mark("start end"); OpenSteps.end(); CardLog.note("player started")
+        if (!opened) {
             showSheet(getString(R.string.t_cannot_open_video), getString(R.string.t_this_playback_link_is_invalid_choose),
                 listOf(PlayerSheetChoice(getString(R.string.t_back_to_browsing)) { finish() }))
             return
@@ -285,6 +301,7 @@ class PlayerActivity : Activity() {
         // would play sound only, with no picture and no working controls.
         view.useController = !stillLoading()
         if (savedInstanceState == null) armStartTimeout()
+        if (fromCard) updateLoadingPanel()
         if (!stopped) {
             InAppPlaybackSession.attachPlayerView(view)
             updateControls()
@@ -302,7 +319,10 @@ class PlayerActivity : Activity() {
     private fun controlsAfterLoading() {
         if (view.useController) return
         view.useController = true
-        if (!stopped && activeDialog?.isShowing != true) controls.show()
+        // After the loading screen has faded: drawing the controls for the first time held the fade up. The picture itself
+        // plays on meanwhile. A failure shows them at once.
+        val wait = if (InAppPlaybackSession.error == null) SPLASH_FADE_MS + 60 else 0
+        view.postDelayed({ if (!isDestroyed && !isFinishing && !stopped && activeDialog?.isShowing != true) controls.show() }, wait)
     }
 
     /** Built-in seek previews being made on the loading screen: OK plays now, Back leaves. Null once playback starts. */
@@ -404,7 +424,8 @@ class PlayerActivity : Activity() {
         val media = runCatching { intent.getStringExtra("identity")?.let { dev.pov.tv.data.PlaybackIdentity.fromJson(org.json.JSONObject(it)) } }.getOrNull()
         val startAt = BuiltInPreviewPreferences(this).startAt
         Thread({
-            val go = try {
+            // Seek previews read the address on their own and don't know about a video inside a RAR.
+            val go = if (RarSlice.marked(address)) true else try {
                 // Other links of this title (the list the link was picked from): a lighter copy may make the pictures.
                 val copies = media?.let { identity -> StreamChoices.items?.takeIf { StreamChoices.key == StreamChoices.keyOf(identity) } }
                     ?.let { LightCopy.from(it, address, intent.getLongExtra("media_size", 0L)) }.orEmpty()
@@ -443,7 +464,7 @@ class PlayerActivity : Activity() {
             visibility = View.VISIBLE
             setOnClickListener {
                 val info = streamInfo()
-                val badges = PlayerMediaBadges.from(PlayerMediaFacts.from(InAppPlaybackSession.mediaName, InAppPlaybackSession.mediaSize, info.video, info.audio))
+                val badges = mediaBadges(info.video, info.audio)
                 showPanel(PlayerPanels.stream(this@PlayerActivity, info, badges) {
                     val current = player
                     val ahead = if (current != null && current.bufferedPosition > current.currentPosition) current.bufferedPosition - current.currentPosition else 0L
@@ -474,6 +495,8 @@ class PlayerActivity : Activity() {
         // One press steps through the common speeds; holding OK opens the full list (with the slower ones).
         speedButton.setOnClickListener { cycleSpeed() }
         speedButton.setOnLongClickListener { showSpeed(); true }
+        qualityButton = view.findViewById(R.id.pov_quality)
+        qualityButton.setOnClickListener { showQuality() }
         // Screen: Fit (whole picture) → Fill (no black bars, edges cropped) → Stretch; remembered for every video.
         view.findViewById<Button>(R.id.pov_screen_fit).setOnClickListener { setScreenFit(screenFit.next(), announce = true) }
         setScreenFit(PlayerScreenFit.load(this), announce = false)
@@ -589,12 +612,42 @@ class PlayerActivity : Activity() {
         loadChannelLogo()
         val imdb = try { intent.getStringExtra("identity")?.let { org.json.JSONObject(it).optString("imdbId") } } catch (_: Exception) { null }
         if (imdb != null && imdb.matches(Regex("tt\\d+"))) {
-            loadSplashImage("https://images.metahub.space/background/medium/$imdb/img") { art.setImageBitmap(it) }
-            loadSplashImage("https://images.metahub.space/logo/medium/$imdb/img") {
-                splashLogo.setImageBitmap(it); splashLogo.visibility = View.VISIBLE; splashTitle.visibility = View.GONE
-                pauseLogoArt.setImageBitmap(withShadow(it)); updatePauseLogo(); updateControls()
+            fun onSplash(bitmap: android.graphics.Bitmap) {
+                splashLogo.setImageBitmap(bitmap); splashLogo.visibility = View.VISIBLE; splashTitle.visibility = View.GONE
+            }
+            fun showLogo(bitmap: android.graphics.Bitmap) {
+                // Already written out: the words stay for this opening, the logo takes over once the picture is there.
+                if (splashTitle.visibility == View.VISIBLE && splash.visibility == View.VISIBLE && !everReady) lateLogo = { onSplash(bitmap) } else onSplash(bitmap)
+                showPauseLogo(bitmap)
+            }
+            // The opening card's own pictures when it has them: loading them again made them blink.
+            val kept = OpeningArtwork.has(imdb)
+            OpeningArtwork.art.takeIf { kept }?.let(art::setImageBitmap) ?: loadSplashImage("https://images.metahub.space/background/medium/$imdb/img") { art.setImageBitmap(it) }
+            val words = fromCard && OpeningArtwork.inWords
+            val logo = OpeningArtwork.logo.takeIf { kept }
+            if (logo != null && !words) { onSplash(logo); showPauseLogo(logo) }
+            else {
+                if (!words) {
+                    // A moment without a name, rather than words that turn into the logo.
+                    splashTitle.visibility = View.INVISIBLE
+                    view.postDelayed({ if (splashLogo.visibility != View.VISIBLE) splashTitle.visibility = View.VISIBLE }, OpeningArtwork.LOGO_WAIT_MS)
+                }
+                OpeningArtwork.load(this, "https://images.metahub.space/logo/medium/$imdb/img") {
+                    if (!isDestroyed) { if (it != null) showLogo(it) else splashTitle.visibility = View.VISIBLE }
+                }
             }
         }
+    }
+
+    /** The logo came after the title was written out on the loading screen: shown from the next time that appears. */
+    private var lateLogo: (() -> Unit)? = null
+
+    /** The pause screen's logo; its soft shadow takes a while to draw, which froze the loading screen on the main thread. */
+    private fun showPauseLogo(logo: android.graphics.Bitmap) {
+        Thread {
+            val shadowed = runCatching { withShadow(logo) }.getOrNull() ?: return@Thread
+            runOnUiThread { if (!isDestroyed) { pauseLogoArt.setImageBitmap(shadowed); updatePauseLogo(); updateControls() } }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun loadSplashImage(address: String, transform: (android.graphics.Bitmap) -> android.graphics.Bitmap = { it }, done: (android.graphics.Bitmap) -> Unit) {
@@ -612,18 +665,19 @@ class PlayerActivity : Activity() {
         if (!::splash.isInitialized) return
         if (show) {
             splashTitle.text = InAppPlaybackSession.title.ifBlank { getString(R.string.t_loading) }
-            if (splash.visibility != View.VISIBLE) { splash.alpha = 0f; splash.visibility = View.VISIBLE }
+            if (splash.visibility != View.VISIBLE) { splash.alpha = if (fromCard && !everReady) 1f else 0f; splash.visibility = View.VISIBLE }
             splash.animate().cancel(); splash.animate().alpha(1f).setDuration(220).start()
             splashHandler.removeCallbacks(loadingTick); loadingTick.run()
             if (splashPulse == null) splashPulse = ValueAnimator.ofFloat(1f, 0.35f).apply {
                 duration = 900; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
-                addUpdateListener { val value = it.animatedValue as Float; splashLogo.alpha = value; splashTitle.alpha = value }
+                addUpdateListener { CardLog.frame("player"); val value = OpeningArtwork.breath(); splashLogo.alpha = value; splashTitle.alpha = value }
                 start()
             }
         } else if (splash.visibility == View.VISIBLE) {
             splash.animate().cancel()
-            splash.animate().alpha(0f).setDuration(260).withEndAction {
+            splash.animate().alpha(0f).setDuration(SPLASH_FADE_MS).withEndAction {
                 splash.visibility = View.GONE; splashPulse?.cancel(); splashPulse = null
+                CardLog.end("loading screen over"); lateLogo?.invoke(); lateLogo = null
                 splashHandler.removeCallbacks(loadingTick); loadingStrip.stop()
             }.start()
         }
@@ -636,7 +690,18 @@ class PlayerActivity : Activity() {
      */
     private fun updateLoadingPanel() {
         if (!::loadingPanel.isInitialized) return
+        if (askingSince > 0) {
+            loadingPanel.visibility = View.VISIBLE; loadingStrip.travel(); loadingFormat.visibility = View.GONE
+            val seconds = (android.os.SystemClock.elapsedRealtime() - askingSince) / 1000
+            loadingLine.text = getString(R.string.tc_quality_asking) + if (seconds >= 3) "  $seconds s" else ""
+            return
+        }
         val exo = player
+        if (fromCard && exo == null && previewPrep == null && InAppPlaybackSession.error == null) {
+            loadingPanel.visibility = View.VISIBLE; loadingStrip.travel(); loadingFormat.visibility = View.GONE
+            loadingLine.text = intent.getStringExtra("opening_line").orEmpty().takeIf { it.isNotBlank() && it != PlaybackStatus.preparing() } ?: PlaybackStatus.line()
+            return
+        }
         // Only while a link starts: a seek or a rebuffer later shows the pulsing logo alone.
         if (previewPrep != null || exo == null || InAppPlaybackSession.error != null || !streamStarting) { loadingPanel.visibility = View.GONE; loadingStrip.stop(); return }
         loadingPanel.visibility = View.VISIBLE
@@ -651,10 +716,10 @@ class PlayerActivity : Activity() {
         } else if (ahead > 0) {
             val percent = (ahead * 100 / target).coerceIn(1, 99).toInt()
             loadingStrip.fill(percent)
-            loadingLine.text = getString(if (everReady) R.string.t_status_buffering else R.string.t_status_first_data) + "  $percent%"
+            loadingLine.text = (if (everReady) getString(R.string.t_status_buffering) else PlaybackStatus.preparing().removeSuffix("…")) + "  $percent%"
         } else {
             loadingStrip.travel()
-            loadingLine.text = PlaybackStatus.stage ?: getString(if (everReady) R.string.t_status_buffering else R.string.t_loading)
+            loadingLine.text = if (everReady) getString(R.string.t_status_buffering) else PlaybackStatus.line()
         }
         // A Usenet release's format on its own line under the status, once it is open ("7z 🔒 · 29 parts").
         val format = PlaybackStatus.format
@@ -662,7 +727,8 @@ class PlayerActivity : Activity() {
     }
 
     private fun updateSplash() {
-        if (previewPrep != null) return                                   // previews are being made on the splash
+        if (previewPrep != null || askingSince > 0) return                // previews are being made, or TorBox is asked, on the splash
+        if (fromCard && player == null && !everReady && InAppPlaybackSession.error == null) return      // about to start
         val state = player?.playbackState
         if (state == Player.STATE_READY) {
             if (!everReady) UsenetStartTimes.firstPicture()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
@@ -927,7 +993,7 @@ class PlayerActivity : Activity() {
             loadSplashImage(address, LogoCleanup::clean) {
                 // The pulsing logo alone, as for films: the name stays only for a channel without one.
                 splashLogo.setImageBitmap(it); splashLogo.visibility = View.VISIBLE; splashTitle.visibility = View.GONE
-                pauseLogoArt.setImageBitmap(withShadow(it)); updatePauseLogo(); updateControls()
+                showPauseLogo(it)
             }
         }
     }
@@ -1113,21 +1179,28 @@ class PlayerActivity : Activity() {
             view.findViewById<View>(androidx.media3.ui.R.id.exo_duration)?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
             view.findViewById<View>(R.id.pov_live_label)?.let { if (it.visibility != View.VISIBLE) it.visibility = View.VISIBLE }
         }
-        view.findViewById<PlayerBadgeRow>(R.id.pov_media_badges)?.show(PlayerMediaBadges.from(PlayerMediaFacts.from(
-            InAppPlaybackSession.mediaName, InAppPlaybackSession.mediaSize, playingFormat(C.TRACK_TYPE_VIDEO), playingFormat(C.TRACK_TYPE_AUDIO))) +
+        view.findViewById<PlayerBadgeRow>(R.id.pov_media_badges)?.show(mediaBadges(playingFormat(C.TRACK_TYPE_VIDEO), playingFormat(C.TRACK_TYPE_AUDIO)) +
             listOfNotNull(PlayerBadge("USENET", PlayerBadgeKind.USENET).takeIf { usenet },
                 // A link from one of the viewer's IPTV sources: its badge sits with the others, not with the logos.
                 // IPTV: the source's own name in its badge ("IPTV · uncrustable"), for viewers with several sources.
                 PlayerBadge(iptvBadge, PlayerBadgeKind.IPTV).takeIf { intent.getBooleanExtra("iptv", false) },
                 PlayerBadge("TORBOX USENET", PlayerBadgeKind.USENET).takeIf { torboxUsenet },
-                PlayerBadge("DEEPBRID USENET", PlayerBadgeKind.USENET).takeIf { deepbridUsenet }))
+                PlayerBadge("DEEPBRID USENET", PlayerBadgeKind.USENET).takeIf { deepbridUsenet },
+                PlayerBadge("OFFCLOUD USENET", PlayerBadgeKind.USENET).takeIf { InAppPlaybackSession.sourceAddon?.substringBefore('|') == PlaybackDebrid.OFFCLOUD_USENET }))
         val speed = player?.playbackParameters?.speed ?: 1f
         speedButton.text = getString(R.string.t_speed_x, speedLabel(speed))
         (speedButton as? PlayerActionButton)?.phoneText = speedLabel(speed).takeIf { speed != 1f }
+        updateQuality()
         controls.refreshPlaybackState()
     }
 
     /** The format playing for [type]: ExoPlayer's decoder input, or (mpv) the selected track's. */
+    /** A converted video is described by what plays: the file's name and size are the original's (4K, Dolby Vision, 87 GB). */
+    private fun mediaBadges(video: androidx.media3.common.Format?, audio: androidx.media3.common.Format?): List<PlayerBadge> =
+        if (InAppPlaybackSession.quality == 0) PlayerMediaBadges.from(PlayerMediaFacts.from(InAppPlaybackSession.mediaName, InAppPlaybackSession.mediaSize, video, audio))
+        else PlayerMediaBadges.from(PlayerMediaFacts.from("", null, video, audio)) +
+            PlayerBadge(getString(R.string.tc_transcoded).uppercase(), PlayerBadgeKind.SOURCE)
+
     /** What the Info sheet shows for the video playing now. */
     private fun streamInfo(): PlayerStreamInfo {
         val video = playingFormat(C.TRACK_TYPE_VIDEO)
@@ -1140,7 +1213,7 @@ class PlayerActivity : Activity() {
             .map(PlaybackDebrid::describe) + listOfNotNull(InAppPlaybackSession.debridService?.let(PlaybackDebrid::describe))
         val source = PlayerStreamInfo.sourceLabel(names).ifBlank { intent.getStringExtra("source_name").orEmpty() }
         return PlayerStreamInfo(source = source, engine = if (InAppPlaybackSession.usingMpv) "mpv" else "ExoPlayer",
-            fileName = InAppPlaybackSession.mediaName, sizeBytes = InAppPlaybackSession.mediaSize, video = video, audio = audio,
+            fileName = InAppPlaybackSession.mediaName, sizeBytes = InAppPlaybackSession.mediaSize.takeIf { InAppPlaybackSession.quality == 0 }, video = video, audio = audio,
             subtitle = subtitle, subtitleAdded = drawn != null || subtitle?.id.orEmpty().startsWith("pov-sub:") || subtitle?.id.orEmpty().contains(":pov-sub:"),
             durationMs = player?.duration ?: C.TIME_UNSET, videoDecoder = InAppPlaybackSession.videoDecoder, audioDecoder = InAppPlaybackSession.audioDecoder)
     }
@@ -1183,6 +1256,12 @@ class PlayerActivity : Activity() {
     private fun showPlaybackFailure(error: PlaybackException) {
         if (stopped || isFinishing || isDestroyed) return
         observedError = error
+        // The converted video failed: the file itself is still there, so it plays on from the same spot.
+        if (InAppPlaybackSession.quality > 0) {
+            DiagLog.i("PovQuality", "${InAppPlaybackSession.quality}p failed (${error.errorCodeName}); back to the original")
+            Toast.makeText(this, getString(R.string.tc_quality_failed), Toast.LENGTH_LONG).show()
+            playOriginal(); return
+        }
         if (cachedLinkAttempt) {
             cachedLinkAttempt = false; setResult(RESULT_FIRST_USER, Intent().putExtra("cached_identity", intent.getStringExtra("identity"))); InAppPlaybackSession.stop(); finish(); return
         }
@@ -1563,6 +1642,123 @@ class PlayerActivity : Activity() {
         }
     }
     private val hideSpeedFlash = Runnable { if (!seekPreview.active) seekLabel.visibility = View.GONE }
+
+    /** "TorBox 1080p" picked on the link itself: TorBox is asked first, and the original is never opened. */
+    // [usual]: from Settings, so only a file bigger than [height] is converted and any other just plays.
+    private fun convertThenStart(height: Int, usual: Boolean) {
+        if (InAppPlaybackSession.hasActive()) { InAppPlaybackSession.leaveTorrent(); InAppPlaybackSession.stop() }
+        setSplash(true)
+        splashTitle.text = intent.getStringExtra("title").orEmpty().ifBlank { getString(R.string.t_loading) }
+        view.hideController(); view.useController = false
+        val link = intent.getStringExtra("url").orEmpty(); val app = applicationContext
+        val name = intent.getStringExtra("media_name").orEmpty()
+        val language = AudioPreferences(this).language.takeIf { it.isNotBlank() }
+        val began = android.os.SystemClock.elapsedRealtime()
+        Thread {
+            val api = dev.pov.tv.data.TorBoxApi(dev.pov.tv.data.SecureStore(app))
+            if (usual && !runCatching { api.biggerThan(link, name, height) }.getOrDefault(false)) {
+                runCatching { api.removeConverted() }       // kept for a conversion that isn't needed after all
+                runOnUiThread { if (!isFinishing && !isDestroyed) startOriginal() }
+                return@Thread
+            }
+            runOnUiThread { if (!isFinishing && !isDestroyed) { askingSince = began; updateLoadingPanel() } }
+            val result = runCatching { api.convert(link, height, language) }
+            DiagLog.i("PovQuality", "${height}p from the link: " + result.fold({ "ready after ${android.os.SystemClock.elapsedRealtime() - began} ms · audio ${it.audio + 1} of ${it.audios} (${it.times})" },
+                { "refused (${(it as? dev.pov.tv.data.ApiException)?.errorKey.orEmpty().ifBlank { it.javaClass.simpleName }})" }))
+            if (isFinishing || isDestroyed) { runCatching { api.removeConverted() }; return@Thread }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) { Thread { runCatching { api.removeConverted() } }.start(); return@runOnUiThread }
+                askingSince = 0L
+                intent.removeExtra("start_quality")
+                result.onSuccess { intent.putExtra("url", it.url).putExtra("quality", height).putExtra("quality_of", link); startSession() }
+                    // Not possible (no Pro plan, TorBox busy): the film still plays, as it is.
+                    .onFailure { Toast.makeText(this, uiErrorMessage(it as? Exception ?: Exception(it)) + " " + getString(R.string.tc_plays_original), Toast.LENGTH_LONG).show(); startOriginal() }
+            }
+        }.start()
+    }
+
+    /** The file as it is after all, with its seek previews made first when they are on (as in onCreate). */
+    private fun startOriginal() {
+        if (BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("cached_playback", false) && !intent.getBooleanExtra("single_connection", false)) prepareThenStart()
+        else startSession()
+    }
+
+    /** The link the Quality button was last decided for. */
+    private var qualityCheckedFor = ""
+    private var changingQuality = false
+
+    /** Quality shows only for a file in the viewer's TorBox: TorBox is who converts it. */
+    private fun updateQuality() {
+        val quality = InAppPlaybackSession.quality
+        qualityButton.text = getString(R.string.tc_quality_x, if (quality == 0) getString(R.string.tc_quality_original) else "${quality}p")
+        (qualityButton as? PlayerActionButton)?.phoneText = "${quality}p".takeIf { quality > 0 }
+        val link = InAppPlaybackSession.fileUrl
+        if (link == qualityCheckedFor) return
+        qualityCheckedFor = link
+        qualityButton.visibility = View.GONE
+        if (InAppPlaybackSession.debridService != "torbox" || intent.getBooleanExtra("live", false) || link.isEmpty()) return
+        val app = applicationContext
+        Thread {
+            val found = runCatching { dev.pov.tv.data.TorBoxApi(dev.pov.tv.data.SecureStore(app)).canConvert(link) }.getOrDefault(false)
+            if (found) runOnUiThread { if (!isDestroyed && qualityCheckedFor == link) qualityButton.visibility = View.VISIBLE }
+        }.start()
+    }
+
+    /** Original, or a smaller picture TorBox makes of it for a slow connection; nothing is ever made larger. */
+    private fun showQuality() {
+        val now = InAppPlaybackSession.quality
+        val width = if (now > 0) InAppPlaybackSession.qualityWidth else playingFormat(C.TRACK_TYPE_VIDEO)?.width?.takeIf { it > 0 } ?: 0
+        val smaller = listOf(1080 to 1920, 720 to 1280, 480 to 854).filter { (_, wide) -> width == 0 || width > wide }.map { it.first }
+        showSheet(getString(R.string.tc_quality), getString(R.string.tc_quality_hint),
+            listOf(PlayerSheetChoice(getString(R.string.tc_quality_original), now == 0) { if (now != 0) playOriginal() }) +
+                smaller.map { height -> PlayerSheetChoice("${height}p (${getString(R.string.tc_transcoded)})", now == height) { if (now != height) playConverted(height, width) } })
+    }
+
+    private fun playConverted(height: Int, width: Int) {
+        if (changingQuality || switching) return
+        val exo = player ?: return
+        val link = InAppPlaybackSession.fileUrl
+        val sounds = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        // Its place among the file's sound tracks; a converted copy holds only one, so there the language alone says it.
+        val track = if (InAppPlaybackSession.quality > 0) -1 else sounds.indexOfFirst { it.isSelected }
+        val language = sounds.firstOrNull { it.isSelected }
+            ?.let { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let { group.getTrackFormat(it).language } }
+        changingQuality = true
+        activeDialog?.dismiss()
+        Toast.makeText(this, getString(R.string.tc_quality_asking), Toast.LENGTH_SHORT).show()
+        val app = applicationContext; val began = android.os.SystemClock.elapsedRealtime()
+        Thread {
+            val result = runCatching { dev.pov.tv.data.TorBoxApi(dev.pov.tv.data.SecureStore(app)).convert(link, height, language, track) }
+            result.onSuccess { DiagLog.i("PovQuality", "${height}p ready after ${android.os.SystemClock.elapsedRealtime() - began} ms · audio ${it.audio + 1} of ${it.audios} (${it.times})") }
+                .onFailure { DiagLog.i("PovQuality", "${height}p refused: ${(it as? dev.pov.tv.data.ApiException)?.errorKey.orEmpty().ifBlank { it.javaClass.simpleName }}") }
+            runOnUiThread {
+                changingQuality = false
+                // The viewer left, or picked another link meanwhile: the torrent added for this isn't needed.
+                if (isFinishing || isDestroyed || InAppPlaybackSession.fileUrl != link) {
+                    if (InAppPlaybackSession.quality == 0) Thread { runCatching { dev.pov.tv.data.TorBoxApi(dev.pov.tv.data.SecureStore(app)).removeConverted() } }.start()
+                    return@runOnUiThread
+                }
+                result.onSuccess { startQuality(it.url, height, link, width) }
+                    .onFailure { Toast.makeText(this, uiErrorMessage(it as? Exception ?: Exception(it)), Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
+    private fun playOriginal() { activeDialog?.dismiss(); startQuality(InAppPlaybackSession.fileUrl, 0, "", 0) }
+
+    /** The same video from [url] in this player, at the same spot. */
+    private fun startQuality(url: String, height: Int, original: String, width: Int) {
+        val next = InAppPlaybackSession.currentIntent(this) ?: return
+        next.removeExtra("reuse_session")
+        next.putExtra("url", url).putExtra("quality", height).putExtra("quality_of", original).putExtra("quality_width", width)
+        observedError = null
+        streamStarting = true; p2pStart = null
+        if (!InAppPlaybackSession.start(this, next)) { Toast.makeText(this, getString(R.string.t_this_link_did_not_return_a), Toast.LENGTH_LONG).show(); return }
+        setIntent(next)
+        InAppPlaybackSession.attachPlayerView(view)
+        armStartTimeout()
+        updateControls()
+    }
 
     private var screenFit = PlayerScreenFit.FIT
 
@@ -2259,6 +2455,8 @@ class PlayerActivity : Activity() {
         val cover = View(this).apply { setBackgroundColor(Color.BLACK); isFocusable = false; isClickable = false }
         (window.decorView as android.view.ViewGroup).addView(cover, android.view.ViewGroup.LayoutParams(-1, -1))
         curtain = cover
+        // The opening card is on screen: no black in between (the cover is still used to close).
+        if (fromCard) { cover.alpha = 0f; cover.visibility = View.GONE; return }
         view.scaleX = 0.96f; view.scaleY = 0.96f
         cover.post {
             view.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
@@ -2361,6 +2559,7 @@ class PlayerActivity : Activity() {
         private const val SEEKR_LOOKUP_MS = 3_000L
         private const val PAUSE_INFO_MS = 700L
         /** How long the seek preview stays after the key or finger is released, before the video jumps there. */
+        private const val SPLASH_FADE_MS = 260L
         private const val SEEK_LINGER_MS = 1_000L
         private const val CARD_FADE_MS = 200L
         private val SPEED_CYCLE = listOf(1f, 1.25f, 1.5f, 1.75f, 2f)

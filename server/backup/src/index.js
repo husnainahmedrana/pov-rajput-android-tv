@@ -376,7 +376,7 @@ async function createLink(request, env) {
   const body = await readBody(request).catch(() => ({}));
   const id = randomToken(16);
   const tvkey = String(body.key || "");
-  const mode = ["", "addon", "vpn"].includes(body.mode) ? body.mode : "";
+  const mode = ["", "addon", "vpn", "hoster"].includes(body.mode) ? body.mode : "";
   if (!/^[A-Za-z0-9_-]{86,88}$/.test(tvkey)) {
     await env.DB.prepare("INSERT INTO links (id, payload, expires) VALUES (?, '', ?)").bind(id, Date.now() + LINK_TTL).run();
     return json({ id, expires_in: LINK_TTL / 1000 });
@@ -643,6 +643,10 @@ button:disabled{opacity:.5}
 <div class="hint">Copy it from the add-on's setup page ("Copy install URL" or "Copy manifest").</div>
 <label for="n">Name (optional)</label><input id="n" maxlength="60" placeholder="Leave empty to use the add-on's own name">
 </div>
+<div id="hoster" hidden>
+<label for="hl">Hoster links</label><textarea id="hl" rows="8" maxlength="16000" placeholder="https://…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+<div class="hint">For a RAR in parts, paste the links to all parts, one per line. The order doesn't matter.</div>
+</div>
 <div id="vpn" hidden>
 <label for="cf">WireGuard config file</label><input id="cf" type="file" accept=".conf,text/plain">
 <label for="c">Or paste it</label><textarea id="c" rows="9" maxlength="16000" placeholder="[Interface]&#10;PrivateKey = …&#10;&#10;[Peer]&#10;…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
@@ -665,6 +669,16 @@ const mode = new URLSearchParams(location.search).get("m");
 const addonMode = mode === "addon";
 // ?m=vpn: the TV is setting up its VPN for P2P, so the page takes a WireGuard config.
 const vpnMode = mode === "vpn";
+// ?m=hoster: the TV is waiting for file-hoster links to play.
+const hosterMode = mode === "hoster";
+if (hosterMode) {
+  document.title = "Play a link on your TV";
+  document.getElementById("h").textContent = "Play a hoster link on your TV";
+  document.getElementById("i").textContent = "Paste a video or RAR link from a file hoster. It is encrypted on this phone for your TV only.";
+  document.getElementById("signin").remove();
+  document.getElementById("hoster").hidden = false;
+  document.getElementById("hl").required = true;
+}
 if (vpnMode) {
   document.title = "VPN config for your TV";
   document.getElementById("h").textContent = "Send a VPN config to your TV";
@@ -708,6 +722,10 @@ document.getElementById("f").addEventListener("submit", async (event) => {
       const conf = document.getElementById("c").value.trim();
       if (!/\\[Interface\\]/i.test(conf) || !/\\[Peer\\]/i.test(conf)) throw new Error("That isn't a WireGuard config: it needs [Interface] and [Peer].");
       message = { conf };
+    } else if (hosterMode) {
+      const links = document.getElementById("hl").value.match(/https?:\\/\\/[^\\s|"'<>]+/gi);
+      if (!links) throw new Error("Paste a link that starts with https://");
+      message = { links: links.join("\\n") };
     } else if (addonMode) {
       const link = document.getElementById("u").value.trim();
       if (!/^(https?|stremio):\\/\\/\\S+$/i.test(link)) throw new Error("Paste a link that starts with https:// or stremio://");
@@ -720,7 +738,7 @@ document.getElementById("f").addEventListener("submit", async (event) => {
       body: JSON.stringify({ payload: b64u(pub) + "." + b64u(iv) + "." + b64u(sealed) }) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Could not reach the TV.");
-    if (!addonMode && !vpnMode) document.getElementById("p").value = "";
+    if (!addonMode && !vpnMode && !hosterMode) document.getElementById("p").value = "";
     if (vpnMode) document.getElementById("c").value = "";
     say("Sent. Look at your TV.", "ok");
   } catch (error) { say(error.message || String(error), "bad"); button.disabled = false; }

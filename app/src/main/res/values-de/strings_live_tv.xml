@@ -115,7 +115,7 @@
     <string name="iptv_library_subtitle">Filme und Serien aus dieser IPTV-Quelle</string>
     <string name="iptv_all_categories">Alle Kategorien</string>
     <string name="iptv_library_empty">Hier ist noch nichts. Versuche eine andere Kategorie.</string>
-    <string name="iptv_library_off">Schalte diese Quelle und IPTV-Quellen (Einstellungen → Quellen → Linkarten) ein, um ihre Filme und Serien zu durchsuchen.</string>
+    <string name="iptv_library_off">Schalte diese Quelle und IPTV-Quellen (Einstellungen → Quellen → Angezeigte Links) ein, um ihre Filme und Serien zu durchsuchen.</string>
     <string name="iptv_import">Importieren</string>
     <string name="iptv_import_live">Live-Sender</string>
     <string name="iptv_import_vod">Filme und Serien</string>

@@ -53,4 +53,20 @@ class NativeTrailerSourceTest {
         assertEquals(NativeTrailerSource.CLIENTS[0].userAgent, source.userAgent)
         assertEquals("https://rr1.googlevideo.com/a", source.audio?.url)
     }
+
+    @Test fun `YouTube's playlist is kept with the file, or used alone, and only from its own host`() {
+        fun answer(address: String, formats: String) = payload(formats = formats).apply { getJSONObject("streamingData").put("hlsManifestUrl", address) }
+        val good = "https://manifest.googlevideo.com/api/manifest/hls_variant/x"
+        val both = NativeTrailerSource.parse(answer(good, format(720)))!!
+        assertEquals(good, both.playlist); assertTrue(both.length > 0)
+        assertEquals(good, NativeTrailerSource.parse(answer(good, ""))!!.playlist)
+        assertNull(NativeTrailerSource.parse(answer("https://googlevideo.com.evil.example/x", "")))
+    }
+
+    @Test fun `only the bot question counts as one`() {
+        fun answer(status: String, reason: String) = JSONObject().put("playabilityStatus", JSONObject().put("status", status).put("reason", reason))
+        assertTrue(NativeTrailerSource.botCheck(answer("LOGIN_REQUIRED", "Sign in to confirm you\u2019re not a bot")))
+        assertFalse(NativeTrailerSource.botCheck(answer("LOGIN_REQUIRED", "Sign in to confirm your age")))
+        assertFalse(NativeTrailerSource.botCheck(answer("OK", "")))
+    }
 }

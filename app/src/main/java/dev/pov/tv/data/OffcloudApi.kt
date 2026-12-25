@@ -15,7 +15,9 @@ class OffcloudApi internal constructor(
     private val account: OffcloudAccount,
     private val transport: (String, String, JSONObject?, String) -> String = ::offcloudRequest,
     private val now: () -> Long = System::nanoTime,
-    private val pause: (Long) -> Unit = Thread::sleep
+    private val pause: (Long) -> Unit = Thread::sleep,
+    /** A form post with a file part (an NZB). */
+    private val upload: (String, Map<String, String>, Map<String, String>, Map<String, Pair<String, ByteArray>>) -> JSONObject = Net::multipart
 ) {
     constructor(store: SecureStore) : this(object : OffcloudAccount {
         override fun key() = store.get("offcloud.key")
@@ -102,6 +104,91 @@ class OffcloudApi internal constructor(
         }
     }
 
+    /** The transfer started for this indexer link or NZB, if any (no request). */
+    fun nzbTransfer(link: String, release: String?): String? = synchronized(lock) {
+        val transfers = account.transfers()
+        transfers.optString("link-$link").ifEmpty { release?.let { transfers.optString("nzb-$it") }.orEmpty() }.takeIf(REQUEST_ID::matches)
+    }
+
+    /** Whether this device ever uploaded an NZB (nothing to look up otherwise). */
+    fun hasNzbTransfers(): Boolean = synchronized(lock) { account.transfers().keys().asSequence().any { it.startsWith("nzb-") } }
+
+    private fun finishedFiles(key: String, id: String, state: JSONObject, name: String): List<OffcloudFile> =
+        try { parseFiles(call("cloud/explore/$id", key, null, "GET")) } catch (error: Exception) {
+            // A single file may have no list: its own link is in the status then.
+            val url = state.optString("url")
+            if (!url.startsWith("https://")) throw error
+            listOf(OffcloudFile(0, state.optString("fileName").ifBlank { name }, state.optLong("fileSize", 0), url))
+        }
+
+    /** The files of a release uploaded before that is ready, without its NZB; null when it isn't (or can't be told). */
+    fun readyFiles(link: String, name: String): List<OffcloudFile>? {
+        val id = nzbTransfer(link, null) ?: return null
+        val key = credential()
+        return try {
+            val response = call("cloud/status", key, JSONObject().put("requestId", id)) as? JSONObject ?: return null
+            val state = response.optJSONObject("status") ?: response
+            if (!state.optString("status").equals("downloaded", ignoreCase = true)) null else finishedFiles(key, id, state, name)
+        } catch (_: Exception) { null }
+    }
+
+    /** Whether the transfer is still in the viewer's cloud and finished. */
+    fun transferReady(id: String): Boolean {
+        val response = call("cloud/status", credential(), JSONObject().put("requestId", id)) as? JSONObject ?: return false
+        return (response.optJSONObject("status") ?: response).optString("status").equals("downloaded", ignoreCase = true)
+    }
+
+    /**
+     * Uploads an NZB file (the bytes, never the indexer's link: it holds the viewer's key, and indexers don't like
+     * a second address using it) and waits until Offcloud has the release, then gives its files. Offcloud can't say
+     * beforehand whether it has one. [release] names it across downloads: a transfer started before is used again.
+     */
+    fun nzbFiles(nzb: ByteArray, name: String, release: String, link: String, waitMs: Long, sending: () -> Unit, waiting: (Long) -> Unit): List<OffcloudFile> {
+        require(nzb.isNotEmpty() && nzb.size <= 24 * 1024 * 1024) { "Invalid NZB." }
+        val key = credential(); val slot = "nzb-$release"
+        fun forget(id: String) = synchronized(lock) {
+            if (account.key() == key && account.transfers().optString(slot) == id) account.save(key, account.transfers().apply { remove(slot) }) }
+        fun statusOf(id: String): JSONObject {
+            val response = call("cloud/status", key, JSONObject().put("requestId", id)) as? JSONObject
+                ?: throw IllegalStateException(L10n.tr(R.string.t_offcloud_returned_an_unreadable_status, "Offcloud returned an unreadable status."))
+            return response.optJSONObject("status") ?: response
+        }
+        fun failed(state: JSONObject) = state.optString("status").lowercase(Locale.ROOT) in setOf("error", "canceled", "cancelled", "failed")
+        val requestId = synchronized(transferLock) {
+            checkCurrent(key)
+            val before = synchronized(lock) { account.transfers().optString(slot) }.takeIf(REQUEST_ID::matches)
+            // One that failed or was deleted from the cloud is uploaded again; a connection problem is not a reason to.
+            val usable = before != null && try { !failed(statusOf(before)) } catch (error: ApiException) { if (error.code in listOf(400, 404, 410)) false else throw error }
+                catch (_: IllegalStateException) { false }
+            if (usable) before!! else {
+                before?.let(::forget)
+                sending()
+                val created = checked(upload("https://offcloud.com/api/cloud", emptyMap(), mapOf("Authorization" to "Bearer $key"),
+                    mapOf("file" to ("${name.take(150)}.nzb" to nzb)))) as JSONObject
+                val id = created.optString("requestId")
+                check(REQUEST_ID.matches(id)) { L10n.tr(R.string.t_offcloud_did_not_return_a_transfer, "Offcloud did not return a transfer.") }
+                synchronized(lock) { if (account.key() == key) account.save(key, account.transfers().put(slot, id)) }
+                id
+            }
+        }
+        // The indexer link (as a digest) finds the transfer again later, when the NZB is no longer on this device.
+        synchronized(lock) { if (account.key() == key) account.save(key, account.transfers().put("link-$link", requestId)) }
+        val started = now()
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("cancelled")
+            checkCurrent(key)
+            val state = statusOf(requestId)
+            if (state.optString("status").lowercase(Locale.ROOT) == "downloaded") {
+                return finishedFiles(key, requestId, state, name)
+            }
+            if (failed(state)) { forget(requestId); throw IllegalStateException(L10n.tr(R.string.tc_offcloud_couldnt_get_this_release_choose_another_link, "Offcloud couldn't get this release. Choose another link.")) }
+            val passed = (now() - started) / 1_000_000
+            if (passed > waitMs) throw IllegalStateException(L10n.tr(R.string.tc_offcloud_is_still_getting_this_release_play_it, "Offcloud is still getting this release. Play it with Offcloud again later and it carries on from there."))
+            waiting(passed)
+            pause(2_000)
+        }
+    }
+
     fun prepare(source: SourceItem, identity: PlaybackIdentity): PreparedSource.OffcloudFiles {
         val hash = source.infoHash.lowercase(Locale.ROOT)
         require(Regex("[a-f0-9]{40}").matches(hash)) { "This source has no valid torrent hash." }
@@ -172,6 +259,10 @@ class OffcloudApi internal constructor(
         val result = try { JSONTokener(transport(path, key, fields, method)).nextValue() }
         catch (error: ApiException) { throw error }
         catch (_: Exception) { throw IllegalStateException(L10n.tr(R.string.t_offcloud_returned_an_unreadable_response, "Offcloud returned an unreadable response.")) }
+        return checked(result)
+    }
+
+    private fun checked(result: Any): Any {
         if (result is JSONObject) {
             if (result.has("error") && result.opt("error") != false && !result.isNull("error") && result.optString("error").isNotBlank()) {
                 throw IllegalStateException(L10n.tr(R.string.t_offcloud_could_not_complete_the_request, "Offcloud could not complete the request. Check your API key, account, and selected download."))

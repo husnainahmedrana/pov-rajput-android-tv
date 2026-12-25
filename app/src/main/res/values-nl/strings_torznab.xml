@@ -34,8 +34,6 @@
     <string name="tz_prowlarr_synced">Prowlarr: %1$s toegevoegd, %2$s verwijderd</string>
     <string name="tz_prowlarr_up_to_date">Prowlarr: al bijgewerkt</string>
     <string name="tz_prowlarr_no_answer">Prowlarr gaf geen antwoord. Controleer of het draait.</string>
-    <string name="tz_download_on_debridlink">Dit op Debrid-Link downloaden? Het blijft in je seedbox en wordt geseed volgens je Debrid-Link-instellingen; speel het hier opnieuw af als het klaar is.</string>
-    <string name="tz_added_to_debridlink">Toegevoegd aan Debrid-Link. Speel het opnieuw af als het downloaden klaar is.</string>
     <string name="tz_torrent_file_gone">De .torrent van deze link staat niet meer op dit apparaat. Zoek opnieuw en kies hem nog eens.</string>
     <string name="tz_debridlink_refused">Debrid-Link heeft deze torrent niet aangenomen.</string>
 </resources>
