@@ -151,7 +151,7 @@ internal class TvFocusController(
         return null
     }
     /**
-     * ▲/▼ from a shelf's card to the first card of the next shelf, found by looking only at what stands beside the shelf
+     * ▲/▼ from a shelf's card to the next shelf: the card it was left on ([placeIn]), else its first. Found by looking only at what stands beside the shelf
      * ([next] and [select] walk the whole page three times). False when it isn't that simple: [move] decides then.
      */
     fun stepShelf(direction: Int): Boolean {
@@ -171,13 +171,16 @@ internal class TvFocusController(
         }
         // Shelf to shelf only: buttons, grids and the page's ends keep the full rules.
         val row = shelfOf(found ?: return false) ?: return false
-        val target = edgeLeaf(row, first = true)?.takeIf { it.parent === row } ?: return false
+        val target = placeIn(row) ?: edgeLeaf(row, first = true)?.takeIf { it.parent === row } ?: return false
         if (!target.requestFocus()) return false
         lastKey = key(target); lastOccurrence = 0
         // Which copy of a card shown on several shelves this is needs the whole page: once the move is over.
         body.postDelayed({ if (target.isFocused) { lastKey = key(target); lastOccurrence = occurrenceOf(target, lastKey) } }, 700)
         return true
     }
+    /** The card [row] was last left on, while it is still there; null for a shelf not visited yet or filled anew since. */
+    fun placeIn(row: ViewGroup): View? = (row.getTag(R.id.pov_row_place) as? View)
+        ?.takeIf { it.parent === row && it.visibility == View.VISIBLE && it.isFocusable && it.isEnabled }
     /** The row of a sideways shelf [card] stands in directly, or null. */
     private fun shelfOf(card: View): LinearLayout? = (card.parent as? LinearLayout)
         ?.takeIf { it.orientation == LinearLayout.HORIZONTAL && it.parent is android.widget.HorizontalScrollView }

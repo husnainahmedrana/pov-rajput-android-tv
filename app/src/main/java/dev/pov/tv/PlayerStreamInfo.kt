@@ -73,7 +73,7 @@ internal data class PlayerStreamInfo(
 
         private val KNOWN_NAMES = mapOf("usenet" to "Usenet", "althub" to "AltHUB", "nzbgeek" to "NZBgeek", "nzbfinder" to "NZBFinder",
             "drunkenslug" to "DrunkenSlug", "nzbplanet" to "NZBPlanet", "dognzb" to "DOGnzb", "torbox" to "TorBox", "easynews" to "Easynews",
-            "newshosting" to "Newshosting", "eweka" to "Eweka", "frugal" to "Frugal", "usenetexpress" to "UsenetExpress", "p2p" to "P2P")
+            "newshosting" to "Newshosting", "eweka" to "Eweka", "frugal" to "Frugal", "usenetexpress" to "UsenetExpress", "nzbrage" to "NZBRage", "p2p" to "P2P")
 
         /**
          * The source line from the names behind the link ("usenet", "newshosting,althub", "Torrentio"): commas split into

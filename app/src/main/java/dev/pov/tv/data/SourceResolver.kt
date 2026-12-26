@@ -34,6 +34,8 @@ class SourceResolver internal constructor(
     private val givenKinds: (SourceProvider) -> Set<String> = { emptySet() },
     /** Turns a file-hoster link into the video's own address; null when no connected service can. */
     private val hoster: () -> ((String) -> String)? = { null },
+    /** Torrents Torrentio marks as cached, per service that can't say itself ([TorrentioHints]); empty while that is off. */
+    private val cacheHints: (PlaybackIdentity, List<String>) -> Map<String, java.util.concurrent.Future<Set<String>>> = { _, _ -> emptyMap() },
 ) {
     class IndexerSearch(val id: String, val name: String,
                         /**
@@ -70,7 +72,8 @@ class SourceResolver internal constructor(
         p2p = { if (P2p.enabled(store) && SourceKinds.enabled(store, SourceKinds.DEBRID)) { source, identity -> P2pEngine.prepare(source, identity, P2p.cacheMb(store)) } else null },
         order = { SourceOrder.plan(store) },
         givenKinds = { provider -> SourceKindsStore(store.applicationContext()).given(provider.id).ifEmpty { SourceOrder.known(provider.address, provider.name) } },
-        hoster = { if (SourceKinds.enabled(store, SourceKinds.DEBRID) && HosterLinks.ready(store)) { link -> HosterLinks.open(store, listOf(link)) {}.url } else null })
+        hoster = { if (SourceKinds.enabled(store, SourceKinds.DEBRID) && HosterLinks.ready(store)) { link -> HosterLinks.open(store, listOf(link)) {}.url } else null },
+        cacheHints = { identity, services -> TorrentioHints.ask(store, identity, services) })
     fun sources(identity: PlaybackIdentity): List<SourceItem> = search(identity).items
 
     internal data class SearchResult(val items: List<SourceItem>, val unavailableProviders: List<String>, val lateProviders: List<String> = emptyList(),
@@ -149,6 +152,18 @@ class SourceResolver internal constructor(
         val failedServices = mutableSetOf<String>()
         val checked = mutableSetOf<String>()
         val started = System.nanoTime()
+        val hintTasks = cacheHints(identity, services)
+        fun hinted(service: String): Set<String> = hintTasks[service]?.takeIf { it.isDone }?.let { task -> runCatching { task.get() }.getOrNull() }.orEmpty()
+        /** Before the search says it is done: the marks still on their way, for a moment, when there are torrents to mark. */
+        fun awaitHints() {
+            if (hintTasks.isEmpty() || answers.none { found -> found.orEmpty().any { it.infoHash.isNotBlank() && it.directUrl.isBlank() } }) return
+            hintTasks.values.forEach { task ->
+                val left = TorrentioHints.WAIT_MS - (System.nanoTime() - started) / 1_000_000
+                try { if (left > 0) task.get(left, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                catch (_: java.util.concurrent.TimeoutException) {}
+                catch (_: java.util.concurrent.ExecutionException) {}
+            }
+        }
         var stoppedEarly = false
         // The searches in turns. In the viewer's order: each kind's together, the next kind only when the ones before
         // fall short. Otherwise all at once.
@@ -164,7 +179,9 @@ class SourceResolver internal constructor(
         fun results(waiting: Boolean = false): List<SourceItem> = deduplicate(answers.flatMapIndexed { index, found -> found.orEmpty().filter { waits(index, it) == waiting } }).map { source ->
             val on = services.filter { source.infoHash in cachedOn.getValue(it) }
             val unavailable = if (source.infoHash.isNotBlank()) failedServices.map { L10n.tr(R.string.t_x_cache_unavailable, "%1\$s cache unavailable", DebridServices.name(it)) } else emptyList()
-            source.copy(cached = on.isNotEmpty(), cachedServices = on,
+            val likely = if (hintTasks.isEmpty() || source.infoHash.isBlank() || source.directUrl.isNotBlank()) emptyList()
+                else services.filter { it !in on && source.infoHash in hinted(it) }
+            source.copy(cached = on.isNotEmpty(), cachedServices = on, likelyCached = likely,
                 detail = (listOf(source.detail) + unavailable).filter { it.isNotBlank() }.joinToString(" · "))
         }.sortedByDescending { it.cached }
         val pending = turns[0].toMutableSet()
@@ -282,6 +299,7 @@ class SourceResolver internal constructor(
                 if (fresh.isNotEmpty()) checkCaches(services, fresh).forEach { result ->
                     cachedOn[result.service]?.addAll(result.hashes); if (result.failed) failedServices += result.service
                 }
+                if (pending.isEmpty()) awaitHints()
                 val stop = progress?.invoke(SearchProgress(results(), answered(), asked(),
                     pending.sorted().map { names[it] }.distinct(), failures.toList(),
                     // Not finished while another turn is still to come because too little was found.
@@ -555,7 +573,7 @@ class SourceResolver internal constructor(
         for (service in order) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_cancelled, "Source preparation cancelled."))
             // About to download there: no try first, it would add the torrent twice.
-            if (service == "debridlink" && source.downloadService == service) continue
+            if (service in LinkDebrids.CHECK_ON_PLAY && source.downloadService == service) continue
             if (service in LinkDebrids.CHECK_ON_PLAY) {
                 // Ranked above a service that has the link: one try here, and any miss, pause or error moves on to that
                 // service, so putting Real-Debrid first never costs the play.
@@ -600,9 +618,9 @@ class SourceResolver internal constructor(
     }
 
     private fun prepareWith(service: String, source: SourceItem, identity: PlaybackIdentity, waiting: ((String, Int) -> Unit)? = null): PreparedSource = when (service) {
-        "offcloud" -> checkNotNull(offcloud()) { L10n.tr(R.string.t_connect_offcloud_in_settings_first, "Connect Offcloud in Settings first.") }.prepare(source, identity)
+        "offcloud" -> checkNotNull(offcloud()) { L10n.tr(R.string.t_connect_offcloud_in_settings_first, "Connect Offcloud in Settings first.") }.prepare(source, identity, waiting)
         "torbox" -> prepareTorBox(source, identity, waiting)
-        "debridlink" -> if (waiting != null && !source.cached) checkNotNull(links).downloadOnDebridLink(source, identity, waiting)
+        in LinkDebrids.WAITS -> if (waiting != null && !source.cached) checkNotNull(links).download(service, source, identity, waiting)
             else checkNotNull(links).prepare(service, source, identity)
                 ?: throw IllegalStateException(L10n.tr(R.string.t_this_link_is_no_longer_cached, "This link is no longer cached on %1\$s. Refresh sources.", DebridServices.name(service)))
         else -> checkNotNull(links).prepare(service, source, identity)
@@ -614,20 +632,22 @@ class SourceResolver internal constructor(
 
     /**
      * Tries up to [LinkDebrids.CHECK_LIMIT] links in order on the check-on-play services and returns the first
-     * one that turns out to be cached, or null. [progress] reports each attempt as (number, total, service).
+     * one that turns out to be cached, or null. [only] tries them on that service alone (its logo chosen on the links
+     * page). [progress] reports each attempt as (number, total, service).
      */
-    fun prepareFirstCached(candidates: List<SourceItem>, identity: PlaybackIdentity,
+    fun prepareFirstCached(candidates: List<SourceItem>, identity: PlaybackIdentity, only: String? = null,
                            progress: (Int, Int, String) -> Unit = { _, _, _ -> }): PreparedSource.Links? {
         validateIdentity(identity)
-        val services = checkOnPlayServices()
+        val services = checkOnPlayServices().filter { only == null || it == only }
         if (services.isEmpty()) return null
         val api = checkNotNull(links)
         val tries = candidates.filter { HASH.matches(it.infoHash.lowercase(Locale.ROOT)) &&
             !(identity.type == "series" && EpisodeFilename.isExplicitMismatch(it.title, identity.season, identity.episode)) &&
             // Names Real-Debrid's copyright filter refuses would only use up the tries.
             services.any { service -> service != RealDebridFilter.SERVICE || !RealDebridFilter.refused(it) } }
-            .take(LinkDebrids.checkLimit(services))
+            .take(LinkDebrids.CHECK_LIMIT)
         tries.forEachIndexed { index, source ->
+            // Always in the viewer's own order, also when Torrentio marks the link as cached on a later one.
             for (service in services) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_cancelled, "Source preparation cancelled."))
                 if (service == RealDebridFilter.SERVICE && RealDebridFilter.refused(source)) continue
@@ -637,7 +657,11 @@ class SourceResolver internal constructor(
                 val prepared = try { api.prepare(service, source, identity) }
                     catch (error: InterruptedException) { throw error }
                     // A rejected key fails every link the same way; say so instead of trying the rest.
-                    catch (error: ApiException) { if (error.code == 401 || error.code == 403) throw error; unanswered = error.code == 0 || error.code >= 500; null }
+                    catch (error: ApiException) {
+                        // Told to slow down (Debrid-Link locks the account out for an hour): more tries only make it worse.
+                        if (error.code == 401 || error.code == 403 || error.errorKey == "floodDetected") throw error
+                        unanswered = error.code == 0 || error.code >= 500; null
+                    }
                     // Real-Debrid is refusing every add on the account for a while: the other links would only be refused too.
                     catch (error: RealDebridPausedException) { throw error }
                     catch (_: IllegalStateException) { null }

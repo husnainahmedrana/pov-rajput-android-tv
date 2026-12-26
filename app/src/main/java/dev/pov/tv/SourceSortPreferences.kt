@@ -20,7 +20,7 @@ internal class SourceSortPreferences(private val context: Context) {
     private val prefs = context.getSharedPreferences("pov_sources", Context.MODE_PRIVATE)
     var order: SourceSortOrder
         get() = SourceSortOrder(prefs.getBoolean("quality_descending", true), prefs.getBoolean("size_ascending", false),
-            SourceSortOrder.priority(prefs.getString("priority", null)), prefs.getBoolean("library_first", true),
+            SourceSortOrder.priority(prefs.getString("priority", null)), libraryFirst,
             prefs.getBoolean("newest_first", false),
             rules.takeIf { preferredFirst && it.preferActive }?.let { rules ->
                 val ranks = HashMap<String, Int>()
@@ -34,13 +34,14 @@ internal class SourceSortPreferences(private val context: Context) {
             }, prefs.getBoolean("most_grabs_first", false))
         set(value) { prefs.edit().putBoolean("quality_descending", value.qualityDescending).putBoolean("size_ascending", value.sizeAscending)
             .putBoolean("newest_first", value.newestFirst).putBoolean("most_grabs_first", value.mostGrabsFirst).putString("priority", value.priority.joinToString(",")).apply() }
-    /** Links already in a library (AIOStreams, StreamNZB, AltMount) lead everything else, still in this sort order. */
+    // Out of the box only quality (highest first) and size (largest first) sort; the other rules wait to be switched on.
+    /** Links already in a library (AIOStreams, StreamNZB, AltMount) lead everything else, still in this sort order. Off by default. */
     var libraryFirst: Boolean
-        get() = prefs.getBoolean("library_first", true)
+        get() = prefs.getBoolean("library_first", false)
         set(value) { prefs.edit().putBoolean("library_first", value).apply() }
-    /** The Preferred row: the viewer's words, ready-made switches and trusted release groups move matching links up. */
+    /** The Preferred row: the viewer's words, ready-made switches and trusted release groups move matching links up. Until switched by hand, on only once something is set there. */
     var preferredFirst: Boolean
-        get() = prefs.getBoolean("preferred_first", true)
+        get() = if (prefs.contains("preferred_first")) prefs.getBoolean("preferred_first", false) else rules.preferActive
         set(value) { prefs.edit().putBoolean("preferred_first", value).apply() }
     /** The Source row: rank links by where they come from (see [SourceOrigins]). Off by default. */
     var sourceFirst: Boolean
@@ -67,7 +68,7 @@ internal class SourceSortPreferences(private val context: Context) {
         get() = LinkRules.Rules.fromJson(prefs.getString("link_rules", null))
         set(value) { prefs.edit().putString("link_rules", value.toJson()).apply() }
     var languageFirst: Boolean
-        get() = prefs.getBoolean("language_first", true)
+        get() = prefs.getBoolean("language_first", false)
         set(value) { prefs.edit().putBoolean("language_first", value).apply() }
     /** The audio and subtitle languages from Settings, or null when language ranking is off or both are automatic. */
     val languages: SourceLanguageOrder?
@@ -308,8 +309,9 @@ internal class SourceSortPreferences(private val context: Context) {
             }
             render(null)
             return RulesEditor(list, render) {
-                // Back to the default: library, language, then quality (highest first), then size (largest first).
-                preferences.order = SourceSortOrder(); preferences.languageFirst = true; preferences.libraryFirst = true; preferences.preferredFirst = true
+                // Back to the default: quality (highest first), then size (largest first); the rest off (Preferred: on only with words or switches set).
+                preferences.order = SourceSortOrder(); preferences.languageFirst = false; preferences.libraryFirst = false
+                preferences.prefs.edit().remove("preferred_first").apply()
                 preferences.sourceFirst = false; preferences.sourceOrder = emptyList(); onChange()
                 render("way:${SourceSortOrder.LIBRARY}")
             }
@@ -347,7 +349,6 @@ internal class SourceSortPreferences(private val context: Context) {
             created.setOnKeyListener { _, _, event -> HoldToMove.handle(event) }
             created.setOnDismissListener { HoldToMove.drop(); if (modified) changed() }
             created.show()
-            // Back to the default: library, language, then quality (highest first), then size (largest first).
             created.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener { editor.reset() }
             created.window?.setLayout(minOf(dp(720), context.resources.displayMetrics.widthPixels - dp(32)), android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
             list.post { list.findViewWithTag<View>("way:${preferences.order.priority.first()}")?.requestFocus() }

@@ -20,6 +20,10 @@ internal class SkipButtonPreferences(context: Context) {
     var enabled: Boolean
         get() = prefs.getBoolean("buttons", true)
         set(value) { prefs.edit().putBoolean("buttons", value).apply() }
+    /** Settings → Playback → Skip automatically (off by default): the Skip buttons press themselves. */
+    var autoSkip: Boolean
+        get() = prefs.getBoolean("auto_skip", false)
+        set(value) { prefs.edit().putBoolean("auto_skip", value).apply() }
     var autoNext: Boolean
         get() = prefs.getBoolean("auto_next", false)
         set(value) { prefs.edit().putBoolean("auto_next", value).apply() }

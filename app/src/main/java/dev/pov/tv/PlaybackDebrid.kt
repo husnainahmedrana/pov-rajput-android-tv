@@ -75,6 +75,30 @@ internal object PlaybackDebrid {
         "newsdemon" -> R.drawable.pov_newsdemon_logo
         "pureusenet" -> R.drawable.pov_pureusenet_logo
         "vipernews" -> R.drawable.pov_vipernews_logo
+        "cheapnews" -> R.drawable.pov_cheapnews_logo
+        "usenetexpress" -> R.drawable.pov_usenetexpress_logo
+        "newsgroupdirect" -> R.drawable.pov_newsgroupdirect_logo
+        "newsgroupninja" -> R.drawable.pov_newsgroupninja_logo
+        "supernews" -> R.drawable.pov_supernews_logo
+        "sunnyusenet" -> R.drawable.pov_sunnyusenet_logo
+        "xsnews" -> R.drawable.pov_xsnews_logo
+        "thundernews" -> R.drawable.pov_thundernews_logo
+        "astraweb" -> R.drawable.pov_astraweb_logo
+        "fastusenet" -> R.drawable.pov_fastusenet_logo
+        "usenetnow" -> R.drawable.pov_usenetnow_logo
+        "usenetprime" -> R.drawable.pov_usenetprime_logo
+        "easyusenet" -> R.drawable.pov_easyusenet_logo
+        "bulknews" -> R.drawable.pov_bulknews_logo
+        "xlned" -> R.drawable.pov_xlned_logo
+        "123usenet" -> R.drawable.pov_123usenet_logo
+        "hitnews" -> R.drawable.pov_hitnews_logo
+        "nzbrage" -> R.drawable.pov_nzbrage_logo
+        "treasuremaps" -> R.drawable.pov_treasuremaps_logo
+        "nzbstars" -> R.drawable.pov_nzbstars_logo
+        "nzbnoob" -> R.drawable.pov_nzbnoob_logo
+        "nzblife" -> R.drawable.pov_nzblife_logo
+        "gingadaddy" -> R.drawable.pov_gingadaddy_logo
+        "animetosho" -> R.drawable.pov_animetosho_logo
         "prowlarr" -> R.drawable.pov_prowlarr_logo
         "nzbhydra2" -> R.drawable.pov_nzbhydra2_logo
         "nzbgeek" -> R.drawable.pov_nzbgeek_logo
@@ -132,7 +156,8 @@ internal object PlaybackDebrid {
 
     /**
      * A link row's logos: where it plays from (add-on, cache), then, faded, the check-on-play services that would try
-     * it (Real-Debrid only for names its copyright filter takes), then MediaFlow when it will stream through the proxy.
+     * it (Real-Debrid only for names its copyright filter takes; in full colour where it is likely cached), then
+     * MediaFlow when it will stream through the proxy.
      * Returns the logos and the ones drawn faded.
      */
     fun rowLogos(source: SourceItem, checkOnPlay: List<String>, proxy: dev.pov.tv.data.MediaFlowProxy.Settings?): Pair<List<Int>, Set<Int>> =
@@ -147,7 +172,7 @@ internal object PlaybackDebrid {
         val playOn = if (torrent) source.cachedServices.firstOrNull() ?: tryOn.firstOrNull() else null
         // A torrent no connected service would play (a name Real-Debrid refuses, nothing cached) streams nowhere: no MediaFlow logo.
         val proxied = proxy != null && !(torrent && playOn == null) && dev.pov.tv.data.MediaFlowProxy.routes(source, playOn, proxy)
-        return (base + tryOn + listOfNotNull(dev.pov.tv.data.MediaFlowProxy.LOGO.takeIf { proxied })) to tryOn.toSet()
+        return (base + tryOn + listOfNotNull(dev.pov.tv.data.MediaFlowProxy.LOGO.takeIf { proxied })) to tryOn.filter { it !in source.likelyCached }.toSet()
     }
 
     /**

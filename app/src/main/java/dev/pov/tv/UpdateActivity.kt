@@ -85,6 +85,7 @@ class UpdateActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(BACKGROUND)
             clipChildren = false      // the selected button grows past its row; the notes clip themselves (clipToOutline)
+            clipToPadding = false     // …and past the screen's margin, where it was cut off flat
             if (phone) {
                 // Android 15 draws edge to edge: keep the title below the status bar and the buttons above the gesture bar.
                 setPadding(dp(20), dp(20), dp(20), dp(16))

@@ -5,4 +5,19 @@
     <string name="dl_added_x">Añadido a %1$s. Se reproducirá desde allí cuando termine de descargarse.</string>
     <string name="dl_not_taken_x">%1$s no aceptó este torrent.</string>
     <string name="dl_rd_reading">Real-Debrid aún está leyendo este torrent. Elige sus archivos en real-debrid.com para iniciarlo.</string>
+    <string name="dl_torrentio_hints">Primero los probablemente en caché</string>
+    <string name="dl_torrentio_hints_hint">Real-Debrid, AllDebrid y Debrid-Link no pueden decir de antemano qué está en caché. Torrentio puede marcar los probables. Tu clave API de estos servicios se enviará a Torrentio.</string>
+    <string name="dl_likely_cached_x">PROBABLEMENTE EN CACHÉ · %1$s</string>
+    <string name="dl_torrentio_ask">¿Mostrar primero los enlaces probablemente en caché?</string>
+    <string name="dl_private_warning">Algunos trackers privados bloquean cuentas por usar servicios debrid. Consulta antes las reglas de tu tracker.</string>
+    <string name="dl_no_peers_x">%1$s no encontró pares para este torrent, así que no se está descargando. Prueba otro enlace.</string>
+    <string name="dl_failed_x">%1$s no pudo descargar este torrent. Prueba otro enlace.</string>
+    <string name="dl_autoplay_show_links">Mostrar enlaces antes de reproducir</string>
+    <string name="dl_autoplay_show_links_hint">Activado: primero se abre la página de enlaces con una breve cuenta atrás. Desactivado: el vídeo empieza directamente. Pulsa Atrás durante la búsqueda para ver los enlaces.</string>
+    <string name="dl_autoplay_hint">Consejo: la reproducción automática puede iniciar el mejor enlace por ti, sin esta página. Actívala en %1$s.</string>
+    <string name="sk_auto_skip">Saltar automáticamente</string>
+    <string name="sk_auto_skip_hint">Las intros, los resúmenes y los créditos se saltan solos cuando se conocen sus tiempos. Retrocede para verlos. Con la reproducción automática del siguiente episodio activada, este empieza a los 5 segundos de los créditos finales.</string>
+    <string name="sk_intro_skipped">Intro saltada</string>
+    <string name="sk_recap_skipped">Resumen saltado</string>
+    <string name="sk_credits_skipped">Créditos saltados</string>
 </resources>

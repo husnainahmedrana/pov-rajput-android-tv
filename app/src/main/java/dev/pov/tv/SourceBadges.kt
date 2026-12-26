@@ -144,6 +144,9 @@ internal object SourceBadges {
                 SourceBadge("IPTV", SourceBadgeTone.HDR)
             source.directUrl.isNotEmpty() -> SourceBadge("DIRECT", SourceBadgeTone.CACHED)
             cachedOn.isNotEmpty() -> SourceBadge(L10n.tr(R.string.t_cached_x, "CACHED · %1\$s", cachedOn.joinToString(" + ").uppercase()), SourceBadgeTone.CACHED)
+            // Torrentio's word for it: listed and tried first, still checked when played.
+            source.likelyCached.any { it in checkOnPlay } -> SourceBadge(L10n.tr(R.string.dl_likely_cached_x, "LIKELY CACHED · %1\$s",
+                source.likelyCached.filter { it in checkOnPlay }.joinToString(" + ", transform = DebridServices::name).uppercase()), SourceBadgeTone.CACHED)
             checkOnPlay.isNotEmpty() -> SourceBadge(L10n.tr(R.string.t_check_on_play, "CHECK ON PLAY"), SourceBadgeTone.UNCACHED)
             else -> SourceBadge(L10n.tr(R.string.t_not_cached, "NOT CACHED"), SourceBadgeTone.UNCACHED)
         }

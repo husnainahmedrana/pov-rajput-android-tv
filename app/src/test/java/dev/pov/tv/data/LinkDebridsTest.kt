@@ -220,11 +220,19 @@ class LinkDebridsTest {
         assertEquals("AllDebrid: Too many magnets", runCatching { api(ad).keep("alldebrid", hash) }.exceptionOrNull()?.message)
     }
 
-    @Test fun `debrid-link removes a seedbox entry that is still downloading`() {
-        val fake = Fake(mapOf("POST https://debrid-link.com/api/v2/seedbox/add" to
-            """{"success":true,"value":{"id":"S1","downloadPercent":12,"files":[{"name":"Movie.2024.1080p.mkv","downloadUrl":""}]}}"""))
-        assertNull(api(fake).prepare("debridlink", source, movie))
-        assertTrue("DELETE https://debrid-link.com/api/v2/seedbox/S1/remove" in fake.calls)
+    @Test fun `debrid-link is asked with the bare hash, and a refusal means not cached`() {
+        var error = ApiException(422, "The torrent could not be added.", "notAddTorrent")
+        val sent = mutableListOf<String>(); val fake = Fake(emptyMap())
+        val transport = object : LinkTransport by fake {
+            override fun json(method: String, url: String, headers: Map<String, String>, body: JSONObject): String { sent += body.getString("url"); throw error }
+        }
+        val client = LinkDebrids({ "key-12345678" }, { _, _ -> }, transport)
+        assertNull(client.prepare("debridlink", source, movie))
+        assertEquals(listOf(hash), sent)
+        assertTrue(fake.calls.isEmpty())
+        // Any other error is a real problem, not a miss.
+        error = ApiException(429, "Too many requests.", "floodDetected")
+        assertTrue(runCatching { client.prepare("debridlink", source, movie) }.exceptionOrNull() is ApiException)
     }
 
     @Test fun `every service has a name, a credential and a place in the priority list`() {
@@ -297,8 +305,9 @@ class LinkDebridsTest {
     }
 
     @Test fun `a download already in the Debrid-Link seedbox is never removed by a check`() {
-        val old = System.currentTimeMillis() / 1000 - 3600
-        val fake = Fake(mapOf("POST https://debrid-link.com/api/v2/seedbox/add" to """{"success":true,"value":{"id":"theirs","created":$old,"downloadPercent":35,"files":[]}}"""))
+        // Adding it again resets "created" to now, as the real service does.
+        val now = System.currentTimeMillis() / 1000
+        val fake = Fake(mapOf("POST https://debrid-link.com/api/v2/seedbox/add" to """{"success":true,"value":{"id":"theirs","created":$now,"downloadPercent":35,"files":[]}}"""))
         assertNull(api(fake).prepare("debridlink", source, movie))
         assertTrue(fake.calls.none { it.startsWith("DELETE") })
     }

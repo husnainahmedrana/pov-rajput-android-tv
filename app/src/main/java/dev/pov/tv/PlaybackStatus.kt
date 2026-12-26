@@ -73,6 +73,45 @@ internal object PlaybackStatus {
 }
 
 /**
+ * The frame strip bent into a small ring, for a wait in the middle of a video: the same frames, a lit one travelling
+ * round with its trail. It moves only while it is shown.
+ */
+internal class FrameRing(context: Context, private val accent: Int) : View(context) {
+    /** The sizes below are for a 76 dp ring; it is shown at 80 % of that. */
+    private val density = context.resources.displayMetrics.density * 0.8f
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val frame = android.graphics.RectF()
+    private var at = 0
+    private val step = object : Runnable {
+        override fun run() { at = (at + 1) % FRAMES; invalidate(); postDelayed(this, STEP_MS) }
+    }
+
+    fun start() { removeCallbacks(step); at = 0; invalidate(); postDelayed(step, STEP_MS) }
+    fun stop() = run { removeCallbacks(step); Unit }
+    override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val centre = width / 2f
+        val wide = 7f * density; val tall = 9.5f * density; val top = 8f * density
+        val edge = 1.25f * density
+        for (index in 0 until FRAMES) {
+            canvas.save(); canvas.rotate(index * 360f / FRAMES, centre, centre)
+            // A thin dark edge around each frame keeps it readable on bright scenes, without a dark patch on the picture.
+            frame.set(centre - wide / 2 - edge, top - edge, centre + wide / 2 + edge, top + tall + edge)
+            paint.color = 0x73000000; canvas.drawRoundRect(frame, 3 * density, 3 * density, paint)
+            frame.set(centre - wide / 2, top, centre + wide / 2, top + tall)
+            paint.color = 0x80FFFFFF.toInt(); canvas.drawRoundRect(frame, 2 * density, 2 * density, paint)
+            // The lit frame, then its trail behind it.
+            val behind = (at - index + FRAMES) % FRAMES
+            if (behind <= 3) { paint.color = accent; paint.alpha = 255 - behind * 65; canvas.drawRoundRect(frame, 2 * density, 2 * density, paint) }
+            canvas.restore()
+        }
+    }
+
+    private companion object { const val FRAMES = 12; const val STEP_MS = 90L }
+}
+
+/**
  * Nabrio's frame strip: 24 small frames under the title. While there's nothing to measure, one lit frame travels along
  * it; once there is, it fills with the theme's colour. Used on the player's loading screen.
  */

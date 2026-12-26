@@ -5,4 +5,19 @@
     <string name="dl_added_x">Toegevoegd aan %1$s. Het speelt daarvandaan zodra het is gedownload.</string>
     <string name="dl_not_taken_x">%1$s heeft deze torrent niet aangenomen.</string>
     <string name="dl_rd_reading">Real-Debrid leest deze torrent nog. Kies de bestanden op real-debrid.com om hem te starten.</string>
+    <string name="dl_torrentio_hints">Waarschijnlijk gecachete links eerst</string>
+    <string name="dl_torrentio_hints_hint">Real-Debrid, AllDebrid en Debrid-Link kunnen niet vooraf zeggen wat in de cache staat. Torrentio kan de waarschijnlijke links markeren. Je API-sleutel voor deze diensten wordt naar Torrentio gestuurd.</string>
+    <string name="dl_likely_cached_x">WAARSCHIJNLIJK IN CACHE · %1$s</string>
+    <string name="dl_torrentio_ask">Waarschijnlijk gecachete links eerst tonen?</string>
+    <string name="dl_private_warning">Sommige privétrackers blokkeren accounts die debriddiensten gebruiken. Controleer eerst de regels van je tracker.</string>
+    <string name="dl_no_peers_x">%1$s vond geen peers voor deze torrent, dus hij wordt niet gedownload. Probeer een andere link.</string>
+    <string name="dl_failed_x">%1$s kon deze torrent niet downloaden. Probeer een andere link.</string>
+    <string name="dl_autoplay_show_links">Links tonen vóór het afspelen</string>
+    <string name="dl_autoplay_show_links_hint">Aan: eerst opent de linkpagina, met een korte aftelling. Uit: de video start meteen. Druk tijdens het zoeken op Terug om de links te zien.</string>
+    <string name="dl_autoplay_hint">Tip: automatisch afspelen kan de beste link voor je starten, zonder deze pagina. Zet het aan bij %1$s.</string>
+    <string name="sk_auto_skip">Automatisch overslaan</string>
+    <string name="sk_auto_skip_hint">Intro\'s, terugblikken en aftitelingen worden vanzelf overgeslagen als hun tijden bekend zijn. Spoel terug om ze te bekijken. Staat automatisch afspelen van de volgende aflevering aan, dan begint die 5 seconden na de start van de aftiteling.</string>
+    <string name="sk_intro_skipped">Intro overgeslagen</string>
+    <string name="sk_recap_skipped">Terugblik overgeslagen</string>
+    <string name="sk_credits_skipped">Aftiteling overgeslagen</string>
 </resources>

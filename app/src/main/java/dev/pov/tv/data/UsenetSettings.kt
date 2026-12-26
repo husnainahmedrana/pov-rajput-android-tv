@@ -149,7 +149,7 @@ class NewznabIndexers(private val get: (String) -> String, private val put: (Str
             val array = JSONArray(saved)
             (0 until array.length()).map { index ->
                 val item = array.getJSONObject(index)
-                NewznabIndexer(item.getString("id"), item.getString("name"), item.getString("url"), item.optString("apiKey"), item.optBoolean("enabled", true),
+                NewznabIndexer(item.getString("id"), item.getString("name"), moved(item.getString("url")), item.optString("apiKey"), item.optBoolean("enabled", true),
                     item.optInt("priority", 1).coerceIn(1, MAX_PRIORITY), item.optBoolean("backupOnly", false),
                     item.optInt("dailyLimit", 0).coerceIn(0, MAX_DAILY_LIMIT), item.optInt("dailyGrabLimit", 0).coerceIn(0, MAX_DAILY_LIMIT))
             }
@@ -232,10 +232,14 @@ class NewznabIndexers(private val get: (String) -> String, private val put: (Str
             .maxByOrNull { it.second }?.first
     }
 
+    /** SceneNZBs became Treasure Maps (December 2026): its old address only shows a "we have moved" page. */
+    private fun moved(url: String) = url.replace(MOVED_SCENENZBS, "https://treasure-maps.com")
+
     private fun today() = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
 
     companion object {
         const val KEY = "usenet.indexers"
+        private val MOVED_SCENENZBS = Regex("^https?://(?:www\\.|api\\.)?scenenzbs\\.com(?=[:/]|$)", RegexOption.IGNORE_CASE)
         const val MAX_PRIORITY = 20
         const val MAX_DAILY_LIMIT = 1000
         private const val COUNT = "usenet.searches."
@@ -249,10 +253,10 @@ class NewznabIndexers(private val get: (String) -> String, private val put: (Str
             Preset("NZBgeek", "https://api.nzbgeek.info/api"), Preset("NzbNest", "https://nzbnest.com/api"), Preset("DrunkenSlug", "https://drunkenslug.com/api"), Preset("NZBFinder", "https://nzbfinder.ws/api"),
             Preset("NzbPlanet", "https://api.nzbplanet.net/api"), Preset("NinjaCentral", "https://ninjacentral.co.za/api"), Preset("DOGnzb", "https://api.dognzb.cr/api"),
             Preset("Usenet Crawler", "https://www.usenet-crawler.com/api"), Preset("altHUB", "https://api.althub.co.za/api"), Preset("abNZB", "https://abnzb.com/api"),
-            Preset("SceneNZBs", "https://scenenzbs.com/api"), Preset("Tabula Rasa", "https://www.tabula-rasa.pw/api/v1/api"), Preset("NZBCat", "https://nzb.cat/api"),
+            Preset("Treasure Maps (was SceneNZBs)", "https://treasure-maps.com/api"), Preset("Tabula Rasa", "https://www.tabula-rasa.pw/api/v1/api"),
             Preset("Nzb.life", "https://api.nzb.life/api"), Preset("NZBStars", "https://nzbstars.com/api"), Preset("NzbNoob", "https://www.nzbnoob.com/api"),
-            Preset("NZBNDX", "https://www.nzbndx.com/api"), Preset("GingaDADDY", "https://www.gingadaddy.com/api"), Preset("Miatrix", "https://www.miatrix.com/api"),
-            Preset("Newz69", "https://newz69.keagaming.com/api"), Preset("AnimeTosho (Usenet)", "https://feed.animetosho.net/api", keyOptional = true),
+            Preset("GingaDADDY", "https://www.gingadaddy.com/api"), Preset("Miatrix", "https://www.miatrix.com/api"), Preset("NZBRage", "https://nzbrage.com/api"),
+            Preset("AnimeTosho (Usenet)", "https://feed.animetosho.net/api", keyOptional = true),
             Preset("aniNZB", "https://aninzb.moe/api", keyOptional = true),
             Preset("NZBHydra2 (your server)", "http://192.168.1.10:5076/api"), Preset("Prowlarr (your server, one indexer)", "http://192.168.1.10:9696/1/api"))
 

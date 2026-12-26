@@ -256,6 +256,11 @@ object InAppPlaybackSession {
     private var quietRetries = 0
     /** Quiet retries after a source error in the foreground; reset once the video is playing again. */
     private var sourceRetries = 0
+    /** Where the last source failure was: a new one near it is the same trouble (a damaged file), not a fresh one. */
+    private var sourceFailedAt = 0L
+    /** The damaged parts skipped in [gapsFor]'s video; kept when the same link is opened again. */
+    private var gaps = MkvGaps()
+    private var gapsFor = ""
     /** The playing link is a live channel (no end, no seeking back far). */
     private var liveStream = false
     private var liveRetries = 0
@@ -365,7 +370,7 @@ object InAppPlaybackSession {
         sourceOrigin = saved?.getString("source_origin") ?: intent.getStringExtra("source_origin").orEmpty()
         streamSubtitles = dev.pov.tv.data.StreamSubtitle.fromJson(intent.getStringExtra("stream_subtitles"))
         title = intent.getStringExtra("title").orEmpty()
-        liveStream = intent.getBooleanExtra("live", false); liveRetries = 0
+        liveStream = intent.getBooleanExtra("live", false); liveRetries = 0; sourceRetries = 0; sourceFailedAt = 0L
         if (saved == null) { SubtitleSync.reset(); speech.timeline.reset(); speechJob = null; speechWaiters.clear() }
         subtitlesChecked = saved != null
         latinAudioChecked = saved != null
@@ -518,7 +523,10 @@ object InAppPlaybackSession {
         // A debrid file's end (its seek index) is fetched while its start opens; other servers may allow one connection only.
         TailAhead.begin(RarSlice.last(routed.url).takeIf { !liveStream && quality == 0 && !routed.proxied && debridService in dev.pov.tv.data.DebridServices.IDS &&
             !dev.pov.tv.data.UsenetLinks.isNzb(playing) && PlaybackConnections.count(application!!) > 1 }, routed.headers)
-        val mediaSources = DefaultMediaSourceFactory(PlaybackSpeed.counting(playerSources))
+        if (gapsFor != playing) { gapsFor = playing; gaps = MkvGaps() }
+        val mediaSources = DefaultMediaSourceFactory(PlaybackSpeed.counting(playerSources),
+            // A hole in an MKV is passed instead of ending the video.
+            GapSkippingExtractors(androidx.media3.extractor.DefaultExtractorsFactory(), gaps))
             // A Usenet link already found unplayable fails straight away instead of being asked three more times.
             .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long =
@@ -559,6 +567,8 @@ object InAppPlaybackSession {
         (exo as? ExoPlayer)?.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
             override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String,
                                                    initializedTimestampMs: Long, initializationDurationMs: Long) { videoDecoder = decoderName }
+            override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig) = realignChosenAudio(exo)
             override fun onAudioDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String,
                                                    initializedTimestampMs: Long, initializationDurationMs: Long) { audioDecoder = decoderName }
             override fun onDroppedVideoFrames(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
@@ -640,7 +650,7 @@ object InAppPlaybackSession {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
                 if (state == Player.STATE_READY) { dev.pov.tv.data.DebridStats.picture(); PerfLog.firstPicture() }
-                if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; sourceRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
+                if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
                 // seeks between builds and apps. A seek inside what is already buffered never leaves READY: not logged.
                 if (state == Player.STATE_READY && seekStartedAt > 0) {
@@ -737,6 +747,10 @@ object InAppPlaybackSession {
                 val sourceFailure = failureType == androidx.media3.exoplayer.ExoPlaybackException.TYPE_SOURCE ||
                     (aioStreams && failureType == androidx.media3.exoplayer.ExoPlaybackException.TYPE_UNEXPECTED)
                 val maxRetries = if (aioStreams) AIO_SOURCE_RETRIES else MAX_SOURCE_RETRIES
+                // The tries start over only once playback got past the trouble. Merely being ready again isn't enough: a
+                // file with missing parts played a second and failed at the same place, over and over (2026-12-26).
+                if (kotlin.math.abs(exo.currentPosition - sourceFailedAt) > 15_000) sourceRetries = 0
+                sourceFailedAt = exo.currentPosition
                 if (sourceFailure && !cachedReplay && error == null && sourceRetries < maxRetries && !refusedUsenet(failure) &&
                     failure.errorCode !in setOf(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
                         PlaybackException.ERROR_CODE_IO_NO_PERMISSION)) {
@@ -1154,6 +1168,30 @@ object InAppPlaybackSession {
     }
 
     private fun isCurrent(exo: Player) = !releasing && player === exo
+
+    /** When the viewer last picked an audio track whose new output hasn't started yet (elapsed time), or 0. */
+    private var audioChosenAt = 0L
+    private val REALIGN_BACK_MS = 500L
+
+    /** The viewer picked another audio track: its output is lined up with the picture once it starts. */
+    internal fun audioChosen() { audioChosenAt = if (liveStream) 0L else android.os.SystemClock.elapsedRealtime() }
+
+    /**
+     * Passthrough only: the onn's new audio output starts out reporting the old track's clock, and sound and picture
+     * stay apart until a seek (2026-12-26, Tamil to Hindi, E-AC3). So one short seek back, once it is running. Not to the
+     * same spot: ExoPlayer ignores a seek to the position it is at, and the audio output would not be restarted.
+     */
+    private fun realignChosenAudio(exo: Player) {
+        val chosen = audioChosenAt
+        audioChosenAt = 0L
+        if (chosen == 0L || android.os.SystemClock.elapsedRealtime() - chosen > 5_000 || !encodedOutput) return
+        handler.postDelayed({
+            if (isCurrent(exo) && error == null && exo.playbackState == Player.STATE_READY) {
+                dev.pov.tv.DiagLog.i("PovPlayer", "audio changed over passthrough: lining it up with the picture")
+                exo.seekTo((exo.currentPosition - REALIGN_BACK_MS).coerceAtLeast(0))
+            }
+        }, 400)
+    }
 
     /** Intro, recap and credits times for the current video, once found (the player shows Skip buttons for them). */
     @Volatile var skipSegments: List<dev.pov.tv.data.SkipSegment> = emptyList()

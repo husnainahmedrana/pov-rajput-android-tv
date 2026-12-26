@@ -40,7 +40,8 @@ class PlaybackSpeedTest {
         assertEquals("OM", PlaybackSpeed.shortName("Omicron-Mod"))
         assertEquals("VP", PlaybackSpeed.shortName("Viper News"))
         assertEquals("BN", PlaybackSpeed.shortName("BulkNews"))
-        assertEquals("Bul", PlaybackSpeed.shortName("bulknews"))
+        assertEquals("BN", PlaybackSpeed.shortName("bulknews"))
+        assertEquals("Som", PlaybackSpeed.shortName("somenews"))
     }
 
     @Test fun `a tiny or instant fill gives no speed`() {

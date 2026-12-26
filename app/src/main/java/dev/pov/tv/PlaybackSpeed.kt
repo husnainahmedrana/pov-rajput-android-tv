@@ -139,7 +139,9 @@ internal object PlaybackSpeed : TransferListener {
     /** News providers' usual short names, by their name without spaces or dashes, lower case. */
     private val SHORT = mapOf("newshosting" to "NH", "eweka" to "EW", "easynews" to "EN", "frugalusenet" to "FU", "frugal" to "FU",
         "usenetexpress" to "UE", "giganews" to "GN", "tweaknews" to "TN", "newsgroupninja" to "NN", "newsdemon" to "ND",
-        "usenetserver" to "US", "pureusenet" to "PU", "viper" to "VP", "vipernews" to "VP", "thundernews" to "TH", "supernews" to "SN")
+        "usenetserver" to "US", "pureusenet" to "PU", "viper" to "VP", "vipernews" to "VP", "thundernews" to "TH", "supernews" to "SN", "cheapnews" to "CN",
+        "newsgroupdirect" to "NG", "sunnyusenet" to "SU", "xsnews" to "XS", "astraweb" to "AW", "fastusenet" to "FA", "usenetnow" to "UN",
+        "usenetprime" to "UP", "easyusenet" to "EU", "bulknews" to "BN", "xlned" to "XL", "123usenet" to "123", "hitnews" to "HN")
 
     /**
      * A news provider's short name for the speed line: the usual one for known providers ("Newshosting" → "NH"), else

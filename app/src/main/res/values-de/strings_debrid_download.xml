@@ -5,4 +5,19 @@
     <string name="dl_added_x">Zu %1$s hinzugefügt. Nach dem Download spielt es von dort.</string>
     <string name="dl_not_taken_x">%1$s hat diesen Torrent nicht angenommen.</string>
     <string name="dl_rd_reading">Real-Debrid liest diesen Torrent noch. Wähle seine Dateien auf real-debrid.com, um ihn zu starten.</string>
+    <string name="dl_torrentio_hints">Wahrscheinlich gecachte Links zuerst</string>
+    <string name="dl_torrentio_hints_hint">Real-Debrid, AllDebrid und Debrid-Link können nicht vorab sagen, was im Cache liegt. Torrentio kann die wahrscheinlichen markieren. Dein API-Schlüssel für diese Dienste wird an Torrentio gesendet.</string>
+    <string name="dl_likely_cached_x">WAHRSCHEINLICH IM CACHE · %1$s</string>
+    <string name="dl_torrentio_ask">Wahrscheinlich gecachte Links zuerst zeigen?</string>
+    <string name="dl_private_warning">Manche privaten Tracker sperren Konten, die Debrid-Dienste nutzen. Prüfe zuerst die Regeln deines Trackers.</string>
+    <string name="dl_no_peers_x">%1$s hat keine Peers für diesen Torrent gefunden, er wird daher nicht heruntergeladen. Versuche einen anderen Link.</string>
+    <string name="dl_failed_x">%1$s konnte diesen Torrent nicht herunterladen. Versuche einen anderen Link.</string>
+    <string name="dl_autoplay_show_links">Links vor dem Abspielen zeigen</string>
+    <string name="dl_autoplay_show_links_hint">An: Zuerst öffnet sich die Linkseite mit einem kurzen Countdown. Aus: Das Video startet direkt. Drück während der Suche Zurück, um die Links zu sehen.</string>
+    <string name="dl_autoplay_hint">Tipp: Autoplay kann den besten Link für dich starten, ohne diese Seite. Einschalten unter %1$s.</string>
+    <string name="sk_auto_skip">Automatisch überspringen</string>
+    <string name="sk_auto_skip_hint">Intros, Rückblicke und Abspänne werden von selbst übersprungen, wenn ihre Zeiten bekannt sind. Spule zurück, um sie anzusehen. Ist die automatische Wiedergabe der nächsten Folge an, startet sie 5 Sekunden nach Beginn des Abspanns.</string>
+    <string name="sk_intro_skipped">Intro übersprungen</string>
+    <string name="sk_recap_skipped">Rückblick übersprungen</string>
+    <string name="sk_credits_skipped">Abspann übersprungen</string>
 </resources>

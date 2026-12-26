@@ -91,6 +91,8 @@ data class SourceItem(
      * add-on must download it first (it won't play at once), null unknown or not such a link. [servedBy] names the service.
      */
     val addonCached: Boolean? = null,
+    /** Services that can't say what is cached, where Torrentio marks this torrent as cached ([TorrentioHints]): a hint, not a promise. */
+    val likelyCached: List<String> = emptyList(),
     /** A torrent from a scraper add-on (Torrentio, Comet…) that POV's own debrid plays: the scraper, for its logo. */
     val scraper: String? = null,
     /** Usenet: days since the release was posted (newer posts are less likely to miss articles); null when unknown. */

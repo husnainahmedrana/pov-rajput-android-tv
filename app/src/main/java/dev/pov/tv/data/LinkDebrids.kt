@@ -61,14 +61,7 @@ class LinkDebrids internal constructor(
         require(HASH.matches(hash)) { "This source has no valid torrent hash." }
         val key = credential(service)
         val files = when (service) {
-            "realdebrid" -> try { realDebrid(key, hash, source, identity) }
-                catch (error: ApiException) {
-                    if (!RealDebridFilter.refusal(error)) throw error
-                    // A name it refuses fails every time; any other refusal is Real-Debrid pausing adds on the account.
-                    if (RealDebridFilter.refused(source)) { log(source, hash, "refused (name)"); throw IllegalStateException(refusedMessage()) }
-                    log(source, hash, "refused (account paused)")
-                    throw RealDebridPausedException(L10n.tr(R.string.t_rd_paused, "Real-Debrid is pausing adds on your account for a moment. Try again in a minute."))
-                }
+            "realdebrid" -> realDebridAdds(source, hash) { realDebrid(key, hash, source, identity) }
             "alldebrid" -> allDebrid(key, hash)
             "premiumize" -> premiumize(key, hash)
             "debridlink" -> debridLink(key, hash)
@@ -77,6 +70,14 @@ class LinkDebrids internal constructor(
             else -> error(L10n.tr(R.string.t_unknown_debrid_service, "Unknown debrid service."))
         } ?: return null
         return links(service, key, files, source, identity)
+    }
+
+    private fun <T> realDebridAdds(source: SourceItem, hash: String, add: () -> T): T = try { add() } catch (error: ApiException) {
+        if (!RealDebridFilter.refusal(error)) throw error
+        // A name it refuses fails every time; any other refusal is Real-Debrid pausing adds on the account.
+        if (RealDebridFilter.refused(source)) { log(source, hash, "refused (name)"); throw IllegalStateException(refusedMessage()) }
+        log(source, hash, "refused (account paused)")
+        throw RealDebridPausedException(L10n.tr(R.string.t_rd_paused, "Real-Debrid is pausing adds on your account for a moment. Try again in a minute."))
     }
 
     private fun links(service: String, key: String, files: List<DebridFile>, source: SourceItem, identity: PlaybackIdentity): PreparedSource.Links? {
@@ -213,9 +214,17 @@ class LinkDebrids internal constructor(
         if (magnet.has("error")) return null
         val id = magnet.optLong("id")
         if (!magnet.optBoolean("ready")) {
-            runCatching { transport.get("$ALL_DEBRID/v4/magnet/delete?agent=$AGENT&id=$id", auth) }
+            // One the viewer is downloading there is answered the same way: it stays. Only what this check added goes.
+            val theirs = "${tag(key)}:$hash" in AD_KEPT || runCatching { allDebridStatus(key, id) }.getOrNull()?.let {
+                it.optLong("downloaded") > 0 || it.optLong("uploadDate") in 1 until System.currentTimeMillis() / 1000 - 120 } == true
+            if (!theirs) runCatching { transport.get("$ALL_DEBRID/v4/magnet/delete?agent=$AGENT&id=$id", auth) }
             return null
         }
+        return allDebridFiles(key, id)
+    }
+
+    private fun allDebridFiles(key: String, id: Long): List<DebridFile>? {
+        val auth = bearer(key)
         val entries = allDebridData(transport.form("POST", "$ALL_DEBRID/v4/magnet/files?agent=$AGENT", auth, listOf("id[]" to id.toString())))
             .optJSONArray("magnets")?.optJSONObject(0)?.optJSONArray("files") ?: return null
         val files = mutableListOf<DebridFile>()
@@ -260,21 +269,18 @@ class LinkDebrids internal constructor(
 
     private fun debridLink(key: String, hash: String): List<DebridFile>? {
         val auth = bearer(key)
-        val response = json(transport.json("POST", "$DEBRID_LINK/seedbox/add", auth, JSONObject().put("url", magnet(hash)).put("async", false)))
+        // The bare hash, not a magnet: Debrid-Link then adds the torrent only when it has it cached, so a check never
+        // starts a download and has nothing to remove. (Adding again resets "created", so age can't tell whose it is.)
+        val response = try {
+            json(transport.json("POST", "$DEBRID_LINK/seedbox/add", auth, JSONObject().put("url", hash).put("async", false)))
+        } catch (error: ApiException) { if (error.errorKey == NOT_CACHED) return null else throw error }
         if (!response.optBoolean("success")) return null
         val added = response.optJSONObject("value") ?: return null
         val id = added.optString("id")
         // One with many files answers as a single ZIP; asked for by its id, it lists them.
         val value = if (added.optBoolean("isZip") && added.optInt("downloadPercent") == 100 && TORRENT_ID.matches(id)) debridLinkTorrent(id, auth) ?: added else added
-        val files = debridLinkFiles(value)
-        if (files == null) {
-            // Adding a torrent the seedbox already holds answers with that one: a download the viewer started stays.
-            val created = value.optLong("created")
-            val theirs = id in KEPT || created > 0 && System.currentTimeMillis() / 1000 - created > NEW_ENTRY_S
-            if (!theirs && TORRENT_ID.matches(id)) runCatching { transport.delete("$DEBRID_LINK/seedbox/$id/remove", auth) }
-            return null
-        }
-        return files
+        // One the seedbox already holds is answered as it is: still downloading means not ready, and it stays.
+        return debridLinkFiles(value)
     }
 
     /** The seedbox torrent [id]. An id Debrid-Link doesn't know is answered with the whole seedbox: only the one asked for counts. */
@@ -301,39 +307,192 @@ class LinkDebrids internal constructor(
         return if (!ready) null else files.mapIndexed { index, file -> DebridFile(index.toLong(), file.optString("name"), file.optLong("size"), file.optString("downloadUrl")) }
     }
 
+    /** One look at a download: [ready] when it can play; [peers] null when the service doesn't say. */
+    private class Look(val ready: PreparedSource.Links? = null, val percent: Int = -1, val moving: Boolean = false,
+                       val peers: Int? = null, val refused: Boolean = false)
+
     /**
-     * Downloads [source] in the Debrid-Link seedbox and waits for it, for as long as it moves, telling [waiting] how far
-     * it is (its line, and percent or -1). It stays in the seedbox, also when the wait ends early (throwing from [waiting]).
+     * Downloads [source] on [service] (one of [WAITS]) and waits for it, for as long as it moves, telling [waiting] how
+     * far it is (its line, and percent or -1). It stays on the account, also when the wait ends early (throwing from [waiting]).
      */
-    fun downloadOnDebridLink(source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
-        val name = DebridServices.name("debridlink")
-        val key = credential("debridlink"); val auth = bearer(key)
+    fun download(service: String, source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
+        val hash = source.infoHash.lowercase(Locale.ROOT)
+        require(HASH.matches(hash)) { "This source has no valid torrent hash." }
+        val key = credential(service)
+        waiting(L10n.tr(R.string.tc_waiting_for_x, "Waiting for %1\$s…", DebridServices.name(service)), -1)
+        return when (service) {
+            "realdebrid" -> realDebridAdds(source, hash) { realDebridDownload(key, hash, source, identity, waiting) }
+            "alldebrid" -> allDebridDownload(key, hash, source, identity, waiting)
+            "premiumize" -> premiumizeDownload(key, hash, source, identity, waiting)
+            "debridlink" -> debridLinkDownload(key, source, identity, waiting)
+            else -> error(L10n.tr(R.string.t_unknown_debrid_service, "Unknown debrid service."))
+        }
+    }
+
+    fun downloadOnDebridLink(source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit) = download("debridlink", source, identity, waiting)
+
+    /** Looks every [seconds] until the download is ready, fails or stops moving; each second only looks for Back. */
+    private fun watch(service: String, hash: String, seconds: Int, waiting: (String, Int) -> Unit, look: () -> Look?): PreparedSource.Links {
+        val name = DebridServices.name(service)
         var line = L10n.tr(R.string.tc_waiting_for_x, "Waiting for %1\$s…", name); var percent = -1
-        waiting(line, percent)
-        val id = debridLinkAdd(source.infoHash)
-        var movedAt = now(); var missed = 0
+        // [movedAt]: last seen moving; [peersAt]: last seen with a peer, or with no peer count in the answer.
+        var movedAt = now(); var peersAt = movedAt; var missed = 0; var refused = false
         while (true) {
-            val torrent = try {
-                debridLinkTorrent(id, auth)
-            } catch (error: ApiException) {
+            val seen = try { look() } catch (error: ApiException) {
                 // One lost answer isn't the end of it; being told to slow down is.
                 if (error.code in setOf(401, 403, 429) || error.errorKey == "floodDetected" || ++missed > 4) throw error
                 null
             }
-            if (torrent != null) {
+            if (seen != null) {
                 missed = 0
-                debridLinkReady(torrent, key, source, identity)?.let { return it }
+                seen.ready?.let { return it }
+                if (seen.percent > percent) {
+                    percent = seen.percent.coerceAtMost(100); movedAt = now()
+                    if (percent > 0) line = L10n.tr(R.string.tc_x_is_fetching, "%1\$s is fetching this release · %2\$s%%", name, percent)
+                }
+                // A big file on a slow connection can take longer than the limit for one percent: its speed counts too.
+                if (seen.moving) movedAt = now()
+                if (seen.moving || seen.peers != 0) peersAt = now()
+                refused = seen.refused
+            }
+            // A private torrent finds peers through its tracker alone: with an error there, waiting on brings nothing.
+            check(now() - peersAt < if (refused && TorrentFiles.isPrivate(hash)) REFUSED_NANOS else NO_PEERS_NANOS) {
+                L10n.tr(R.string.dl_no_peers_x, "%1\$s found no peers for this torrent, so it isn't downloading. Try another link.", name) }
+            check(now() - movedAt < STALLED_NANOS) { L10n.tr(R.string.tc_x_not_moving, "%1\$s keeps downloading this, but it isn't moving now. Play it again later.", name) }
+            repeat(seconds) { waiting(line, percent); pause(1_000) }
+        }
+    }
+
+    private fun failed(service: String): Nothing =
+        throw IllegalStateException(L10n.tr(R.string.dl_failed_x, "%1\$s couldn't download this torrent. Try another link.", DebridServices.name(service)))
+    private fun noVideo(): Nothing =
+        throw IllegalStateException(L10n.tr(R.string.t_no_eligible_video_files_are_available, "No eligible video files are available."))
+
+    private fun debridLinkDownload(key: String, source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
+        val auth = bearer(key)
+        val id = debridLinkAdd(source.infoHash)
+        // Every 10 s: asking too often locks the account out for an hour.
+        return watch("debridlink", source.infoHash, 10, waiting) {
+            debridLinkTorrent(id, auth)?.let { torrent ->
+                val ready = debridLinkReady(torrent, key, source, identity)
                 // Complete, and still nothing in it for this title.
-                if (debridLinkFiles(torrent) != null) throw IllegalStateException(L10n.tr(R.string.t_no_eligible_video_files_are_available, "No eligible video files are available."))
-                val at = torrent.optInt("downloadPercent").coerceIn(0, 100)
-                if (at > percent) {
-                    percent = at; movedAt = now()
-                    if (at > 0) line = L10n.tr(R.string.tc_x_is_fetching, "%1\$s is fetching this release · %2\$s%%", name, at)
+                if (ready == null && debridLinkFiles(torrent) != null) noVideo()
+                Look(ready, torrent.optInt("downloadPercent"), torrent.optLong("downloadSpeed") > 0,
+                    torrent.optInt("peersConnected", -1).takeIf { it >= 0 }, torrent.optInt("error") != 0)
+            }
+        }
+    }
+
+    private fun realDebridDownload(key: String, hash: String, source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
+        val auth = bearer(key)
+        // Already on the account (an earlier wait ended with Back): go on with that one, not a second copy.
+        val listed = try {
+            val list = JSONArray(transport.get("$REAL_DEBRID/torrents?limit=100", auth))
+            (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                .firstOrNull { it.optString("hash").equals(hash, true) && it.optString("status") !in RD_FAILED }?.optString("id")
+        } catch (_: org.json.JSONException) { null } catch (error: ApiException) { if (error.code in setOf(401, 403, 429)) throw error; null }
+        val id = listed?.takeIf(TORRENT_ID::matches)
+            ?: json(transport.form("POST", "$REAL_DEBRID/torrents/addMagnet", auth, listOf("magnet" to magnet(hash)))).optString("id")
+        check(TORRENT_ID.matches(id)) { L10n.tr(R.string.t_real_debrid_did_not_accept_this, "Real-Debrid did not accept this link.") }
+        var started = false; var wantedIds = emptySet<Long>()
+        try {
+            return watch("realdebrid", hash, 4, waiting) {
+                val info = json(transport.get("$REAL_DEBRID/torrents/info/$id", auth))
+                val status = info.optString("status")
+                if (status != "magnet_conversion" && status != "waiting_files_selection") started = true
+                when (status) {
+                    in RD_FAILED -> failed("realdebrid")
+                    "waiting_files_selection" -> {
+                        // As when playing: every video, so a season pack comes with all its episodes.
+                        val all = info.optJSONArray("files") ?: JSONArray()
+                        val files = (0 until all.length()).mapNotNull { all.optJSONObject(it) }.map { VideoCandidate(it.optLong("id"), it.optString("path"), it.optLong("bytes")) }
+                        val wanted = try { EpisodeFilename.choices(files, source.title, identity) } catch (error: IllegalStateException) { started = true; throw error }
+                        wantedIds = wanted.map { it.id }.toSet()
+                        transport.form("POST", "$REAL_DEBRID/torrents/selectFiles/$id", auth,
+                            listOf("files" to EpisodeFilename.videos(files).ifEmpty { wanted }.joinToString(",") { it.id.toString() }))
+                        started = true
+                        Look(moving = true)
+                    }
+                    "downloaded" -> {
+                        val files = readyFiles(key, id, info, wantedIds, source, hash) ?: failed("realdebrid")
+                        RD_TORRENTS["${tag(key)}:$hash"] = id
+                        Look(links("realdebrid", key, files, source, identity) ?: noVideo())
+                    }
+                    // Its seeders are only told while it reads the magnet or downloads.
+                    else -> Look(null, info.optInt("progress"), info.optLong("speed") > 0 || status == "compressing" || status == "uploading",
+                        if (status == "downloading" || status == "magnet_conversion") info.optInt("seeders", -1).takeIf { it >= 0 } else null)
                 }
             }
-            check(now() - movedAt < STALLED_NANOS) { L10n.tr(R.string.tc_x_not_moving, "%1\$s keeps downloading this, but it isn't moving now. Play it again later.", name) }
-            // Every 10 s: asking too often locks the account out for an hour. Each second only looks for Back.
-            repeat(10) { waiting(line, percent); pause(1_000) }
+        } catch (left: InterruptedException) {
+            // Back while Real-Debrid was still reading the magnet: it only starts once its files are chosen, so do that.
+            if (!started) kotlin.concurrent.thread(isDaemon = true, name = "rd-start") { runCatching {
+                val info = waitFor(60_000, 3_000) { json(transport.get("$REAL_DEBRID/torrents/info/$id", auth)).takeIf { it.optString("status") != "magnet_conversion" } }
+                if (info?.optString("status") == "waiting_files_selection")
+                    transport.form("POST", "$REAL_DEBRID/torrents/selectFiles/$id", auth, listOf("files" to "all"))
+            } }
+            throw left
+        }
+    }
+
+    private fun allDebridDownload(key: String, hash: String, source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
+        val id = allDebridKeep(key, hash)
+        return watch("alldebrid", hash, 5, waiting) {
+            allDebridStatus(key, id)?.let { magnet ->
+                val code = magnet.optInt("statusCode"); val size = magnet.optLong("size")
+                when {
+                    code == 4 -> Look(allDebridFiles(key, id)?.let { links("alldebrid", key, it, source, identity) } ?: noVideo())
+                    code > 4 -> failed("alldebrid")
+                    // 0 queued, 1 downloading, 2 packing, 3 uploading.
+                    else -> Look(null, if (size > 0) (magnet.optLong("downloaded") * 100 / size).toInt() else -1,
+                        magnet.optLong("downloadSpeed") > 0 || code >= 2, if (code == 1) magnet.optInt("seeders", -1).takeIf { it >= 0 } else null)
+                }
+            }
+        }
+    }
+
+    /** Adds the torrent to AllDebrid for good (a later cache check leaves it alone) and answers its id. */
+    private fun allDebridKeep(key: String, hash: String): Long {
+        val magnet = allDebridData(transport.form("POST", "$ALL_DEBRID/v4/magnet/upload?agent=$AGENT", bearer(key), listOf("magnets[]" to hash)))
+            .optJSONArray("magnets")?.optJSONObject(0)
+        check(magnet != null && !magnet.has("error")) {
+            magnet?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let { "AllDebrid: $it" }
+                ?: L10n.tr(R.string.dl_not_taken_x, "%1\$s did not take this torrent.", "AllDebrid")
+        }
+        AD_KEPT += "${tag(key)}:$hash"
+        return magnet.optLong("id")
+    }
+
+    private fun allDebridStatus(key: String, id: Long): JSONObject? {
+        val data = allDebridData(transport.form("POST", "$ALL_DEBRID/v4.1/magnet/status?agent=$AGENT", bearer(key), listOf("id" to id.toString())))
+        return data.optJSONObject("magnets") ?: data.optJSONArray("magnets")
+            ?.let { list -> (0 until list.length()).firstNotNullOfOrNull { at -> list.optJSONObject(at)?.takeIf { it.optLong("id") == id } } }
+    }
+
+    private fun premiumizeDownload(key: String, hash: String, source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
+        val added = json(transport.form("POST", premiumizeUrl("transfer/create", key), emptyMap(), listOf("src" to magnet(hash))))
+        val id = added.optString("id")
+        fun transfer(): JSONObject? {
+            val list = json(transport.get(premiumizeUrl("transfer/list", key), emptyMap())).optJSONArray("transfers") ?: return null
+            return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                .firstOrNull { if (id.isNotBlank()) it.optString("id") == id else it.optString("src").contains(hash, true) }
+        }
+        // Refused may only mean that the account already has this transfer: then that one is watched.
+        if (added.optString("status") != "success") check(transfer() != null) {
+            added.optString("message").takeIf { it.isNotBlank() }?.let { "Premiumize: $it" }
+                ?: L10n.tr(R.string.dl_not_taken_x, "%1\$s did not take this torrent.", "Premiumize")
+        }
+        var before = -1.0
+        return watch("premiumize", hash, 10, waiting) {
+            transfer()?.let { seen ->
+                when (seen.optString("status")) {
+                    "finished", "seeding" -> Look(premiumize(key, hash)?.let { links("premiumize", key, it, source, identity) })
+                    "error", "timeout", "banned", "deleted" -> failed("premiumize")
+                    // Progress is a fraction; any change of it is movement.
+                    else -> { val at = seen.optDouble("progress", 0.0).takeIf { it.isFinite() } ?: 0.0
+                        val moved = at > before && at > 0; before = at
+                        Look(null, (at * 100).toInt(), moved) }
+                }
+            }
         }
     }
 
@@ -441,19 +600,12 @@ class LinkDebrids internal constructor(
                 if (info.optString("status") == "waiting_files_selection")
                     transport.form("POST", "$REAL_DEBRID/torrents/selectFiles/$id", auth, listOf("files" to "all"))
             }
-            "alldebrid" -> {
-                val magnet = allDebridData(transport.form("POST", "$ALL_DEBRID/v4/magnet/upload?agent=$AGENT", bearer(credential(service)), listOf("magnets[]" to value)))
-                    .optJSONArray("magnets")?.optJSONObject(0)
-                check(magnet != null && !magnet.has("error")) { refused(magnet?.optJSONObject("error")?.optString("message")) }
-            }
+            "alldebrid" -> allDebridKeep(credential(service), value)
             "premiumize" -> {
                 val response = json(transport.form("POST", premiumizeUrl("transfer/create", credential(service)), emptyMap(), listOf("src" to magnet(value))))
                 check(response.optString("status") == "success") { refused(response.optString("message")) }
             }
-            "debridlink" -> if (TorrentFiles.isPrivate(value)) debridLinkKeep(value) else {
-                val response = json(transport.json("POST", "$DEBRID_LINK/seedbox/add", bearer(credential(service)), JSONObject().put("url", magnet(value)).put("async", true)))
-                check(response.optBoolean("success")) { refused(response.optString("error")) }
-            }
+            "debridlink" -> debridLinkKeep(value)
             "deepbrid" -> deepbridKeep(value)
             // Torrin answers with the job: ready at once when it already had it, else downloading.
             "torrin" -> json(transport.json("POST", "$TORRIN/api/jobs", bearer(credential(service)), JSONObject().put("magnet", magnet(value))))
@@ -476,7 +628,7 @@ class LinkDebrids internal constructor(
     }
 
     /**
-     * A private tracker's torrent added to the Debrid-Link seedbox from its .torrent (with the passkey, see
+     * A torrent added to the Debrid-Link seedbox (a private tracker's from its .torrent, with the passkey, see
      * [TorrentFiles]) and left there downloading; Debrid-Link seeds it by the account's own settings.
      */
     fun debridLinkKeep(hash: String) { debridLinkAdd(hash) }
@@ -484,13 +636,17 @@ class LinkDebrids internal constructor(
     private fun debridLinkAdd(hash: String): String {
         val value = hash.lowercase(Locale.ROOT)
         require(HASH.matches(value)) { "This source has no valid torrent hash." }
-        val file = TorrentFiles.file(value) ?: throw IllegalStateException(L10n.tr(R.string.tz_torrent_file_gone, "This link's .torrent is no longer on this device. Search again and pick it once more."))
-        val added = json(transport.upload("$DEBRID_LINK/seedbox/add", bearer(credential("debridlink")), "file", "$value.torrent", file))
+        val auth = bearer(credential("debridlink")); val file = TorrentFiles.file(value)
+        if (file == null && TorrentFiles.isPrivate(value))
+            throw IllegalStateException(L10n.tr(R.string.tz_torrent_file_gone, "This link's .torrent is no longer on this device. Search again and pick it once more."))
+        // A public torrent goes by its magnet; one the seedbox already holds is answered as it is, downloading or ready.
+        val added = json(if (file != null) transport.upload("$DEBRID_LINK/seedbox/add", auth, "file", "$value.torrent", file)
+            else transport.json("POST", "$DEBRID_LINK/seedbox/add", auth, JSONObject().put("url", magnet(value)).put("async", true)))
         check(added.optBoolean("success")) {
             added.optString("error").takeIf { it.isNotBlank() }?.let { "Debrid-Link: $it" }
                 ?: L10n.tr(R.string.tz_debridlink_refused, "Debrid-Link did not take this torrent.")
         }
-        return added.optJSONObject("value")?.optString("id").orEmpty().also { KEPT += it }
+        return added.optJSONObject("value")?.optString("id").orEmpty()
     }
 
     private fun deepbridIds(auth: Map<String, String>): Set<String> = try {
@@ -504,14 +660,14 @@ class LinkDebrids internal constructor(
         else -> error.toString().toIntOrNull() == 0
     }
 
-    private fun <T : Any> waitFor(limitMs: Long, attempt: () -> T?): T? {
+    private fun <T : Any> waitFor(limitMs: Long, everyMs: Long = 300, attempt: () -> T?): T? {
         val deadline = now() + limitMs * 1_000_000
         while (true) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_cancelled, "Source preparation cancelled."))
             attempt()?.let { return it }
             if (now() >= deadline) return null
             // Real-Debrid usually answers on the first or second look; a short wait keeps the start quick.
-            pause(300)
+            pause(everyMs)
         }
     }
 
@@ -537,23 +693,25 @@ class LinkDebrids internal constructor(
     }
 
     companion object {
-        /** Seedbox torrents the viewer asked for this session: a later check never removes them. */
-        private val KEPT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-        /** A seedbox entry older than this wasn't made by the check that found it. */
-        private const val NEW_ENTRY_S = 120
+        /** Debrid-Link's answer (HTTP 422) to the bare hash of a torrent it doesn't have cached. */
+        private const val NOT_CACHED = "notAddTorrent"
         /** A download that hasn't moved for this long isn't waited for any more. */
         private const val STALLED_NANOS = 5 * 60 * 1_000_000_000L
+        private const val NO_PEERS_NANOS = 2 * 60 * 1_000_000_000L
+        private const val REFUSED_NANOS = 60 * 1_000_000_000L
+        /** Services an uncached torrent can be downloaded on with its progress shown, to play when it is there ([download]). */
+        val WAITS = setOf("realdebrid", "alldebrid", "premiumize", "debridlink")
+        private val RD_FAILED = setOf("magnet_error", "error", "virus", "dead")
+        /** Torrents put on AllDebrid to stay (account tag and hash), since the app started. */
+        private val AD_KEPT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
         val IDS = listOf("realdebrid", "alldebrid", "premiumize", "debridlink", "deepbrid", "torrin")
         /** Services that can only tell whether a link is cached by trying it. */
         val CHECK_ON_PLAY = setOf("realdebrid", "alldebrid", "debridlink", "deepbrid")
-        /** How many links a check-on-play attempt tries before giving up. */
-        const val CHECK_LIMIT = 7
         /**
-         * Real-Debrid refuses every add on an account for a while after a few new torrents in a row, so it gets fewer
-         * tries; the other services keep [CHECK_LIMIT].
+         * How many links a check-on-play attempt tries before giving up, on every service: Real-Debrid refuses all adds
+         * on an account for a while after a few new torrents in a row, and Debrid-Link locks out one that asks too often.
          */
-        const val REAL_DEBRID_CHECK_LIMIT = 3
-        fun checkLimit(services: List<String>) = if (RealDebridFilter.SERVICE in services) REAL_DEBRID_CHECK_LIMIT else CHECK_LIMIT
+        const val CHECK_LIMIT = 3
         const val LOG_TAG = "PovDebrid"
         private const val REAL_DEBRID = "https://api.real-debrid.com/rest/1.0"
         private const val ALL_DEBRID = "https://api.alldebrid.com"

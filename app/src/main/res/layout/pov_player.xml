@@ -6,6 +6,7 @@
     android:tag="pov_fullscreen_player" android:background="#000000"
     android:focusable="true" android:focusableInTouchMode="true"
     app:controller_layout_id="@layout/pov_player_controls"
+    app:play_icon="@drawable/pov_ic_player_play" app:pause_icon="@drawable/pov_ic_player_pause"
     app:animation_enabled="false" app:show_buffering="never" app:show_timeout="4000"
     app:show_previous_button="false" app:show_next_button="false" app:show_subtitle_button="false" />
 

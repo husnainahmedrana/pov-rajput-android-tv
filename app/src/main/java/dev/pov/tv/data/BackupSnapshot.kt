@@ -30,7 +30,7 @@ object BackupSnapshot {
     private val PLAYBACK_KEYS = setOf("recent", "hiddenContinue")
 
     /** Encrypted-store keys that are preferences rather than credentials. Anything not listed is treated as secret. */
-    private val SETTING_PREFIXES = listOf("settings.", "home.", "home_rows.", "sources.autoplay", "sources.hide_uncached", "sources.hide_unseekable", "sources.season_packs",
+    private val SETTING_PREFIXES = listOf("settings.", "home.", "home_rows.", "sources.autoplay", "sources.hide_uncached", "sources.torrentio_hints", "sources.hide_unseekable", "sources.season_packs",
         "tmdb.region", "theme", "tracker.service", "tracking.", "updates.", "playback.priority", "playback.service",
         "easynews.connections", "easynews.server", "easynews.off", "easynews.nntp",
         // Which debrid services are on, and the Usenet choices that hold no login (the providers and indexers
@@ -38,7 +38,7 @@ object BackupSnapshot {
         "debrid.off.", "usenet.warm", "usenet.via", "usenet.nextTierQuality", "usenet.fallbackOnly", "usenet.fallbackQuality", "usenet.header.",
         "torznab.nextTierQuality", "torznab.resultLimit", "torznab.torrentLookup", "sources.kind_off.", "sources.order")
     /** Never backed up: the account's own keys, caches, and per-device daily counters (indexer searches and grabs today). */
-    private val EXCLUDED_PREFIXES = listOf("account.", "wetrakr.continue_cache", "playback.last_links", "offcloud.transfers",
+    private val EXCLUDED_PREFIXES = listOf("account.", "wetrakr.continue_cache", "wetrakr.up_next_cache", "playback.last_links", "offcloud.transfers",
         "usenet.searches.", "usenet.grabs.", "usenet.usage.", "sources.kinds_seen.", "torznab.prowlarrSyncedAt")
 
     fun excluded(key: String) = EXCLUDED_PREFIXES.any(key::startsWith)

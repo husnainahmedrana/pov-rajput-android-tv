@@ -5,4 +5,19 @@
     <string name="dl_added_x">Ajouté à %1$s. La lecture se fera depuis là-bas une fois le téléchargement terminé.</string>
     <string name="dl_not_taken_x">%1$s n\'a pas accepté ce torrent.</string>
     <string name="dl_rd_reading">Real-Debrid lit encore ce torrent. Choisissez ses fichiers sur real-debrid.com pour le lancer.</string>
+    <string name="dl_torrentio_hints">Liens probablement en cache d\'abord</string>
+    <string name="dl_torrentio_hints_hint">Real-Debrid, AllDebrid et Debrid-Link ne peuvent pas dire à l\'avance ce qui est en cache. Torrentio peut signaler les liens probables. Votre clé API de ces services sera envoyée à Torrentio.</string>
+    <string name="dl_likely_cached_x">PROBABLEMENT EN CACHE · %1$s</string>
+    <string name="dl_torrentio_ask">Afficher d\'abord les liens probablement en cache ?</string>
+    <string name="dl_private_warning">Certains trackers privés bannissent les comptes qui utilisent des services debrid. Vérifiez d\'abord les règles de votre tracker.</string>
+    <string name="dl_no_peers_x">%1$s n\'a trouvé aucun pair pour ce torrent, il ne se télécharge donc pas. Essayez un autre lien.</string>
+    <string name="dl_failed_x">%1$s n\'a pas pu télécharger ce torrent. Essayez un autre lien.</string>
+    <string name="dl_autoplay_show_links">Afficher les liens avant la lecture</string>
+    <string name="dl_autoplay_show_links_hint">Activé : la page des liens s\'ouvre d\'abord, avec un court compte à rebours. Désactivé : la vidéo démarre directement. Appuyez sur Retour pendant la recherche pour voir les liens.</string>
+    <string name="dl_autoplay_hint">Astuce : la lecture automatique peut lancer le meilleur lien pour vous, sans cette page. Activez-la dans %1$s.</string>
+    <string name="sk_auto_skip">Passer automatiquement</string>
+    <string name="sk_auto_skip_hint">Les intros, récaps et génériques sont passés tout seuls quand leurs durées sont connues. Revenez en arrière pour les voir. Si la lecture automatique de l\'épisode suivant est activée, il démarre 5 secondes après le début du générique de fin.</string>
+    <string name="sk_intro_skipped">Intro passée</string>
+    <string name="sk_recap_skipped">Récap passé</string>
+    <string name="sk_credits_skipped">Générique passé</string>
 </resources>

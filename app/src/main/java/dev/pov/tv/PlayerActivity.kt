@@ -97,6 +97,9 @@ class PlayerActivity : Activity() {
     private var quietSeekUntil = 0L
     private val splashHandler = Handler(Looper.getMainLooper())
     private val showSplashLater = Runnable { setSplash(true) }
+    /** Waiting in the middle of a video: a ring over the last picture, which then plays on from there. */
+    private var bufferingRing: FrameRing? = null
+    private val showRingLater = Runnable { setRing(true) }
     /** The loading card under the logo: what is happening (PlaybackStatus), the frame strip and Back. */
     private lateinit var loadingPanel: LinearLayout
     private lateinit var loadingStrip: FrameStrip
@@ -578,6 +581,9 @@ class PlayerActivity : Activity() {
         // doesn't push the Back hint off the bottom of the screen.
         splash.addView(loadingPanel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(if (DeviceLayout.phone) 110 else 150) })
         requireNotNull(view.overlayFrameLayout).addView(splash, 0, FrameLayout.LayoutParams(-1, -1))
+        // Under the loading screen, so that one always covers it.
+        bufferingRing = FrameRing(this, accent).apply { isFocusable = false; visibility = View.GONE; alpha = 0f }
+        requireNotNull(view.overlayFrameLayout).addView(bufferingRing, 0, FrameLayout.LayoutParams(dp(61), dp(61), Gravity.CENTER))
         pauseLogoArt = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; adjustViewBounds = true; maxWidth = dp(190); maxHeight = dp(70) }
         pauseEpisode = TextView(this).apply {
             setTextColor(0xFFE3E8EF.toInt()); setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, if (DeviceLayout.tv) 20f else 16f)
@@ -661,6 +667,15 @@ class PlayerActivity : Activity() {
         }.start()
     }
 
+    private fun setRing(show: Boolean) {
+        val ring = bufferingRing ?: return
+        if (!show) splashHandler.removeCallbacks(showRingLater)
+        if (show == (ring.visibility == View.VISIBLE)) return
+        ring.animate().cancel()
+        if (show) { ring.visibility = View.VISIBLE; ring.start(); ring.animate().alpha(1f).setDuration(150).start() }
+        else { ring.stop(); ring.alpha = 0f; ring.visibility = View.GONE }
+    }
+
     private fun setSplash(show: Boolean) {
         if (!::splash.isInitialized) return
         if (show) {
@@ -702,7 +717,7 @@ class PlayerActivity : Activity() {
             loadingLine.text = intent.getStringExtra("opening_line").orEmpty().takeIf { it.isNotBlank() && it != PlaybackStatus.preparing() } ?: PlaybackStatus.line()
             return
         }
-        // Only while a link starts: a seek or a rebuffer later shows the pulsing logo alone.
+        // Only while a link starts: a seek or a rebuffer later shows the ring alone (a live channel the pulsing logo).
         if (previewPrep != null || exo == null || InAppPlaybackSession.error != null || !streamStarting) { loadingPanel.visibility = View.GONE; loadingStrip.stop(); return }
         loadingPanel.visibility = View.VISIBLE
         val ahead = if (exo.duration > 0 && exo.bufferedPosition > exo.currentPosition) exo.bufferedPosition - exo.currentPosition else 0L
@@ -744,11 +759,25 @@ class PlayerActivity : Activity() {
         }
         // A failure before the first picture: the controls (Retry, Streams) are needed after all.
         if (InAppPlaybackSession.error != null) controlsAfterLoading()
+        val live = intent.getBooleanExtra("live", false)
         val waiting = InAppPlaybackSession.error == null && player != null &&
             (state == Player.STATE_BUFFERING || (state == Player.STATE_IDLE && !everReady) ||
+                // The same link is about to be tried again after a glitch.
+                (state == Player.STATE_IDLE && player?.playerError != null) ||
                 // A live channel reconnecting after a drop (see InAppPlaybackSession): the loading screen, not a frozen frame.
-                (state == Player.STATE_IDLE && intent.getBooleanExtra("live", false)))
-        if (!waiting) { splashHandler.removeCallbacks(showSplashLater); setSplash(false); return }
+                (state == Player.STATE_IDLE && live))
+        if (!waiting) { splashHandler.removeCallbacks(showSplashLater); setSplash(false); setRing(false); return }
+        // A seek or a stall in a video already showing keeps its picture, with just the ring. Live channels and a link
+        // that hasn't shown a picture yet have the loading screen.
+        if (everReady && !streamStarting && !live) {
+            splashHandler.removeCallbacks(showSplashLater); setSplash(false)
+            if (bufferingRing?.visibility != View.VISIBLE) {
+                splashHandler.removeCallbacks(showRingLater)
+                splashHandler.postDelayed(showRingLater, maxOf(500, (quietSeekUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0)))
+            }
+            return
+        }
+        setRing(false)
         // First load shows at once; a rebuffer waits briefly so quick seeks never flash the splash.
         if (!everReady) setSplash(true)
         else if (splash.visibility != View.VISIBLE) {
@@ -815,6 +844,18 @@ class PlayerActivity : Activity() {
             else -> null
         }
         if (action == null || action.key in skipUsed) { hideSkip(); nextCountdownFrom = 0L; return }
+        // Skip automatically: once per part, so going back into it plays it. A part without a known end (a movie's credits,
+        // which may hide an extra scene) keeps its button; an episode's last credits go on with Auto-play next episode.
+        if (preferences.autoSkip && segment?.endMs != null && action.key != "next") {
+            if (!exo.isPlaying) { hideSkip(); return }
+            action.run()
+            playerNote(getString(when (segment.kind) {
+                SkipKind.INTRO -> R.string.sk_intro_skipped
+                SkipKind.RECAP -> R.string.sk_recap_skipped
+                SkipKind.CREDITS -> R.string.sk_credits_skipped
+            }))
+            return
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         val firstSeen = skipFirstSeen.getOrPut(action.key) { now }
         if (!view.isControllerFullyVisible && action.key != "next" && now - firstSeen > 12_000) { hideSkip(); return }
@@ -830,9 +871,10 @@ class PlayerActivity : Activity() {
             nextCountdownFrom = now
         } else if (!exo.isPlaying) nextCountdownFrom += sinceLastTick // paused: the countdown holds
         val elapsed = now - nextCountdownFrom
-        if (elapsed >= NEXT_COUNTDOWN_MS) { nextCountdownFrom = 0L; playNextEpisode(); return }
-        val seconds = ((NEXT_COUNTDOWN_MS - elapsed + 999) / 1000).coerceAtLeast(1)
-        skipPill.show(getString(R.string.t_next_episode_in_x, seconds), elapsed.toFloat() / NEXT_COUNTDOWN_MS)
+        val countdown = if (preferences.autoSkip && creditsKnown) NEXT_COUNTDOWN_MS / 2 else NEXT_COUNTDOWN_MS
+        if (elapsed >= countdown) { nextCountdownFrom = 0L; playNextEpisode(); return }
+        val seconds = ((countdown - elapsed + 999) / 1000).coerceAtLeast(1)
+        skipPill.show(getString(R.string.t_next_episode_in_x, seconds), elapsed.toFloat() / countdown)
     }
     /** When the Next Episode countdown started (0: not counting), moved on while paused so the countdown holds. */
     private var nextCountdownFrom = 0L
@@ -1503,7 +1545,10 @@ class PlayerActivity : Activity() {
                     val stillAvailable = choice.kind != TrackChoiceKind.TRACK || exo.currentTracks.groups.any {
                         it.mediaTrackGroup == choice.group && choice.index in 0 until it.length && it.isTrackSupported(choice.index)
                     }
-                    if (stillAvailable) exo.trackSelectionParameters = PlayerTrackOptions.apply(exo.trackSelectionParameters, choice)
+                    if (stillAvailable) {
+                        if (trackType == C.TRACK_TYPE_AUDIO && !choice.checked) InAppPlaybackSession.audioChosen()
+                        exo.trackSelectionParameters = PlayerTrackOptions.apply(exo.trackSelectionParameters, choice)
+                    }
                     else showSheet(title, getString(R.string.t_tracks_changed_open_this_menu_again),
                         listOf(PlayerSheetChoice(getString(R.string.t_close)) {}))
                 }

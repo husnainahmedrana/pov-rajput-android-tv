@@ -5,4 +5,19 @@
     <string name="dl_added_x">Added to %1$s. It plays from there once it has downloaded.</string>
     <string name="dl_not_taken_x">%1$s did not take this torrent.</string>
     <string name="dl_rd_reading">Real-Debrid is still reading this torrent. Pick its files on real-debrid.com to start it.</string>
+    <string name="dl_torrentio_hints">Likely cached links first</string>
+    <string name="dl_torrentio_hints_hint">Real-Debrid, AllDebrid and Debrid-Link can\'t say in advance what is cached. Torrentio can mark the likely ones. Your API key for these services will be sent to Torrentio.</string>
+    <string name="dl_likely_cached_x">LIKELY CACHED · %1$s</string>
+    <string name="dl_torrentio_ask">Show likely cached links first?</string>
+    <string name="dl_private_warning">Some private trackers ban accounts for using debrid services. Check your tracker\'s rules first.</string>
+    <string name="dl_no_peers_x">%1$s found no peers for this torrent, so it isn\'t downloading. Try another link.</string>
+    <string name="dl_failed_x">%1$s couldn\'t download this torrent. Try another link.</string>
+    <string name="dl_autoplay_show_links">Show links before playing</string>
+    <string name="dl_autoplay_show_links_hint">On: the links page opens first, with a short countdown. Off: Play goes straight to the video. Press Back while it searches to see the links.</string>
+    <string name="dl_autoplay_hint">Tip: Auto-play can start the best link for you, without this page. Turn it on in %1$s.</string>
+    <string name="sk_auto_skip">Skip automatically</string>
+    <string name="sk_auto_skip_hint">Intros, recaps and credits are skipped by themselves when their times are known. Go back to watch one. With Auto-play next episode on, the next episode starts 5 seconds into the end credits.</string>
+    <string name="sk_intro_skipped">Intro skipped</string>
+    <string name="sk_recap_skipped">Recap skipped</string>
+    <string name="sk_credits_skipped">Credits skipped</string>
 </resources>

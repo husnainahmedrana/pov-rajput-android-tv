@@ -189,7 +189,8 @@ class OffcloudApi internal constructor(
         }
     }
 
-    fun prepare(source: SourceItem, identity: PlaybackIdentity): PreparedSource.OffcloudFiles {
+    /** [waiting]: told how far a download is (its line, and percent or -1), and then waited for as long as it moves. */
+    fun prepare(source: SourceItem, identity: PlaybackIdentity, waiting: ((String, Int) -> Unit)? = null): PreparedSource.OffcloudFiles {
         val hash = source.infoHash.lowercase(Locale.ROOT)
         require(Regex("[a-f0-9]{40}").matches(hash)) { "This source has no valid torrent hash." }
         val key = credential()
@@ -222,9 +223,11 @@ class OffcloudApi internal constructor(
             }
         }
         require(REQUEST_ID.matches(requestId)) { "The saved Offcloud transfer identifier is invalid." }
-        val deadline = now() + 20_000_000_000L
+        val limit = if (waiting == null) 20_000_000_000L else 5 * 60 * 1_000_000_000L
+        var deadline = now() + limit; var last = ""; var percent = -1; var line = L10n.tr(R.string.tc_waiting_for_x, "Waiting for %1\$s…", "Offcloud")
         do {
             if (Thread.currentThread().isInterrupted) throw InterruptedException(L10n.tr(R.string.t_source_preparation_cancelled, "Source preparation cancelled."))
+            waiting?.invoke(line, percent)
             checkCurrent(key)
             val response = call("cloud/status", key, JSONObject().put("requestId", requestId)) as? JSONObject
                 ?: throw IllegalStateException(L10n.tr(R.string.t_offcloud_returned_an_unreadable_status, "Offcloud returned an unreadable status."))
@@ -241,8 +244,16 @@ class OffcloudApi internal constructor(
                 "created", "queued", "downloading", "processing" -> Unit
                 else -> throw IllegalStateException(L10n.tr(R.string.t_offcloud_returned_an_unknown_download_status, "Offcloud returned an unknown download status. Check your cloud account."))
             }
+            if (waiting != null) {
+                // How much it has isn't always told; any change of what is told counts as movement.
+                val amount = status.optLong("amount"); val size = status.optLong("fileSize")
+                val seen = "${status.optString("status")} $amount"
+                if (seen != last) { last = seen; deadline = now() + limit }
+                val at = if (size > 0 && amount > 0) (amount * 100 / size).toInt().coerceIn(0, 100) else -1
+                if (at > percent) { percent = at; if (at > 0) line = L10n.tr(R.string.tc_x_is_fetching, "%1\$s is fetching this release · %2\$s%%", "Offcloud", at) }
+            }
             if (now() >= deadline) break
-            pause(1_500)
+            if (waiting == null) pause(1_500) else repeat(5) { waiting(line, percent); pause(1_000) }
         } while (now() < deadline)
         throw IllegalStateException(L10n.tr(R.string.t_this_download_is_still_processing_in, "This download is still processing in Offcloud. Wait for it to finish, then select this source again; %1\$s will reuse the same transfer.", dev.pov.tv.BuildConfig.APP_SHORT))
     }
