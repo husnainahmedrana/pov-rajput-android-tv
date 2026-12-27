@@ -54,6 +54,12 @@ internal class HomeRows(private val get: (String) -> String?, private val put: (
         put(HIDDEN, JSONArray(next.toList()).toString())
     }
 
+    /** One row leaves the saved order and switches; [forget] would take "mdblist:70" along with "mdblist:7". */
+    fun forgetRow(rowId: String) {
+        put(ORDER, JSONArray(order.filterNot { it == rowId }).toString())
+        put(HIDDEN, JSONArray(hidden.filterNot { it == rowId }).toString())
+    }
+
     fun forget(prefix: String) {
         put(ORDER, JSONArray(order.filterNot { it.startsWith(prefix) }).toString())
         put(HIDDEN, JSONArray(hidden.filterNot { it.startsWith(prefix) }).toString())

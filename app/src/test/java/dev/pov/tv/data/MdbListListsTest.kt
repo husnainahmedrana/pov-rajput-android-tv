@@ -29,6 +29,21 @@ class MdbListListsTest {
         assertEquals("tt0111161", items.single().imdbId)
     }
 
+    @Test fun aSortedListKeepsTheAnsweredOrderAndItsOwnCache() {
+        val store = HashMap<String, String>(); val urls = ArrayList<String>()
+        val cache = object : QueuedUpCatalog.Cache {
+            override fun get(key: String) = store[key]
+            override fun put(key: String, value: String) { store[key] = value }
+        }
+        val api = MdbListLists({ "key" }, { url -> urls += url
+            """[{"rank":9,"title":"New","imdb_id":"tt0000009","mediatype":"movie"},{"rank":1,"title":"Old","imdb_id":"tt0000001","mediatype":"show"}]""" }, cache) { 0L }
+        assertEquals(listOf("New", "Old"), api.items(5, sort = ListSort.NEWEST).map { it.title })
+        assertEquals(listOf("New", "Old"), api.items(5, sort = ListSort.NEWEST).map { it.title })
+        assertEquals(listOf("Old", "New"), api.items(5).map { it.title })
+        assertEquals(2, urls.size)
+        assertEquals(true, "sort=released&order=asc&unified=true" in urls[0]); assertEquals(false, "sort=" in urls[1])
+    }
+
     @Test fun linksBecomeApiPaths() {
         assertEquals("garycrawfordgc/latest-tv-shows", MdbListLists.linkPath("https://mdblist.com/lists/garycrawfordgc/latest-tv-shows/"))
         assertEquals("user/list", MdbListLists.linkPath("mdblist.com/lists/user/list?sort=rank"))

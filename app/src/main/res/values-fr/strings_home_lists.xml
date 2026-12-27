@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hl_sort">Trier</string>
+    <string name="hl_delete">Supprimer</string>
+    <string name="hl_options_x">Options pour %1$s</string>
+    <string name="hl_sort_list_order">Ordre de la liste</string>
+    <string name="hl_sort_newest">Plus récents d’abord (date de sortie)</string>
+    <string name="hl_sort_oldest">Plus anciens d’abord (date de sortie)</string>
+    <string name="hl_sort_added">Ajoutés récemment</string>
+    <string name="hl_sort_title">Titre A–Z</string>
+    <string name="hl_sort_rating">Mieux notés</string>
+    <string name="hl_sort_popular">Plus populaires</string>
+    <string name="hl_group">Listes Trakt et WeTrakr</string>
+    <string name="hl_paste_detail">Ajoutez une liste publique Trakt ou WeTrakr à l’accueil. L’ordre de tri du lien est conservé.</string>
+    <string name="hl_link_hint">trakt.tv/users/nom/lists/nom-liste</string>
+    <string name="hl_link_unknown">Collez un lien de liste de trakt.tv ou wetrakr.com.</string>
+    <string name="hl_connect_first">Connectez d’abord %1$s (Paramètres → Suivi).</string>
+    <string name="hl_delete_liked">Retirer %1$s de l’accueil ? Elle reste dans vos listes aimées sur %2$s et peut être ajoutée à nouveau avec « Choisir les listes aimées ».</string>
+    <string name="hl_choose">Choisir les listes aimées</string>
+    <string name="hl_choose_detail">Cochez les listes aimées à afficher sur l’accueil. Les autres restent aimées sur Trakt ou WeTrakr.</string>
+</resources>

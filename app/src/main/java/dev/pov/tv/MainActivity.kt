@@ -1538,7 +1538,7 @@ class MainActivity : Activity() {
 
     private fun Int?.orZero() = this ?: 0
     private fun pageRevision() = java.security.MessageDigest.getInstance("SHA-256").digest(
-        listOf(IndexerCatalog.round.toString(), theme.id, wetrakr.accountRevision(), wetrakr.connected().toString(), store.get("offcloud.key"), store.get("torbox.token"), store.get("wetrakr.home_liked_opt_in"), store.get("sources.endpoint"), store.get(SourceProviders.KEY), store.get(TMDB_KEY), store.get(TMDB_REGION), TmdbCatalog.language, store.get(TVDB_KEY), store.get(TVDB_SHOWS), store.get(RESUME_CARDS), store.get(CatalogAddons.KEY), homeRows.revision, PosterServices.active.let { "${it.service}|${it.key}|${it.custom}|${it.profile}|${it.base}" }, posterQuality,
+        listOf(IndexerCatalog.round.toString(), theme.id, wetrakr.accountRevision(), wetrakr.connected().toString(), store.get("offcloud.key"), store.get("torbox.token"), store.get("wetrakr.home_liked_opt_in"), store.get("sources.endpoint"), store.get(SourceProviders.KEY), store.get(TMDB_KEY), store.get(TMDB_REGION), TmdbCatalog.language, store.get(TVDB_KEY), store.get(TVDB_SHOWS), store.get(RESUME_CARDS), store.get(CatalogAddons.KEY), homeListsRevision(), homeRows.revision, PosterServices.active.let { "${it.service}|${it.key}|${it.custom}|${it.profile}|${it.base}" }, posterQuality,
             // Without a tracker, Home and title pages show local progress, so a kept copy is stale once something was watched.
             if (publicPreview || wetrakr.connected()) "" else history.continueRevision()).joinToString("\u0000").toByteArray()
     ).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -1836,7 +1836,7 @@ class MainActivity : Activity() {
     private var pendingShelves: List<CatalogApi.HomeShelf>? = null
     /** Saved rows belong to one catalog setup: changing the TMDB key, country or theme starts fresh. */
     private fun shelfRevision() = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), store.get(MdbListLists.LISTS_KEY), store.get(MdbListRatings.KEY).isNotBlank(), homeRows.revision, IndexerCatalog.revision(store), if (wetrakr.signedIn()) "" else localList.revision).joinToString("\u0000").toByteArray())
+        .digest(listOf(SHELF_SET_VERSION, theme.id, store.get(TMDB_KEY), tmdbRegion(), store.get(CatalogAddons.KEY), homeListsRevision(), store.get(MdbListRatings.KEY).isNotBlank(), homeRows.revision, IndexerCatalog.revision(store), if (wetrakr.signedIn()) "" else localList.revision).joinToString("\u0000").toByteArray())
         .joinToString("") { "%02x".format(it.toInt() and 255) }
 
     private fun cachedContinueWatching(): List<Pair<PlaybackIdentity, Double>>? = try {
@@ -1863,7 +1863,7 @@ class MainActivity : Activity() {
                 Triple(addon, catalog, pool.submit(java.util.concurrent.Callable { runCatching { catalogAddons.items(addon, catalog) } })) } }
             // MDBList lists the viewer picked (Settings → Home rows): one cached request each.
             val mdbTasks = if (publicPreview) emptyList() else mdbLists().map { list ->
-                list to pool.submit(java.util.concurrent.Callable { runCatching { mdbListApi.items(list.id) } }) }
+                list to pool.submit(java.util.concurrent.Callable { runCatching { mdbListApi.items(list.id, sort = listSort(MdbListLists.rowId(list))) } }) }
             // The latest movie and show posts on the viewer's indexers. A first round that takes longer shows on the next Home.
             val postedTasks = if (publicPreview) emptyMap() else homeRows.hidden.let { off -> IndexerCatalog.ALL.filter { it.row !in off } }
                 .associateWith { posted -> ask { posted.items(store, catalog, catalogAddons, 6_000) } }
@@ -1931,7 +1931,7 @@ class MainActivity : Activity() {
         val addons = catalogAddons.load().flatMap { addon -> addon.catalogs.filterNot { it.live }.map { HomeRow(CatalogAddons.rowId(addon, it), "${it.name} (${addon.name})") } } +
             mdbLists().map { HomeRow(MdbListLists.rowId(it), "${it.name} (MDBList)") }
         // Liked lists on Home (Trakt and the other trackers) can be moved and switched off like any other row.
-        val liked = if (likedOnHome()) likedRowsCache().map { HomeRow(it.id, "${it.title} (${it.trackerName})") } else emptyList()
+        val liked = homeListRows().map { HomeRow(it.id, "${it.title} (${it.trackerName})") }
         val charts = if (flix) listOf(HomeRow(ROW_TOP10_MOVIES, getString(R.string.t_top_10_movies)), HomeRow(ROW_TOP10_SHOWS, getString(R.string.t_top_10_shows)))
             else emptyList()
         val posted = if (IndexerCatalog.indexers(store).isEmpty()) emptyList() else IndexerCatalog.ALL.map { HomeRow(it.row, indexerCatalogTitle(it)) }
@@ -1962,7 +1962,7 @@ class MainActivity : Activity() {
             id.startsWith("featured:") -> catalog.discover(type, "", CatalogApi.SORT_FEATURED, skip)
             id.startsWith(MdbListLists.ROW) -> {
                 val list = MdbListLists.listId(id)?.takeIf { wanted -> mdbLists().any { it.id == wanted } } ?: throw IllegalStateException(getString(R.string.mdbl_removed))
-                mdbListApi.items(list, offset = skip)
+                mdbListApi.items(list, offset = skip, sort = listSort(id))
             }
             id.startsWith("addon:") -> {
                 val parts = id.split(":", limit = 4)
@@ -2048,6 +2048,7 @@ class MainActivity : Activity() {
         val rows = homeRows.arrange(editableHomeRows(), TOP10_ROWS) { it.id }
         val ids = rows.map { it.id }
         val hidden = homeRows.hidden
+        val sorts = ListSort.load(store.get(ListSort.KEY))
         val list = settingsGroup(getString(R.string.t_rows_after_top_10), "home")
         val rowLines = ArrayList<View>()
         val rowDrop: (List<String>, String) -> Unit = { order, moved -> homeRows.setOrder(order); homeRowsPage("row-on:$moved") }
@@ -2056,13 +2057,28 @@ class MainActivity : Activity() {
             settingsDivider(list)
             val on = row.id !in hidden
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)); clipToPadding = false; clipChildren = false }
-            line.addView(text(shelfTitle(row.title), 14, if (on) ink else muted, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
+            val isList = row.id.startsWith(LIKED_ROW) || row.id.startsWith(MdbListLists.ROW)
+            val sorted = if (isList) sorts[row.id] else null
+            line.addView(text(shelfTitle(row.title) + sorted?.let { " · " + listSortLabel(it) }.orEmpty(), 14, if (on) ink else muted, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
                 LinearLayout.LayoutParams(0, -2, 1f))
-            fun control(label: String, tagName: String, description: String, enabled: Boolean, action: () -> Unit) {
+            fun control(label: String, tagName: String, description: String, enabled: Boolean, width: Int = if (label.length > 2) 64 else 46, action: () -> Unit) {
                 line.addView(button(label) { if (enabled) action() }.apply {
                     gravity = Gravity.CENTER; tag = "$tagName:${row.id}"; contentDescription = description
                     alpha = if (enabled) 1f else 0.3f; isFocusable = enabled
-                }, margin(if (label.length > 2) 64 else 46, 38).apply { leftMargin = dp(6) })
+                }, margin(width, 38).apply { leftMargin = dp(6) })
+            }
+            // Lists have their own order and can be deleted. Left of On and Move, which stay in one column down the page.
+            if (isList) {
+                val name = shelfTitle(row.title)
+                val next = ids.getOrNull(ids.indexOf(row.id) + 1) ?: ids.getOrNull(ids.indexOf(row.id) - 1)
+                if (DeviceLayout.tv) {
+                    control(getString(R.string.hl_sort), "row-sort", getString(R.string.hl_sort) + " · " + name, true, 104) { pickListSort(row.id, name) }
+                    control(getString(R.string.hl_delete), "row-delete", getString(R.string.hl_delete) + " · " + name, true, 104) { deleteHomeList(row.id, name, next) }
+                } else control("⋯", "row-more", getString(R.string.hl_options_x, name), true) {
+                    PovAlertBuilder(this).setTitle(name).setItems(arrayOf(getString(R.string.t_sort_by_x, listSortLabel(sorted ?: ListSort.DEFAULT)), getString(R.string.hl_delete))) { _, index ->
+                        if (index == 0) pickListSort(row.id, name) else deleteHomeList(row.id, name, next)
+                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
+                }
             }
             control(if (on) getString(R.string.t_on) else getString(R.string.t_off), "row-on", "${shelfTitle(row.title)} · ${if (on) getString(R.string.t_on) else getString(R.string.t_off)}", true) { homeRows.setVisible(row.id, !on); homeRowsPage("row-on:${row.id}") }
             // TV: Move does what holding OK does (Up and Down carry the row, OK puts it down).
@@ -2090,16 +2106,106 @@ class MainActivity : Activity() {
         val mdbConnected = store.get(MdbListRatings.KEY).isNotBlank()
         mdbLists().forEach { list ->
             settingsRow(mdb, list.name, list.owner, getString(R.string.mdbl_row_remove_detail)) {
-                confirm(getString(R.string.mdbl_remove_confirm, list.name)) {
-                    store.put(MdbListLists.LISTS_KEY, MdbListLists.save(mdbLists().filterNot { it.id == list.id }))
-                    homeRows.forget(MdbListLists.rowId(list)); homeRowsPage()
-                }
+                deleteHomeList(MdbListLists.rowId(list), list.name, null)
             }
         }
         settingsRow(mdb, getString(R.string.mdbl_add), if (mdbConnected) "" else getString(R.string.t_not_set),
             getString(if (mdbConnected) R.string.mdbl_add_detail else R.string.mdbl_needs_key)) { if (mdbConnected) addMdbLists() else addMdbKeyThenLists() }
+        if (likedListSources().isNotEmpty()) {
+            val trackerLists = settingsGroup(getString(R.string.hl_group), "library")
+            settingsRow(trackerLists, getString(R.string.hl_choose), "", getString(R.string.hl_choose_detail)) { chooseLikedLists() }
+            settingsRow(trackerLists, getString(R.string.mdbl_source_link), "", getString(R.string.hl_paste_detail)) { addTrackerList() }
+        }
         body.addView(View(this), margin(-1, 24))
         if (focusTag != null) keepPlace(generation, focusTag, keepScroll) else focusAfterRender(generation)
+    }
+
+    private fun listSort(rowId: String): ListSort = ListSort.load(store.get(ListSort.KEY))[rowId] ?: ListSort.DEFAULT
+    private fun setListSort(rowId: String, sort: ListSort) = store.put(ListSort.KEY, ListSort.save(ListSort.load(store.get(ListSort.KEY)) + (rowId to sort)))
+    /** Changes when a list is added to or deleted from Home, or sorted another way, so a kept Home is drawn again. */
+    private fun homeListsRevision() = listOf(store.get(MdbListLists.LISTS_KEY), store.get(ListSort.KEY), likedRowsCache().filter { it.pasted || it.removed }.joinToString(",") { "${it.id}:${it.removed}" }).joinToString("|")
+    private fun listSortLabel(sort: ListSort) = getString(when (sort) {
+        ListSort.DEFAULT -> R.string.hl_sort_list_order; ListSort.NEWEST -> R.string.hl_sort_newest; ListSort.OLDEST -> R.string.hl_sort_oldest
+        ListSort.ADDED -> R.string.hl_sort_added; ListSort.TITLE -> R.string.hl_sort_title; ListSort.RATING -> R.string.hl_sort_rating; ListSort.POPULAR -> R.string.hl_sort_popular
+    })
+
+    private fun pickListSort(rowId: String, name: String) {
+        val sorts = ListSort.entries
+        PovAlertBuilder(this).setTitle(getString(R.string.t_sort_by) + " · " + name)
+            .setSingleChoiceItems(sorts.map(::listSortLabel).toTypedArray(), sorts.indexOf(listSort(rowId))) { dialog, index ->
+                dialog.dismiss(); setListSort(rowId, sorts[index]); homeRowsPage((if (DeviceLayout.tv) "row-sort:" else "row-more:") + rowId)
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** Deletes a list from Home. Nothing changes on the service: a liked list stays liked, and can be chosen again. */
+    private fun deleteHomeList(rowId: String, name: String, focusNext: String?) {
+        val liked = likedRowsCache().firstOrNull { it.id == rowId && it.liked }
+        confirm(if (liked == null) getString(R.string.mdbl_remove_confirm, name) else getString(R.string.hl_delete_liked, name, liked.trackerName)) {
+            forgetHomeList(rowId); homeRowsPage(focusNext?.let { "row-on:$it" })
+        }
+    }
+
+    private fun forgetHomeList(rowId: String) {
+        if (rowId.startsWith(MdbListLists.ROW)) store.put(MdbListLists.LISTS_KEY, MdbListLists.save(mdbLists().filterNot { MdbListLists.rowId(it) == rowId }))
+        // A liked list is remembered as removed, or the next load of the likes would bring it back.
+        else putLikedRows(likedRowsCache().mapNotNull { row -> if (row.id != rowId) row else if (row.liked) row.copy(pasted = false, removed = true) else null })
+        setListSort(rowId, ListSort.DEFAULT); homeRows.forgetRow(rowId); listRowCache.delete(rowId)
+    }
+
+    /** Settings → Home rows → Choose liked lists: only the ticked ones are on Home; lists liked later wait here. */
+    private fun chooseLikedLists() {
+        load(generation, {
+            val answers = likedListSources().map { tracker -> tracker to runCatching { tracker.refreshLikedLists(); tracker.likedLists() } }
+            // One service down still offers the other's lists.
+            answers.mapNotNull { (tracker, lists) -> lists.getOrNull()?.let { tracker to it } }.ifEmpty { throw answers.first().second.exceptionOrNull()!! }
+        }) { found ->
+            val offered = found.flatMap { (tracker, lists) -> lists.map { (listId, title) -> Triple(likedRowId(tracker, listId), title, tracker.name) } }
+            if (offered.isEmpty()) { toast(getString(R.string.mdbl_none_found)); return@load }
+            val before = homeListRows().map { it.id }.toSet()
+            val ticked = BooleanArray(offered.size) { offered[it].first in before }
+            PovAlertBuilder(this).setTitle(getString(R.string.mdbl_pick))
+                .setMultiChoiceItems(offered.map { "${it.second} · ${it.third}" }.toTypedArray(), ticked) { _, index, checked -> ticked[index] = checked }
+                .setPositiveButton(getString(R.string.t_save)) { _, _ ->
+                    val chosen = offered.filterIndexed { index, _ -> ticked[index] }.map { it.first }.toSet()
+                    val ids = offered.map { it.first }.toSet()
+                    val wasOn = likedOnHome()
+                    found.forEach { (tracker, lists) -> saveLikedRows(tracker, lists) }
+                    putLikedRows(likedRowsCache().map { row -> when {
+                        row.id in chosen -> row.copy(removed = false)
+                        row.id in ids -> row.copy(pasted = false, removed = true)
+                        // Lists of a service that didn't answer stay as they were: off, if liked lists were off.
+                        else -> if (wasOn) row else row.copy(removed = true)
+                    } })
+                    store.put(LIKED_PICKED_KEY, "true"); store.put("wetrakr.home_liked_opt_in", "true")
+                    (chosen - before).forEach { homeRows.setVisible(it, true) }
+                    homeRowsPage()
+                }.setNegativeButton(getString(R.string.t_cancel), null).show()
+        }
+    }
+
+    /** Settings → Home rows → Paste a list link: any public Trakt or WeTrakr list, in the order the link names. */
+    private fun addTrackerList() {
+        inputSetting(getString(R.string.mdbl_source_link), getString(R.string.hl_link_hint), "") { text ->
+            val link = ListLink.parse(text) ?: run { toast(getString(R.string.hl_link_unknown)); return@inputSetting }
+            val tracker = trackerApi(link.service)
+            if (likedListSources().none { it.name == tracker.name }) { toast(getString(R.string.hl_connect_first, tracker.name)); return@inputSetting }
+            load(generation, { tracker.findList(link.path) }) { (listId, title) ->
+                val rowId = likedRowId(tracker, listId)
+                val shown = homeListRows().any { it.id == rowId }
+                val rows = likedRowsCache()
+                putLikedRows(if (rows.any { it.id == rowId }) rows.map { if (it.id == rowId) it.copy(pasted = true, removed = false) else it }
+                    else rows + LikedRow(rowId, tracker.name.lowercase(), tracker.name, listId, title, liked = false, pasted = true))
+                homeRows.setVisible(rowId, true)
+                listAdded(rowId, shown, link.sort)
+            }
+        }
+    }
+
+    /** After a link was pasted: its order is used, also for a list that was on Home already. */
+    private fun listAdded(rowId: String, shown: Boolean, sort: ListSort?) {
+        if (sort != null) setListSort(rowId, sort)
+        toast(if (!shown) getString(R.string.mdbl_added, 1) else if (sort != null) getString(R.string.t_sort_by_x, listSortLabel(sort)) else getString(R.string.mdbl_already))
+        homeRowsPage("row-on:$rowId")
     }
 
     /** No MDBList key yet: ask for it (it also turns on the extra ratings), then go on to the lists. */
@@ -2122,7 +2228,13 @@ class MainActivity : Activity() {
                     1 -> load(generation, { mdbListApi.liked() }) { pickMdbLists(it) }
                     2 -> load(generation, { mdbListApi.top() }) { pickMdbLists(it) }
                     else -> inputSetting(getString(R.string.mdbl_source_link), getString(R.string.mdbl_link_hint), "") { link ->
-                        load(generation, { mdbListApi.resolve(link) }) { saveMdbLists(listOf(it)) }
+                        load(generation, { mdbListApi.resolve(link) }) { list ->
+                            val saved = mdbLists(); val shown = saved.any { it.id == list.id }
+                            try {
+                                if (!shown) store.put(MdbListLists.LISTS_KEY, MdbListLists.save(saved + list))
+                                listAdded(MdbListLists.rowId(list), shown, ListSort.fromMdbLink(link))
+                            } catch (error: Exception) { toast(uiErrorMessage(error)) }
+                        }
                     }
                 }
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -2140,7 +2252,7 @@ class MainActivity : Activity() {
                 val saved = mdbLists()
                 val kept = saved.filter { old -> found.indexOfFirst { it.id == old.id }.let { at -> at < 0 || ticked[at] } }
                 val added = found.filterIndexed { index, list -> ticked[index] && list.id !in shown }
-                saved.filterNot { old -> kept.any { it.id == old.id } }.forEach { homeRows.forget(MdbListLists.rowId(it)) }
+                saved.filterNot { old -> kept.any { it.id == old.id } }.forEach { forgetHomeList(MdbListLists.rowId(it)) }
                 saveMdbLists(added, kept)
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
     }
@@ -4983,7 +5095,7 @@ class MainActivity : Activity() {
         val ranked = mapOf("movie" to (if (ROW_TOP10_MOVIES in off) emptySet() else movies.take(10).map { it.imdbId }.toSet()),
             "series" to (if (ROW_TOP10_SHOWS in off) emptySet() else shows.take(10).map { it.imdbId }.toSet()))
         // Rows after Top 10 follow the viewer's order from Settings → Home rows, without the ones they switched off.
-        val liked = if (flix && likedOnHome()) likedRowsCache().map { CatalogApi.HomeShelf(it.title, "liked", emptyList(), id = it.id) } else emptyList()
+        val liked = homeListRows().filter { flix || !it.liked }.map { CatalogApi.HomeShelf(it.title, "liked", emptyList(), id = it.id) }
         val others = homeRows.visible(rows.filterNotNull() + liked) { it.id }.mapNotNull { row ->
             if (row.id.startsWith(LIKED_ROW)) return@mapNotNull row
             if (row.unavailable) return@mapNotNull row
@@ -5101,7 +5213,8 @@ class MainActivity : Activity() {
             read(id, { tracker.likedLists() }) { lists ->
                 saveLikedRows(tracker, lists)
                 val hidden = homeRows.hidden
-                lists.filter { (listId, _) -> likedRowId(tracker, listId).let { it !in known && it !in hidden } }.forEach { (listId, title) ->
+                val wanted = homeListRows().map { it.id }.toSet()
+                lists.filter { (listId, _) -> likedRowId(tracker, listId).let { it !in known && it !in hidden && it in wanted } }.forEach { (listId, title) ->
                     val slot = column().apply { tag = "liked-slot:${likedRowId(tracker, listId)}" }
                     body.addView(slot, margin(-1, -2))
                     fillLikedShelf(id, slot, tracker, listId, title)
@@ -5110,22 +5223,47 @@ class MainActivity : Activity() {
         }
     }
 
-    private data class LikedRow(val id: String, val tracker: String, val trackerName: String, val listId: String, val title: String)
+    private data class LikedRow(val id: String, val tracker: String, val trackerName: String, val listId: String, val title: String,
+                                /** Among the viewer's likes on the service; added here with a link; liked but not wanted on Home. */
+                                val liked: Boolean = true, val pasted: Boolean = false, val removed: Boolean = false)
+    /** The list rows Home shows: added ones always, liked ones while "Liked lists on Home" is on. */
+    private fun homeListRows(): List<LikedRow> = if (publicPreview || !::store.isInitialized) emptyList() else likedOnHome().let { on -> likedRowsCache().filter { it.pasted || on && !it.removed } }
     private fun likedOnHome() = !publicPreview && ::store.isInitialized && store.get("wetrakr.home_liked_opt_in") == "true"
     private fun likedRowId(tracker: Tracker, listId: String) = "$LIKED_ROW${tracker.name.lowercase()}:$listId"
 
     /** The liked lists Home showed last, so Settings → Home rows can order them and Home can place them before they load. */
-    private fun likedRowsCache(): List<LikedRow> = runCatching {
-        val array = org.json.JSONArray(store.get(LIKED_ROWS_KEY).ifBlank { "[]" })
+    private fun likedRowsCache(): List<LikedRow> {
+        // Asked for by every list row and page check: parsed again only after a change.
+        val saved = store.get(LIKED_ROWS_KEY)
+        likedRowsParsed?.takeIf { it.first == saved }?.let { return it.second }
+        return parseLikedRows(saved).also { likedRowsParsed = saved to it }
+    }
+    @Volatile private var likedRowsParsed: Pair<String, List<LikedRow>>? = null
+    private fun parseLikedRows(saved: String): List<LikedRow> = runCatching {
+        val array = org.json.JSONArray(saved.ifBlank { "[]" })
         (0 until array.length()).map { index -> array.getJSONObject(index).let {
-            LikedRow(it.getString("id"), it.getString("tracker"), it.optString("name"), it.getString("list"), it.getString("title")) } }
+            LikedRow(it.getString("id"), it.getString("tracker"), it.optString("name"), it.getString("list"), it.getString("title"),
+                it.optBoolean("liked", true), it.optBoolean("pasted"), it.optBoolean("removed")) } }
     }.getOrDefault(emptyList())
 
     private fun saveLikedRows(tracker: Tracker, lists: List<Pair<String, String>>) {
         val key = tracker.name.lowercase()
-        val rows = likedRowsCache().filter { it.tracker != key } + lists.map { (listId, title) -> LikedRow(likedRowId(tracker, listId), key, tracker.name, listId, title) }
+        val (known, others) = likedRowsCache().partition { it.tracker == key }
+        val saved = known.associateBy { it.id }
+        // Once the viewer chose their lists, one liked later isn't put on Home by itself.
+        val picked = store.get(LIKED_PICKED_KEY) == "true"
+        val likes = lists.map { (listId, title) -> likedRowId(tracker, listId).let { id ->
+            LikedRow(id, key, tracker.name, listId, title, pasted = saved[id]?.pasted == true, removed = saved[id]?.removed ?: picked) } }
+        val liked = likes.map { it.id }.toSet()
+        putLikedRows(others + likes + known.filter { it.pasted && it.id !in liked }.map { it.copy(liked = false) })
+    }
+
+    private fun putLikedRows(rows: List<LikedRow>) {
+        // Usually unchanged since the last Home: saving encrypts, which takes a TV about 20 ms on the main thread.
+        if (rows == likedRowsCache()) return
         store.put(LIKED_ROWS_KEY, org.json.JSONArray(rows.map { row ->
             org.json.JSONObject().put("id", row.id).put("tracker", row.tracker).put("name", row.trackerName).put("list", row.listId).put("title", row.title)
+                .put("liked", row.liked).put("pasted", row.pasted).put("removed", row.removed)
         }).toString())
     }
 
@@ -5139,30 +5277,51 @@ class MainActivity : Activity() {
     }
 
     private fun fillLikedShelf(id: Int, slot: LinearLayout, tracker: Tracker, listId: String, title: String) {
-        // A liked list its owner made private or deleted answers 401/403 while the account is fine: drop that shelf.
-        read(id, { try { tracker.likedListPreview(listId) } catch (_: Exception) { null } }) { items ->
-            if (items == null) { body.removeView(slot); return@read }
-            mediaRow(title, items, slot) {
-                navigate { val pageId = page(title, getString(R.string.t_liked_list_wetrakr)); read(pageId, { tracker.likedListItems(listId) }) { mediaGrid(it) } }
+        // Drawn at once from the titles saved last time; the service is only asked again every few hours, and a row that
+        // comes back the same is left alone. So more lists on Home don't make it open slower.
+        val rowId = likedRowId(tracker, listId)
+        fun draw(items: List<MediaItemData>) { slot.removeAllViews(); mediaRow(title, items, slot) { navigate { likedListPage(tracker, listId, title) } } }
+        read(id, { listRowCache.load(rowId, listSort(rowId)) }) { saved ->
+            saved?.let { draw(it.items) }
+            if (saved?.fresh == true) return@read
+            read(id, { runCatching { listSort(rowId).let { sort -> tracker.likedListPreview(listId, sort).also { listRowCache.save(rowId, sort, it) } } } }) { answer ->
+                val items = answer.getOrNull()
+                if (items == null) {
+                    // A list its owner made private or deleted answers 401/403/404 while the account is fine: that row goes.
+                    // Any other failure keeps the saved titles.
+                    val gone = (answer.exceptionOrNull() as? ApiException)?.code in setOf(401, 403, 404)
+                    if (saved == null || gone) body.removeView(slot)
+                } else if ((saved == null || !ListRowCache.same(items, saved.items)) && !slot.hasFocus()) draw(items)
             }
         }
+    }
+
+    private val listRowCache by lazy { ListRowCache(java.io.File(filesDir, "list_rows")) }
+
+    /** A whole list from "See all", in the order picked for it. */
+    private fun likedListPage(tracker: Tracker, listId: String, title: String) {
+        val id = page(title, tracker.name)
+        read(id, { tracker.likedListItems(listId, listSort(likedRowId(tracker, listId))) }) { mediaGrid(it) }
     }
 
     private fun likedLists(id: Int, home: Boolean, wetrakr: Tracker = this.wetrakr) {
         val host = column().apply { tag = if (home) "wetrakr-home-liked:${wetrakr.name}" else "wetrakr-section-liked" }
         body.addView(host, margin(-1, -2, top = 10))
         if (flix) { flixLikedLists(id, host, wetrakr); return }
-        read(id, { wetrakr.likedLists() }) { lists ->
+        read(id, { wetrakr.likedLists() }) { all ->
+            if (home) saveLikedRows(wetrakr, all)
+            val wanted = homeListRows().map { it.id }.toSet()
+            val lists = if (home) all.filter { (listId, _) -> likedRowId(wetrakr, listId) in wanted } else all
             if (lists.isEmpty() && !home) host.addView(text(getString(R.string.t_no_liked_lists_on_x_yet, wetrakr.name), 13, muted))
             if (lists.isNotEmpty()) {
                 host.addView(text(getString(R.string.t_liked_lists_x, wetrakr.name), 20, ink, true), margin(-1, -2, bottom = 8))
                 lists.forEach { (listId, title) ->
                     host.addView(button("$title  ›") {
-                        navigate { val pageId = page(title, getString(R.string.t_liked_list_wetrakr)); read(pageId, { wetrakr.likedListItems(listId) }) { mediaGrid(it) } }
+                        navigate { likedListPage(wetrakr, listId, title) }
                     }, margin(-1, 40, bottom = 4))
                     val row = LinearLayout(this).apply { setPadding(dp(3), dp(4), dp(10), dp(4)); clipChildren = false }
                     host.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; clipChildren = false; addView(row) })
-                    read(id, { wetrakr.likedListPreview(listId) }) { items ->
+                    read(id, { wetrakr.likedListPreview(listId, listSort(likedRowId(wetrakr, listId))) }) { items ->
                         items.forEach { item -> row.addView(card(item), margin(cardWidth(), theme.layout.cardHeightDp, right = theme.layout.cardGapDp)) }
                     }
                 }
@@ -5182,10 +5341,10 @@ class MainActivity : Activity() {
                 body.addView(slot, ++index, margin(-1, -2))
                 // A liked list its owner made private or deleted answers 401/403 while the account is fine:
                 // drop that shelf instead of a page-wide "authorization expired" error.
-                read(id, { try { wetrakr.likedListPreview(listId) } catch (_: Exception) { null } }) { items ->
+                read(id, { try { wetrakr.likedListPreview(listId, listSort(likedRowId(wetrakr, listId))) } catch (_: Exception) { null } }) { items ->
                     if (items == null) { body.removeView(slot); return@read }
                     mediaRow(title, items, slot) {
-                        navigate { val pageId = page(title, getString(R.string.t_liked_list_wetrakr)); read(pageId, { wetrakr.likedListItems(listId) }) { mediaGrid(it) } }
+                        navigate { likedListPage(wetrakr, listId, title) }
                     }
                 }
             }
@@ -7827,7 +7986,7 @@ class MainActivity : Activity() {
         /** Chips and buttons everywhere: fully round ends (a pill) at chip height, softly rounded when taller. */
         const val CHIP_RADIUS = 20
         const val LIVE_CARD_RADIUS = 12
-        const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val FEATURE_AFTER_SLIDE_MS = 400L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val KITSU_ITEM = "kitsu:"; const val LIVE_PAGE = 60; const val LIVE_CHIPS_MAX = 12; const val LIVE_FAVOURITES = -2; const val LIVE_CARD_DP = 102; const val LIVE_FAVOURITES_MAX = 100; const val LIVE_RECENT_MAX = 30; const val IPTV_LIBRARY_PAGE = 60; const val IPTV_FEATURE_DELAY_MS = 450L; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
+        const val LIKED_PICKED_KEY = "home_rows.liked_picked"; const val HOME_ROW_SCROLL_MS = 200L; const val ROW_GLIDE_MS = 320L; const val FEATURE_AFTER_SLIDE_MS = 400L; const val ROW_FLOW_MS = 170L; const val EXPAND_ANIMATED = true; const val KITSU_ITEM = "kitsu:"; const val LIVE_PAGE = 60; const val LIVE_CHIPS_MAX = 12; const val LIVE_FAVOURITES = -2; const val LIVE_CARD_DP = 102; const val LIVE_FAVOURITES_MAX = 100; const val LIVE_RECENT_MAX = 30; const val IPTV_LIBRARY_PAGE = 60; const val IPTV_FEATURE_DELAY_MS = 450L; const val RATING_BADGE = "rating-badge"; const val LIKED_ROW = "liked:"; const val LIKED_ROWS_KEY = "home_rows.liked_lists"; const val SEARCH_LIST_DP = 210
         const val NEIGHBOURS_AFTER_SLIDE_MS = 700L
         const val SHELVES_AHEAD = 2; const val CARDS_AHEAD = 10
         const val HOME_ROW_SPRING_MS = 350L; const val HOME_ROW_STIFF = 24f
@@ -15192,6 +15351,10 @@ class MainActivity : Activity() {
             }
             settingsToggle(captions, getString(R.string.t_find_missing_subtitles), getString(R.string.t_when_a_video_has_no_subtitles),
                 subtitlePreferences.autoFetch) { on -> SubtitlePreferences(this).autoFetch = on }
+            settingsToggle(captions, getString(R.string.t_start_subtitles_off), getString(R.string.t_start_subtitles_off_hint),
+                subtitlePreferences.startOff) { on ->
+                SubtitlePreferences(this).startOff = on; InAppPlaybackSession.refreshSubtitleLanguage()
+            }
             settingsRow(captions, getString(R.string.t_subtitle_style), "${subtitlePreferences.fontLabel} · ${subtitlePreferences.sizeLabel}",
                 getString(R.string.t_font_size_text_and_outline_colors)) {
                 navigate { subtitleStylePage() }

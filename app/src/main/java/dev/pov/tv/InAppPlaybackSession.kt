@@ -1303,8 +1303,9 @@ object InAppPlaybackSession {
                     exo.setMediaItem(item.buildUpon().setSubtitleConfigurations(configs).build(), false)
                     exo.prepare()
                 }
-                // Needed (no subtitle in the viewer's language): now. Only extra choices: when the subtitle menu opens.
-                if (extrasOnly) { pendingSubtitles = add; dev.pov.tv.DiagLog.i("PovSubtitles", "${found.size} extra online subtitles kept for the subtitle menu") }
+                // Needed (no subtitle in the viewer's language): now. Only extra choices, or subtitles off at the start: when
+                // the subtitle menu opens.
+                if (extrasOnly || preferences.startOff && C.TRACK_TYPE_TEXT in exo.trackSelectionParameters.disabledTrackTypes) { pendingSubtitles = add; dev.pov.tv.DiagLog.i("PovSubtitles", "${found.size} extra online subtitles kept for the subtitle menu") }
                 else add()
             }
         }.apply { isDaemon = true; name = "pov-subtitles" }.start()
@@ -1650,6 +1651,8 @@ object InAppPlaybackSession {
         if (subtitlesChecked) return
         val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
         if (text.isEmpty()) return
+        // Start with subtitles off: nothing is chosen (a forced track included) until the viewer turns subtitles on.
+        if (C.TRACK_TYPE_TEXT in exo.trackSelectionParameters.disabledTrackTypes && SubtitlePreferences(application!!).startOff) return
         subtitlesChecked = true
         text.forEach { group -> (0 until group.length).forEach { index -> val format = group.getTrackFormat(index)
             dev.pov.tv.DiagLog.i("PovSubtitles", "track lang=${format.language} label=${format.label} flags=${format.selectionFlags} " +

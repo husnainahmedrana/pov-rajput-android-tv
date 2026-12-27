@@ -292,6 +292,8 @@ class WeTrakrApiTest {
         assertEquals(listOf("125" to "Example favourites"), h.api.likedLists())
         assertEquals("tt1234567", h.api.likedListPreview("125").single().imdbId)
         assertEquals("tt1234567", h.api.likedListItems("125").single().imdbId)
+        h.api.likedListPreview("125", ListSort.NEWEST); assertTrue(h.calls.last().contains("/lists/125/items/all?page=1&limit=20&sort_by=release_date&sort_dir=desc"))
+        h.api.likedListItems("125", ListSort.TITLE); assertTrue(h.calls.last().contains("/lists/125/items/all?sort_by=title&sort_dir=asc&page=1"))
         val count = h.calls.size; h.api.likedListPreview("125"); h.api.likedLists(); assertEquals(count, h.calls.size)
         assertTrue(failure { h.api.likedListItems("../bad") } is IllegalArgumentException)
     }

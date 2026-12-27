@@ -122,13 +122,13 @@ class WeTrakrApi internal constructor(
         val list = entry.optJSONObject("list") ?: return@mapNotNull null
         list.optString("id").takeIf { it.matches(Regex("[1-9][0-9]{0,18}")) }?.let { it to list.optString("name", "List") }
     }.distinctBy { it.first }
-    override fun likedListItems(id: String): List<MediaItemData> {
+    override fun likedListItems(id: String, sort: ListSort): List<MediaItemData> {
         require(id.matches(Regex("[1-9][0-9]{0,18}"))) { "Invalid WeTrakr list." }
-        return pages("/lists/$id/items/all").mapNotNull(::media)
+        return pages("/lists/$id/items/all" + sort.weTrakrQuery.replaceFirst('&', '?')).mapNotNull(::media)
     }
-    override fun likedListPreview(id: String): List<MediaItemData> {
+    override fun likedListPreview(id: String, sort: ListSort): List<MediaItemData> {
         require(id.matches(Regex("[1-9][0-9]{0,18}"))) { "Invalid WeTrakr list." }
-        val path = "/lists/$id/items/all?page=1&limit=20"
+        val path = "/lists/$id/items/all?page=1&limit=20${sort.weTrakrQuery}"
         val key = "${accountRevision()}:$path"
         cache[key]?.takeIf { elapsed() - it.at in 0..ttl(path) }?.let { return it.records.mapNotNull(::media) }
         synchronized(inFlight.computeIfAbsent(key) { Any() }) {
@@ -279,6 +279,12 @@ class WeTrakrApi internal constructor(
             throw ApiException(0, L10n.tr(R.string.t_wetrakr_could_not_confirm_list_removal, "WeTrakr could not confirm list removal. Refresh the list and try again."))
         }
         cache.clear()
+    }
+    override fun refreshLikedLists() = forget("/sync/likes/lists")
+    override fun findList(path: String): Pair<String, String> {
+        val list = parseObject(request(path))
+        val id = list.optString("id").takeIf { it.matches(Regex("[1-9][0-9]{0,18}")) } ?: malformed()
+        return id to list.optString("name").trim().ifBlank { "List" }
     }
     override fun watchlist(type: String): List<MediaItemData> {
         require(type in setOf("movie", "series")) { "Invalid WeTrakr watchlist type." }

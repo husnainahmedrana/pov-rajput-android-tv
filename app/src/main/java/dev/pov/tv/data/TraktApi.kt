@@ -121,17 +121,23 @@ class TraktApi internal constructor(
         val list = entry.optJSONObject("list") ?: return@mapNotNull null
         list.optJSONObject("ids")?.optLong("trakt")?.takeIf { it > 0 }?.let { it.toString() to list.optString("name", "List") }
     }.distinctBy { it.first }
-    override fun likedListItems(id: String): List<MediaItemData> {
+    override fun likedListItems(id: String, sort: ListSort): List<MediaItemData> {
         require(id.matches(Regex("[1-9][0-9]{0,18}"))) { "Invalid Trakt list." }
-        return pages("/lists/$id/items/movie,show").mapNotNull(::listMedia)
+        return pages("/lists/$id/items/movie,show" + sort.traktQuery.replaceFirst('&', '?')).mapNotNull(::listMedia).let(sort::byYear)
     }
-    override fun likedListPreview(id: String): List<MediaItemData> {
+    override fun likedListPreview(id: String, sort: ListSort): List<MediaItemData> {
         require(id.matches(Regex("[1-9][0-9]{0,18}"))) { "Invalid Trakt list." }
-        val path = "/lists/$id/items/movie,show?page=1&limit=20"
+        val path = "/lists/$id/items/movie,show?page=1&limit=20${sort.traktQuery}"
         return once(path) {
             val array = try { JSONArray(request(path)) } catch (error: ApiException) { throw error } catch (_: Exception) { malformed() }
             (0 until array.length()).mapNotNull(array::optJSONObject)
-        }.mapNotNull(::listMedia)
+        }.mapNotNull(::listMedia).let(sort::byYear)
+    }
+    override fun refreshLikedLists() = forget("/users/likes/lists")
+    override fun findList(path: String): Pair<String, String> {
+        val list = parseObject(request(path))
+        val id = list.optJSONObject("ids")?.optLong("trakt")?.takeIf { it > 0 } ?: malformed()
+        return id.toString() to list.optString("name").trim().ifBlank { "List" }
     }
     override fun lists(): List<Pair<String, String>> = pages("/users/me/lists", paginated = false).mapNotNull { record ->
         record.optJSONObject("ids")?.optLong("trakt")?.takeIf { it > 0 }?.let { it.toString() to record.optString("name", "List") }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hl_sort">Ordina</string>
+    <string name="hl_delete">Elimina</string>
+    <string name="hl_options_x">Opzioni per %1$s</string>
+    <string name="hl_sort_list_order">Ordine della lista</string>
+    <string name="hl_sort_newest">Prima i più recenti (data di uscita)</string>
+    <string name="hl_sort_oldest">Prima i più vecchi (data di uscita)</string>
+    <string name="hl_sort_added">Aggiunti di recente</string>
+    <string name="hl_sort_title">Titolo A–Z</string>
+    <string name="hl_sort_rating">Più votati</string>
+    <string name="hl_sort_popular">Più popolari</string>
+    <string name="hl_group">Liste Trakt e WeTrakr</string>
+    <string name="hl_paste_detail">Aggiungi alla Home una lista pubblica di Trakt o WeTrakr. L’ordinamento nel link viene mantenuto.</string>
+    <string name="hl_link_hint">trakt.tv/users/nome/lists/nome-lista</string>
+    <string name="hl_link_unknown">Incolla il link di una lista da trakt.tv o wetrakr.com.</string>
+    <string name="hl_connect_first">Collega prima %1$s (Impostazioni → Tracciamento).</string>
+    <string name="hl_delete_liked">Togliere %1$s dalla Home? Resta tra le liste che ti piacciono su %2$s e puoi aggiungerla di nuovo con «Scegli le liste che ti piacciono».</string>
+    <string name="hl_choose">Scegli le liste che ti piacciono</string>
+    <string name="hl_choose_detail">Seleziona le liste da mostrare nella Home. Le altre restano tra i tuoi Mi piace su Trakt o WeTrakr.</string>
+</resources>

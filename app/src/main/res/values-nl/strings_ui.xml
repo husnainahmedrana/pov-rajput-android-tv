@@ -481,6 +481,8 @@
     <string name="t_files_in_your_aiostreams_library_newest">Bestanden in je AIOStreams-bibliotheek, nieuwste eerst. Kies er een om af te spelen.</string>
     <string name="t_fill">Vullen</string>
     <string name="t_fill_screen">Scherm vullen</string>
+    <string name="t_start_subtitles_off">Starten zonder ondertitels</string>
+    <string name="t_start_subtitles_off_hint">Video\'s starten zonder ondertitels. Je taal blijft ingesteld en je kunt ondertitels in de speler aanzetten.</string>
     <string name="t_find_missing_subtitles">Ontbrekende ondertitels zoeken</string>
     <string name="t_find_movies_and_tv_shows_by">Zoek films en series op titel</string>
     <string name="t_find_something_worth_your_evening">Vind iets dat je avond waard is.</string>
@@ -620,7 +622,6 @@
     <string name="t_library_links_on_top_or_off">Bibliotheeklinks bovenaan (of uit), daarna wat volgt (taal, kwaliteit, Voorkeur of grootte) en de richting van elk. Automatisch afspelen volgt deze volgorde.</string>
     <string name="t_licences_and_credits_for_the_code">Licenties en vermeldingen voor de code en lettertypen waarop de app bouwt.</string>
     <string name="t_light_grey">Lichtgrijs</string>
-    <string name="t_liked_list_wetrakr">Gelikete lijst · WeTrakr</string>
     <string name="t_liked_lists_on_home">Gelikete lijsten op de startpagina</string>
     <string name="t_liked_lists_x">Gelikete lijsten · %1$s</string>
     <string name="t_link_filters">Linkfilters</string>

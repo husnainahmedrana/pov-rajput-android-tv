@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hl_sort">Sorteren</string>
+    <string name="hl_delete">Wissen</string>
+    <string name="hl_options_x">Opties voor %1$s</string>
+    <string name="hl_sort_list_order">Volgorde van de lijst</string>
+    <string name="hl_sort_newest">Nieuwste eerst (releasedatum)</string>
+    <string name="hl_sort_oldest">Oudste eerst (releasedatum)</string>
+    <string name="hl_sort_added">Onlangs toegevoegd</string>
+    <string name="hl_sort_title">Titel A–Z</string>
+    <string name="hl_sort_rating">Hoogst gewaardeerd</string>
+    <string name="hl_sort_popular">Populairst</string>
+    <string name="hl_group">Trakt- en WeTrakr-lijsten</string>
+    <string name="hl_paste_detail">Zet een openbare Trakt- of WeTrakr-lijst op Home. De sortering in de link blijft behouden.</string>
+    <string name="hl_link_hint">trakt.tv/users/naam/lists/lijstnaam</string>
+    <string name="hl_link_unknown">Plak een lijstlink van trakt.tv of wetrakr.com.</string>
+    <string name="hl_connect_first">Koppel eerst %1$s (Instellingen → Tracking).</string>
+    <string name="hl_delete_liked">%1$s van Home halen? De lijst blijft in je gelikete lijsten op %2$s en je kunt hem weer toevoegen met ‘Gelikete lijsten kiezen’.</string>
+    <string name="hl_choose">Gelikete lijsten kiezen</string>
+    <string name="hl_choose_detail">Vink de gelikete lijsten aan die je op Home wilt. De andere blijven geliket op Trakt of WeTrakr.</string>
+</resources>

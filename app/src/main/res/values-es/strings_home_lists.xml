@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hl_sort">Ordenar</string>
+    <string name="hl_delete">Eliminar</string>
+    <string name="hl_options_x">Opciones de %1$s</string>
+    <string name="hl_sort_list_order">Orden de la lista</string>
+    <string name="hl_sort_newest">Más recientes primero (fecha de estreno)</string>
+    <string name="hl_sort_oldest">Más antiguos primero (fecha de estreno)</string>
+    <string name="hl_sort_added">Añadidos recientemente</string>
+    <string name="hl_sort_title">Título A–Z</string>
+    <string name="hl_sort_rating">Mejor valorados</string>
+    <string name="hl_sort_popular">Más populares</string>
+    <string name="hl_group">Listas de Trakt y WeTrakr</string>
+    <string name="hl_paste_detail">Añade a Inicio una lista pública de Trakt o WeTrakr. Se conserva el orden indicado en el enlace.</string>
+    <string name="hl_link_hint">trakt.tv/users/nombre/lists/nombre-lista</string>
+    <string name="hl_link_unknown">Pega un enlace de lista de trakt.tv o wetrakr.com.</string>
+    <string name="hl_connect_first">Conecta %1$s primero (Ajustes → Seguimiento).</string>
+    <string name="hl_delete_liked">¿Quitar %1$s de Inicio? Seguirá entre las listas que te gustan en %2$s y podrás volver a añadirla con «Elegir listas que te gustan».</string>
+    <string name="hl_choose">Elegir listas que te gustan</string>
+    <string name="hl_choose_detail">Marca las listas que quieres en Inicio. Las demás te seguirán gustando en Trakt o WeTrakr.</string>
+</resources>

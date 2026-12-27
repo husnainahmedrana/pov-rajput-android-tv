@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hl_sort">Sortieren</string>
+    <string name="hl_delete">Löschen</string>
+    <string name="hl_options_x">Optionen für %1$s</string>
+    <string name="hl_sort_list_order">Listenreihenfolge</string>
+    <string name="hl_sort_newest">Neueste zuerst (Erscheinungsdatum)</string>
+    <string name="hl_sort_oldest">Älteste zuerst (Erscheinungsdatum)</string>
+    <string name="hl_sort_added">Zuletzt hinzugefügt</string>
+    <string name="hl_sort_title">Titel A–Z</string>
+    <string name="hl_sort_rating">Beste Bewertung</string>
+    <string name="hl_sort_popular">Beliebteste</string>
+    <string name="hl_group">Trakt- und WeTrakr-Listen</string>
+    <string name="hl_paste_detail">Füge eine öffentliche Trakt- oder WeTrakr-Liste zur Startseite hinzu. Eine Sortierung im Link bleibt erhalten.</string>
+    <string name="hl_link_hint">trakt.tv/users/name/lists/listenname</string>
+    <string name="hl_link_unknown">Füge einen Listenlink von trakt.tv oder wetrakr.com ein.</string>
+    <string name="hl_connect_first">Verbinde zuerst %1$s (Einstellungen → Tracking).</string>
+    <string name="hl_delete_liked">%1$s von der Startseite entfernen? Die Liste bleibt in deinen gelikten Listen auf %2$s und lässt sich über „Gelikte Listen auswählen“ wieder hinzufügen.</string>
+    <string name="hl_choose">Gelikte Listen auswählen</string>
+    <string name="hl_choose_detail">Wähle die gelikten Listen für die Startseite. Die anderen bleiben auf Trakt oder WeTrakr gelikt.</string>
+</resources>

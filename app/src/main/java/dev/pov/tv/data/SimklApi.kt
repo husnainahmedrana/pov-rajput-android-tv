@@ -212,8 +212,8 @@ class SimklApi internal constructor(
     override fun listItems(id: String): List<MediaItemData> = emptyList()
     override fun removeListItem(listId: String, identity: PlaybackIdentity) = throw ApiException(0, L10n.tr(R.string.t_simkl_lists_aren_t_supported_yet, "Simkl lists aren't supported yet."))
     override fun likedLists(): List<Pair<String, String>> = emptyList()
-    override fun likedListItems(id: String): List<MediaItemData> = emptyList()
-    override fun likedListPreview(id: String): List<MediaItemData> = emptyList()
+    override fun likedListItems(id: String, sort: ListSort): List<MediaItemData> = emptyList()
+    override fun likedListPreview(id: String, sort: ListSort): List<MediaItemData> = emptyList()
 
     private fun history(identity: PlaybackIdentity, watchedAt: String?) {
         val item = JSONObject().put("ids", ids(identity))

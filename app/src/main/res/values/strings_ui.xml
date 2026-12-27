@@ -481,6 +481,8 @@
     <string name="t_files_in_your_aiostreams_library_newest">Files in your AIOStreams library, newest first. Select one to play it.</string>
     <string name="t_fill">Fill</string>
     <string name="t_fill_screen">Fill screen</string>
+    <string name="t_start_subtitles_off">Start with subtitles off</string>
+    <string name="t_start_subtitles_off_hint">Videos start without subtitles. Your language stays set, and you can turn subtitles on in the player.</string>
     <string name="t_find_missing_subtitles">Find missing subtitles</string>
     <string name="t_find_movies_and_tv_shows_by">Find movies and TV shows by title</string>
     <string name="t_find_something_worth_your_evening">Find something worth your evening.</string>
@@ -620,7 +622,6 @@
     <string name="t_library_links_on_top_or_off">Library links on top (or off), then what comes next (language, quality, Preferred or size) and each one\'s direction. Auto-play follows this order.</string>
     <string name="t_licences_and_credits_for_the_code">Licences and credits for the code and fonts this app builds on.</string>
     <string name="t_light_grey">Light grey</string>
-    <string name="t_liked_list_wetrakr">Liked list · WeTrakr</string>
     <string name="t_liked_lists_on_home">Liked lists on Home</string>
     <string name="t_liked_lists_x">Liked lists · %1$s</string>
     <string name="t_link_filters">Link filters</string>

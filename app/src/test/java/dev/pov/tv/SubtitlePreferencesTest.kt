@@ -32,6 +32,21 @@ class SubtitlePreferencesTest {
         assertTrue(third.transparentBackground); assertFalse(third.boldText)
     }
 
+    @Test fun `starting with subtitles off keeps the language and only turns subtitles off`() {
+        val text = androidx.media3.common.C.TRACK_TYPE_TEXT
+        val base = androidx.media3.common.TrackSelectionParameters.Builder(context).build()
+        val preferences = SubtitlePreferences(context).apply { language = "es" }
+        assertFalse(preferences.startOff)
+        assertFalse(text in preferences.trackParameters(base).disabledTrackTypes)
+        preferences.startOff = true
+        val off = SubtitlePreferences(context).trackParameters(base)
+        assertTrue(text in off.disabledTrackTypes); assertEquals("es", off.preferredTextLanguages.first())
+        preferences.language = ""
+        assertTrue(text in preferences.trackParameters(base).disabledTrackTypes)
+        preferences.startOff = false; preferences.language = "es"
+        assertFalse(text in preferences.trackParameters(off).disabledTrackTypes)
+    }
+
     @Test fun `new installs get bold white Lato, medium, with a black drop shadow and no box`() {
         val preferences = SubtitlePreferences(context)
         val style = preferences.style(CaptionStyleCompat(Color.YELLOW, Color.BLUE, Color.RED, CaptionStyleCompat.EDGE_TYPE_NONE, Color.GREEN, Typeface.SERIF))

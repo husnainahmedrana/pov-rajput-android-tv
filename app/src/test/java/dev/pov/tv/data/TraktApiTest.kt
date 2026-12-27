@@ -65,6 +65,26 @@ class TraktApiTest {
         assertNull("A deliberate disconnect is not a lapsed sign-in", h.api.relinkMessage())
     }
 
+    @Test fun `a list liked a moment ago is found after a refresh`() {
+        val h = Harness(); h.connect(); var lists = 1
+        h.handler = { _, _ -> (1..lists).joinToString(",", "[", "]") { "{\"list\":{\"name\":\"L$it\",\"ids\":{\"trakt\":$it}}}" } }
+        assertEquals(1, h.api.likedLists().size)
+        lists = 2
+        assertEquals("kept for a while", 1, h.api.likedLists().size)
+        h.api.refreshLikedLists()
+        assertEquals(listOf("1" to "L1", "2" to "L2"), h.api.likedLists())
+    }
+
+    @Test fun `a pasted list is found and its titles come in the picked order`() {
+        val h = Harness(); h.connect()
+        h.handler = { path, _ -> if (path == "/users/a/lists/b") """{"name":"Mine","ids":{"trakt":55}}""" else """[{"type":"movie","movie":{"title":"Example","ids":{"imdb":"tt1234567"}}}]""" }
+        assertEquals("55" to "Mine", h.api.findList("/users/a/lists/b"))
+        assertEquals("tt1234567", h.api.likedListPreview("55", ListSort.NEWEST).single().imdbId)
+        assertEquals("GET /lists/55/items/movie,show?page=1&limit=20&sort_by=released&sort_how=desc", h.calls.last())
+        h.api.likedListItems("55", ListSort.NEWEST)
+        assertTrue(h.calls.last().startsWith("GET /lists/55/items/movie,show?sort_by=released&sort_how=desc&page=1"))
+    }
+
     @Test fun `removing from continue watching reads first, then deletes`() {
         val h = Harness(); h.connect()
         h.handler = { path, method ->

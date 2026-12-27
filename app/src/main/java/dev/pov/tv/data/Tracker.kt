@@ -61,8 +61,12 @@ interface Tracker {
     fun listItems(id: String): List<MediaItemData>
     fun removeListItem(listId: String, identity: PlaybackIdentity)
     fun likedLists(): List<Pair<String, String>>
-    fun likedListItems(id: String): List<MediaItemData>
-    fun likedListPreview(id: String): List<MediaItemData>
+    /** Forgets the liked lists read before, so one liked a moment ago on the website is in the next answer. */
+    fun refreshLikedLists() = refreshCaches()
+    fun likedListItems(id: String, sort: ListSort = ListSort.DEFAULT): List<MediaItemData>
+    fun likedListPreview(id: String, sort: ListSort = ListSort.DEFAULT): List<MediaItemData>
+    /** The id and name of the public list a pasted link names ([ListLink.path]). */
+    fun findList(path: String): Pair<String, String> = throw UnsupportedOperationException()
 }
 
 /** The tracker chosen in Settings. WeTrakr stays the default for existing installs. */

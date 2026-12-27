@@ -53,11 +53,11 @@ internal class HomeShelfCache(private val file: File, private val now: () -> Lon
         fun sameRows(a: List<CatalogApi.HomeShelf>, b: List<CatalogApi.HomeShelf>) =
             a.map { shelf -> shelf.title to shelf.items.map { it.type + it.imdbId } } == b.map { shelf -> shelf.title to shelf.items.map { it.type + it.imdbId } }
 
-        private fun json(item: MediaItemData) = JSONObject().put("imdbId", item.imdbId).put("type", item.type).put("title", item.title)
+        internal fun json(item: MediaItemData) = JSONObject().put("imdbId", item.imdbId).put("type", item.type).put("title", item.title)
             .put("year", item.year).put("poster", item.poster).put("background", item.background).put("description", item.description)
             .put("genres", JSONArray(item.genres)).put("runtime", item.runtime).put("rating", item.rating)
 
-        private fun item(json: JSONObject) = MediaItemData(json.getString("imdbId"), json.getString("type"), json.getString("title"),
+        internal fun item(json: JSONObject) = MediaItemData(json.getString("imdbId"), json.getString("type"), json.getString("title"),
             json.optString("year"), json.optString("poster"), json.optString("background"), json.optString("description"),
             json.optJSONArray("genres")?.let { genres -> (0 until genres.length()).map(genres::getString) }.orEmpty(),
             json.optString("runtime"), json.optString("rating"))

@@ -481,6 +481,8 @@
     <string name="t_files_in_your_aiostreams_library_newest">Fichiers de votre bibliothèque AIOStreams, du plus récent au plus ancien. Choisissez-en un pour le lire.</string>
     <string name="t_fill">Remplir</string>
     <string name="t_fill_screen">Remplir l\'écran</string>
+    <string name="t_start_subtitles_off">Démarrer sans sous-titres</string>
+    <string name="t_start_subtitles_off_hint">Les vidéos démarrent sans sous-titres. Votre langue reste réglée et vous pouvez activer les sous-titres dans le lecteur.</string>
     <string name="t_find_missing_subtitles">Rechercher les sous-titres manquants</string>
     <string name="t_find_movies_and_tv_shows_by">Trouvez des films et séries par titre</string>
     <string name="t_find_something_worth_your_evening">Trouvez de quoi occuper votre soirée.</string>
@@ -620,7 +622,6 @@
     <string name="t_library_links_on_top_or_off">Liens de la bibliothèque en haut (ou désactivé), puis le critère suivant (langue, qualité, Préféré ou taille) et le sens de chacun. La lecture automatique suit cet ordre.</string>
     <string name="t_licences_and_credits_for_the_code">Licences et crédits du code et des polices sur lesquels repose l\'app.</string>
     <string name="t_light_grey">Gris clair</string>
-    <string name="t_liked_list_wetrakr">Liste aimée · WeTrakr</string>
     <string name="t_liked_lists_on_home">Listes aimées sur l\'accueil</string>
     <string name="t_liked_lists_x">Listes aimées · %1$s</string>
     <string name="t_link_filters">Filtres de liens</string>

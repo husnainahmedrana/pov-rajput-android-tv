@@ -52,22 +52,23 @@ internal class MdbListLists(
     }
 
     /**
-     * Titles of a list in its own order, movies and shows together. The first page (Home's row) is cached; "See all"
+     * Titles of a list in its own order or in [sort]'s, movies and shows together. The first page (Home's row) is cached; "See all"
      * pages ([offset] > 0) are fetched as they are asked for.
      */
-    fun items(list: Long, offset: Int = 0, limit: Int = PAGE): List<MediaItemData> {
+    fun items(list: Long, offset: Int = 0, limit: Int = PAGE, sort: ListSort = ListSort.DEFAULT): List<MediaItemData> {
         require(list > 0 && offset >= 0 && limit in 1..1000)
         val path = "/lists/$list/items"
-        val query = "limit=$limit&offset=$offset&append_to_response=poster"
-        if (offset > 0 || cache == null) return parseItems(call(path, query))
-        val cacheKey = "$list:$limit"
+        val query = "limit=$limit&offset=$offset&append_to_response=poster${sort.mdbQuery}"
+        val byRank = sort == ListSort.DEFAULT
+        if (offset > 0 || cache == null) return parseItems(call(path, query), byRank)
+        val cacheKey = "$list:$limit" + if (byRank) "" else ":${sort.id}"
         val saved = cache.get(cacheKey)?.let { runCatching { JSONObject(it) }.getOrNull() }
         val age = saved?.let { now() - it.optLong("at") } ?: Long.MAX_VALUE
-        fun savedItems() = saved?.optString("answer")?.let { runCatching { parseItems(it) }.getOrNull() }
+        fun savedItems() = saved?.optString("answer")?.let { runCatching { parseItems(it, byRank) }.getOrNull() }
         if (age in 0..FRESH_MS) savedItems()?.let { return it }
         return try {
             val answer = call(path, query)
-            val items = parseItems(answer)
+            val items = parseItems(answer, byRank)
             cache.put(cacheKey, JSONObject().put("at", now()).put("answer", answer).toString())
             items
         } catch (failure: Exception) {
@@ -124,8 +125,8 @@ internal class MdbListLists(
         internal fun parseLists(array: JSONArray): List<MdbList> =
             (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(MdbList::fromJson) }.distinctBy { it.id }
 
-        /** Movies and shows merged back into the list's own order (by rank); titles without an IMDb id are left out. */
-        internal fun parseItems(text: String): List<MediaItemData> {
+        /** Movies and shows merged back into the list's own order (by rank), or as answered for a sorted list; titles without an IMDb id are left out. */
+        internal fun parseItems(text: String, byRank: Boolean = true): List<MediaItemData> {
             val trimmed = text.trim()
             // unified answers are one flat array; the default splits movies and shows.
             val entries = if (trimmed.startsWith("[")) JSONArray(trimmed).let { a -> (0 until a.length()).mapNotNull(a::optJSONObject) }
@@ -137,7 +138,7 @@ internal class MdbListLists(
                 val type = if (entry.optString("mediatype") == "show") "series" else "movie"
                 val poster = entry.optString("poster").takeIf { it.startsWith("https://") }.orEmpty()
                 val year = entry.optInt("release_year", 0).takeIf { it in 1800..2200 }?.toString().orEmpty()
-                val rank = entry.optInt("rank", Int.MAX_VALUE)
+                val rank = if (byRank) entry.optInt("rank", Int.MAX_VALUE) else 0
                 Triple(rank, index, MediaItemData(imdb, type, entry.optString("title").trim().ifBlank { imdb }, year, poster))
             }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }.distinctBy { it.type + it.imdbId }
         }

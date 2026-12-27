@@ -74,6 +74,10 @@ internal class SubtitlePreferences(private val context: Context) {
     var autoFetch: Boolean
         get() = preferences.getBoolean("auto_fetch", true)
         set(value) { preferences.edit().putBoolean("auto_fetch", value).apply() }
+    /** Videos start without subtitles. The language stays set and subtitles are still found, ready to pick in the player. */
+    var startOff: Boolean
+        get() = preferences.getBoolean("start_off", false)
+        set(value) { preferences.edit().putBoolean("start_off", value).apply() }
     var boldText: Boolean
         get() = preferences.getBoolean("bold_text", true)
         set(value) { preferences.edit().putBoolean("bold_text", value).apply() }
@@ -116,10 +120,10 @@ internal class SubtitlePreferences(private val context: Context) {
                     .setPreferredTextRoleFlags(defaults.preferredTextRoleFlags)
                     .setIgnoredTextSelectionFlags(defaults.ignoredTextSelectionFlags)
                     .setSelectUndeterminedTextLanguage(defaults.selectUndeterminedTextLanguage)
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, C.TRACK_TYPE_TEXT in defaults.disabledTrackTypes).build()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, startOff || C.TRACK_TYPE_TEXT in defaults.disabledTrackTypes).build()
             }
             else -> builder.setPreferredTextLanguages(*withFallback(selected)).setPreferredTextRoleFlags(0)
-                .setSelectUndeterminedTextLanguage(false).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+                .setSelectUndeterminedTextLanguage(false).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, startOff).build()
         }
     }
 

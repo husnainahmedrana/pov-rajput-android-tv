@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hl_sort">Sort</string>
+    <string name="hl_delete">Delete</string>
+    <string name="hl_options_x">Options for %1$s</string>
+    <string name="hl_sort_list_order">List order</string>
+    <string name="hl_sort_newest">Newest first (release date)</string>
+    <string name="hl_sort_oldest">Oldest first (release date)</string>
+    <string name="hl_sort_added">Recently added</string>
+    <string name="hl_sort_title">Title A–Z</string>
+    <string name="hl_sort_rating">Highest rated</string>
+    <string name="hl_sort_popular">Most popular</string>
+    <string name="hl_group">Trakt and WeTrakr lists</string>
+    <string name="hl_paste_detail">Add a public Trakt or WeTrakr list to Home. A sort order in the link is kept.</string>
+    <string name="hl_link_hint">trakt.tv/users/name/lists/list-name</string>
+    <string name="hl_link_unknown">Paste a list link from trakt.tv or wetrakr.com.</string>
+    <string name="hl_connect_first">Connect %1$s first (Settings → Tracking).</string>
+    <string name="hl_delete_liked">Remove %1$s from Home? It stays in your liked lists on %2$s, and you can add it again with Choose liked lists.</string>
+    <string name="hl_choose">Choose liked lists</string>
+    <string name="hl_choose_detail">Tick the liked lists you want on Home. The others stay liked on Trakt or WeTrakr.</string>
+</resources>
