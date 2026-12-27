@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated: the light's trip, there and back in 2.8 s, begun 1400 ms into it (FrameStrip.travel). -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:drawable="@drawable/loading_light">
+    <target android:name="light">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="2800" android:repeatCount="infinite" android:repeatMode="restart" android:interpolator="@android:interpolator/linear">
+                <propertyValuesHolder android:propertyName="translateX" android:valueType="floatType">
+                    <keyframe android:fraction="0.0000" android:value="391.0" />
+                    <keyframe android:fraction="0.0357" android:value="386.1" />
+                    <keyframe android:fraction="0.0714" android:value="371.6" />
+                    <keyframe android:fraction="0.1071" android:value="348.3" />
+                    <keyframe android:fraction="0.1429" android:value="317.4" />
+                    <keyframe android:fraction="0.1786" android:value="280.3" />
+                    <keyframe android:fraction="0.2143" android:value="239.0" />
+                    <keyframe android:fraction="0.2500" android:value="195.5" />
+                    <keyframe android:fraction="0.2857" android:value="152.0" />
+                    <keyframe android:fraction="0.3214" android:value="110.7" />
+                    <keyframe android:fraction="0.3571" android:value="73.6" />
+                    <keyframe android:fraction="0.3929" android:value="42.7" />
+                    <keyframe android:fraction="0.4286" android:value="19.4" />
+                    <keyframe android:fraction="0.4643" android:value="4.9" />
+                    <keyframe android:fraction="0.5000" android:value="0.0" />
+                    <keyframe android:fraction="0.5357" android:value="4.9" />
+                    <keyframe android:fraction="0.5714" android:value="19.4" />
+                    <keyframe android:fraction="0.6071" android:value="42.7" />
+                    <keyframe android:fraction="0.6429" android:value="73.6" />
+                    <keyframe android:fraction="0.6786" android:value="110.7" />
+                    <keyframe android:fraction="0.7143" android:value="152.0" />
+                    <keyframe android:fraction="0.7500" android:value="195.5" />
+                    <keyframe android:fraction="0.7857" android:value="239.0" />
+                    <keyframe android:fraction="0.8214" android:value="280.3" />
+                    <keyframe android:fraction="0.8571" android:value="317.4" />
+                    <keyframe android:fraction="0.8929" android:value="348.3" />
+                    <keyframe android:fraction="0.9286" android:value="371.6" />
+                    <keyframe android:fraction="0.9643" android:value="386.1" />
+                    <keyframe android:fraction="1.0000" android:value="391.0" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+</animated-vector>

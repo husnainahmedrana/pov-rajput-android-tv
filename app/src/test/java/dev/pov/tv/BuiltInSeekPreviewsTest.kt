@@ -1,43 +1,39 @@
 package dev.pov.tv
 
+import androidx.media3.extractor.IndexSeekMap
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BuiltInSeekPreviewsTest {
-    @Test fun positionsGoCoarseToFineAndCoverEverything() {
-        val plan = BuiltInSeekPreviews.coarseToFine(97_000L * 60, 96)
-        assertEquals(96, plan.size)
-        assertEquals(96, plan.distinct().size)
-        val step = 97_000L * 60 / 97
-        assertEquals(48 * step, plan.first())                              // the middle first
-        // The first quarter of the plan already spans the film from the first tenth to the last.
-        val early = plan.take(24)
-        assertTrue(early.minOrNull()!! < 97_000L * 6 && early.maxOrNull()!! > 97_000L * 54)
+    @Test fun theRowAsksForTheChosenSpotFirst() {
+        assertEquals(listOf(60_000L, 70_000L, 50_000L, 80_000L, 40_000L), SeekFilmStrip.spots(60_000, 10_000, 7_200_000, 2))
+        // Nothing before the start or past the end.
+        assertEquals(listOf(0L, 10_000L, 20_000L), SeekFilmStrip.spots(0, 10_000, 7_200_000, 2))
+        assertEquals(3, SeekFilmStrip.visible(1920f, 336f, 18f))
     }
 
-    @Test fun aTenSecondGridStillSpansTheFilmFirst() {
-        val duration = 7_200_000L                                         // 2 hours: 719 slots of 10 s
-        val plan = BuiltInSeekPreviews.coarseToFine(duration, 719)
-        assertEquals(719, plan.distinct().size)
-        val first = plan.take(96)
-        assertTrue(first.minOrNull()!! < duration / 10 && first.maxOrNull()!! > duration * 9 / 10)
+    @Test fun picturesArePerFiveSeconds() {
+        assertEquals(65_000L, BuiltInSeekPreviews.slotOf(64_000)); assertEquals(60_000L, BuiltInSeekPreviews.slotOf(62_000))
+        assertEquals(0L, BuiltInSeekPreviews.slotOf(-5))
     }
 
-    @Test fun aLightCopyIsChosenAndChecked() {
-        fun link(title: String, url: String, height: Int, gb: Double) =
-            dev.pov.tv.data.SourceItem(title, "fixture", directUrl = url, qualityHeight = height, sizeBytes = (gb * 1e9).toLong())
-        val film = "https://cdn.example/film.mkv"
-        val links = listOf(
-            link("Movie.2026.2160p.UHD.BluRay.REMUX.DV.HEVC", film, 2160, 60.0),
-            link("Movie.2026.1080p.BluRay.x265.10bit.HDR", "https://cdn.example/hevc.mkv", 1080, 5.0),
-            link("Movie.2026.1080p.WEB-DL.H264", "https://cdn.example/avc.mkv", 1080, 4.0),
-            link("Movie.2026.720p.WEBRip.x265", "https://cdn.example/small.mkv", 720, 1.0),
-            link("Movie.2026.1080p.NZB", "https://indexer.example/get?id=1#pov-nzb", 1080, 3.0))
-        val copies = LightCopy.from(links, film, 60_000_000_000L).map { it.url }
-        // H.264 first, then the smaller one; never the film, an HDR/10-bit copy or a Usenet link.
-        assertEquals(listOf("https://cdn.example/avc.mkv", "https://cdn.example/small.mkv"), copies)
-        assertTrue(LightCopy.sameCut(7_200_000, 7_215_000))
-        assertTrue(!LightCopy.sameCut(7_200_000, 8_100_000))                 // an extended cut
+    @Test fun theColoursOfEachKindOfVideo() {
+        val five = VideoKind.of("video/dolby-vision", "dvhe.05.06", null, null, null)
+        assertEquals("hevc", five.codec); assertEquals(VideoKind.DOLBY_5, five.light)
+        assertEquals(VideoKind.PQ, VideoKind.of("video/dolby-vision", "dvhe.08.06", null, null, null).light)
+        val plain = VideoKind.of("video/avc", null, null, null, null)
+        assertEquals("h264", plain.codec); assertEquals(VideoKind.SDR, plain.light); assertFalse(plain.wide)
+        assertTrue(VideoKind.of("video/hevc", null, android.media.MediaFormat.COLOR_TRANSFER_HLG, null, null).wide)
+        assertEquals(null, VideoKind.of("video/wvc1", null, null, null, null).codec)
+    }
+
+    @Test fun aSkipLandsOnTheKeyframeBesideItsEnd() {
+        val map = IndexSeekMap(longArrayOf(0, 5_000_000, 9_000_000), longArrayOf(0, 88_500_400, 95_000_000), 1_200_000_000)
+        assertEquals(88_501L, SkipAhead.landing(map, 90_000))                 // just before: starts at once
+        assertEquals(95_000L, SkipAhead.landing(map, 94_500))                 // just after
+        assertEquals(92_000L, SkipAhead.landing(map, 92_000))                 // none near: the exact spot
+        assertEquals(5_000_000L, map.getSeekPoints(88_501_000).first.position)
     }
 }

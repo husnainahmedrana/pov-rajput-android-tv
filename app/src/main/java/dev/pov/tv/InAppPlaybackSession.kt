@@ -503,6 +503,7 @@ object InAppPlaybackSession {
             // A server that sends the whole file for a range request can't seek: its links are hidden from then on.
             // Only the link's own host is noted; a proxy in between would otherwise hide every link it carries.
             noRanges = { if (!routed.proxied) dev.pov.tv.data.UnseekableHosts.learn(playing) })
+        var below: androidx.media3.datasource.DataSource.Factory? = null
         val playerSources = DefaultDataSource.Factory(application!!,
                 // What the player read while opening is kept, so a re-open (an online subtitle added) reads it from memory.
                 StartBytes.Factory(
@@ -514,7 +515,7 @@ object InAppPlaybackSession {
                 // A video inside a single stored RAR is read as if it were the file itself.
                 RarSlice.Factory(EasynewsRoutingDataSource.Factory(TailAhead.Factory(if (quality > 0) http else fast), { if (easynewsSingle) 1 else dev.pov.tv.data.Easynews.connections(secureStore) },
                     usenet = { address -> UsenetPlayback.session(address, secureStore, application?.cacheDir) { note -> UsenetLog.i("failure: $note") } }) { dev.pov.tv.data.Easynews.credentials(secureStore)?.let { (user, password) ->
-                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } })))))
+                    runCatching { dev.pov.tv.data.Easynews.auth(user, password) }.getOrNull() } }))).also { below = it }))
         // Every byte the player gets is counted for Show download speed (Settings → Playback).
         PlaybackSpeed.reset()
         // Debrid and direct files keep their opening bytes; Usenet has its own memory budget, and live channels never
@@ -523,10 +524,12 @@ object InAppPlaybackSession {
         // A debrid file's end (its seek index) is fetched while its start opens; other servers may allow one connection only.
         TailAhead.begin(RarSlice.last(routed.url).takeIf { !liveStream && quality == 0 && !routed.proxied && debridService in dev.pov.tv.data.DebridServices.IDS &&
             !dev.pov.tv.data.UsenetLinks.isNzb(playing) && PlaybackConnections.count(application!!) > 1 }, routed.headers)
+        // Skip intro without loading: only for plain files, and not where one connection is all there is.
+        SkipAhead.reset(if (liveStream || quality > 0 || easynewsSingle || PlaybackConnections.count(application!!) < 2) "" else routed.url, below)
         if (gapsFor != playing) { gapsFor = playing; gaps = MkvGaps() }
         val mediaSources = DefaultMediaSourceFactory(PlaybackSpeed.counting(playerSources),
             // A hole in an MKV is passed instead of ending the video.
-            GapSkippingExtractors(androidx.media3.extractor.DefaultExtractorsFactory(), gaps))
+            IndexWatchingExtractors(GapSkippingExtractors(androidx.media3.extractor.DefaultExtractorsFactory(), gaps)))
             // A Usenet link already found unplayable fails straight away instead of being asked three more times.
             .setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long =
@@ -649,6 +652,10 @@ object InAppPlaybackSession {
             override fun onPlaybackStateChanged(state: Int) {
                 if (!isCurrent(exo)) return
                 if (state != Player.STATE_ENDED && enforceVideoCompatibility(exo)) return
+                // The film ran dry by itself (a seek or a skip loads too, but that is expected).
+                val clock = android.os.SystemClock.elapsedRealtime()
+                if (state == Player.STATE_BUFFERING && lastLinkSaved && clock - seekStartedAt > 1_000) dryAt = clock
+                else if (dryAt > 0) { val since = dryAt; dryAt = 0L; DiagLog.i("PovSkip") { "the film itself stopped to load for ${clock - since} ms, at ${exo.currentPosition} ms" } }
                 if (state == Player.STATE_READY) { dev.pov.tv.data.DebridStats.picture(); PerfLog.firstPicture() }
                 if (state == Player.STATE_READY) { cachedReplay = false; quietRetries = 0; liveRetries = 0; lookUpSkips(exo); loadGuard?.ready() }
                 // How long a Usenet seek took to play again (its first bytes are logged by the data source), to compare
@@ -937,6 +944,7 @@ object InAppPlaybackSession {
             }
         }
         releasing = true
+        SkipAhead.reset("", null); BuiltInSeekPreviews.clear(); dryAt = 0L
         surfaceAttachment.cancelAll()
         handler.removeCallbacks(checkpoint)
         resumeAfterBackground = false
@@ -1197,6 +1205,36 @@ object InAppPlaybackSession {
     @Volatile var skipSegments: List<dev.pov.tv.data.SkipSegment> = emptyList()
         private set
     private var skipLookupFor = ""
+    /** When the film last ran dry while playing (0: it hasn't). */
+    private var dryAt = 0L
+
+    /**
+     * While an intro or recap plays (or is about to), the start of what follows it is fetched, so skipping it needs no
+     * loading. The film comes first: only once it has a good stretch of its own loaded.
+     */
+    fun readyTheSkip(exo: Player) {
+        if (exo !is ExoPlayer) return
+        val at = exo.currentPosition; val loaded = exo.bufferedPosition
+        SkipAhead.reserve(loaded - at)
+        if (!exo.isPlaying) return
+        val end = skipSegments.firstOrNull { it.endMs != null && at >= it.startMs - SKIP_NOTICE_MS && at < it.endMs - 3_000 }?.endMs
+        if (end == null) { SkipAhead.done(); return }
+        // Already loaded that far: the player lands there by itself.
+        if (end + 2_000 <= loaded || loaded - at < SKIP_CUSHION_MS || end >= exo.duration - 10_000) return
+        SkipAhead.prepare(end, mediaSize, exo.duration)
+    }
+    private const val SKIP_NOTICE_MS = 40_000L
+    private const val SKIP_CUSHION_MS = 12_000L
+
+    /** Goes to the end of a skipped part: the keyframe beside it, which shows at once, when there is one. */
+    fun skipTo(exo: Player, endMs: Long) {
+        val target = if (exo is ExoPlayer && endMs < exo.duration - 10_000) SkipAhead.landing(endMs) else endMs
+        (exo as? ExoPlayer)?.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+        exo.seekTo(target)
+    }
+
+    /** The link's request headers, for the preview maker. */
+    fun previewHeaders(): Map<String, String> = sourceHeaders
 
     /** Once per video, when its length is known: the length picks the matching cut in the skip databases. */
     private fun lookUpSkips(exo: Player) {

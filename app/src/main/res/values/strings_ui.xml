@@ -1856,7 +1856,6 @@
     <string name="t_decode_all_audio">Decode everything (PCM)</string>
     <string name="t_audio_passthrough_hint">Applies to the next video. If TrueHD or DTS-HD plays as static or noise on your sound bar, decode it in the app instead: every channel stays, but Atmos and DTS:X objects are lost.</string>
     <string name="t_surround_sound_never_hint">Your TV\'s own Surround sound setting is Never, so Android lets no app pass audio through and Nabrio decodes it. For passthrough, set it to Auto in the TV\'s Settings → Display &amp; Sound → Audio (or Manual with DTS-HD and Dolby TrueHD on).</string>
-    <string name="t_plays_at_x">plays at %1$s%%</string>
     <string name="t_status_getting_nzb">Getting the NZB from the indexer</string>
     <string name="t_status_connecting_x">Connecting to %1$s</string>
     <string name="t_status_opening_release_x">Opening the release on %1$s</string>
@@ -1893,17 +1892,10 @@
     <string name="t_deepbrid_could_not_read_this_nzb">Deepbrid couldn’t read this NZB. Choose another link.</string>
     <string name="t_deepbrid_did_not_return_a_playable">Deepbrid did not return a playable link.</string>
     <string name="t_built_in_seek_previews">Built-in seek previews</string>
-    <string name="t_built_in_seek_previews_hint">For titles Seekr doesn’t have: Nabrio makes previews from the video itself. Part is made before playback, the rest while it plays where the device has a suitable decoder.</string>
-    <string name="t_start_playback_when">Start playback when</string>
-    <string name="t_x_of_previews_ready">%1$s%% of previews ready</string>
-    <string name="t_start_playback_when_hint">More ready before playback means a longer wait but previews everywhere at once.</string>
-    <string name="t_at_once">At once</string>
+    <string name="t_built_in_seek_previews_hint">For titles Seekr doesn’t have: Nabrio makes the pictures from the video itself, only where you look. Playback never waits for them.</string>
     <string name="t_download_this_on_deepbrid">Download this link on Deepbrid? It stays in your Deepbrid; play it again here when it has finished.</string>
     <string name="t_added_to_deepbrid">Added to Deepbrid. Play it again when it has finished downloading.</string>
     <string name="t_deepbrid_did_not_take_this_torrent">Deepbrid did not take this torrent.</string>
-    <string name="t_about_x_min_left">about %1$s min left</string>
-    <string name="t_about_x_s_left">about %1$s s left</string>
-    <string name="t_play_now">Play now</string>
     <string name="t_opening_the_stream">Opening the stream…</string>
     <string name="t_seek_previews">Seek previews</string>
     <string name="t_connecting_to_your_news_provider">Connecting to your news provider…</string>

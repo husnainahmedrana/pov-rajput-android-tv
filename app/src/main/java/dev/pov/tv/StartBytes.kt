@@ -72,6 +72,7 @@ internal object StartBytes {
     private class Source(private val upstream: DataSource) : DataSource {
         private var spec: DataSpec? = null
         private var kept: ByteArray? = null
+        private var keptEnd = 0
         private var keptAt = 0
         private var keptFrom = 0
         private var upstreamOpen = false
@@ -85,10 +86,18 @@ internal object StartBytes {
 
         override fun open(dataSpec: DataSpec): Long {
             spec = dataSpec; kept = null; upstreamOpen = false; record = null; recording = false
+            // The start of what follows a skipped intro, fetched while the intro played.
+            val ahead = if (dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET) SkipAhead.find(dataSpec.uri, dataSpec.position) else null
+            if (ahead != null) {
+                kept = ahead.bytes; keptEnd = ahead.count; keptAt = (dataSpec.position - ahead.start).toInt(); keptFrom = keptAt
+                remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else ahead.total - dataSpec.position
+                dev.pov.tv.DiagLog.i("PovSkip") { "after the skip: ${(keptEnd - keptAt) / 1024} KB from memory" }
+                return remaining
+            }
             val hit = if (dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET) find(dataSpec.uri, dataSpec.position) else null
             val total = total(dataSpec.uri)
             if (hit != null && (dataSpec.length != C.LENGTH_UNSET.toLong() || total > 0)) {
-                kept = hit.first; keptAt = hit.second; keptFrom = hit.second
+                kept = hit.first; keptEnd = hit.first.size; keptAt = hit.second; keptFrom = hit.second
                 remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - dataSpec.position
                 dev.pov.tv.DiagLog.i("PovStart") { "re-open at ${dataSpec.position}: ${hit.first.size - hit.second} bytes from memory" }
                 return remaining
@@ -106,8 +115,8 @@ internal object StartBytes {
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             if (length == 0) return 0
             kept?.let { bytes ->
-                if (keptAt < bytes.size) {
-                    val n = minOf(length, bytes.size - keptAt).let { if (remaining != C.LENGTH_UNSET.toLong()) minOf(it.toLong(), remaining).toInt() else it }
+                if (keptAt < keptEnd) {
+                    val n = minOf(length, keptEnd - keptAt).let { if (remaining != C.LENGTH_UNSET.toLong()) minOf(it.toLong(), remaining).toInt() else it }
                     if (n <= 0) return C.RESULT_END_OF_INPUT
                     System.arraycopy(bytes, keptAt, buffer, offset, n)
                     keptAt += n

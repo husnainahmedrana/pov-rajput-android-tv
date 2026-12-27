@@ -736,7 +736,7 @@ class MainActivity : Activity() {
         }
         rotationHandler.removeCallbacksAndMessages(null); featureHandler.removeCallbacksAndMessages(null); cardGuideHandler.removeCallbacksAndMessages(null)
         guideTick?.let { if (::body.isInitialized) body.removeCallbacks(it) }; guideTick = null
-        worker.shutdownNow(); metadataWorker.shutdownNow(); detailsWarmer.shutdownNow(); nearWarmer.shutdownNow(); pingWorker.shutdownNow(); imdbWorker.shutdownNow(); cloudArtWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
+        worker.shutdownNow(); liveSearchers.shutdownNow(); metadataWorker.shutdownNow(); detailsWarmer.shutdownNow(); nearWarmer.shutdownNow(); pingWorker.shutdownNow(); imdbWorker.shutdownNow(); cloudArtWorker.shutdownNow(); shelfWarmer.shutdownNow(); images.shutdownNow(); featureImages.shutdownNow(); mdbWorker.shutdownNow(); authWorker.shutdownNow(); bitmapCache.evictAll()
         clearHeroArt()
         neighbourImages.shutdownNow()
         super.onDestroy()
@@ -959,6 +959,7 @@ class MainActivity : Activity() {
         // The TV Guide moves between its top buttons and its grid itself: the page-wide Up/Down below would take those keys.
         if (event.action == KeyEvent.ACTION_DOWN && guideKeys?.invoke(event) == true) return true
         if (event.action == KeyEvent.ACTION_DOWN && linkKeys?.invoke(event) == true) return true
+        if (event.action == KeyEvent.ACTION_DOWN && searchKeys?.invoke(event) == true) return true
         if (event.action == KeyEvent.ACTION_DOWN && ::focusController.isInitialized) {
             val direction = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
@@ -4108,6 +4109,10 @@ class MainActivity : Activity() {
     private var guideKeys: ((KeyEvent) -> Boolean)? = null
     /** Set while a TV links page is shown: Up from the top link to the total, Up again to the first logo, and back down. */
     private var linkKeys: ((KeyEvent) -> Boolean)? = null
+    /** The search page: Down from the field or the words under it goes to the results. */
+    private var searchKeys: ((KeyEvent) -> Boolean)? = null
+    /** Searches while typing: apart from the other work, which slow answers used to hold up. */
+    private val liveSearchers = Executors.newCachedThreadPool { work -> Thread(work, "live-search").apply { isDaemon = true } }
     /** Preview timing: each page's name by its generation, so a page restored from memory is counted under its own name. */
     private val perfLabels = HashMap<Int, String>()
     /** Set while a TV links page is shown: keeps the list drawing only the rows near the screen as it scrolls. */
@@ -7402,6 +7407,10 @@ class MainActivity : Activity() {
         current = { searchPage(initialQuery, initialCategory) }
         destination = "search"; refreshNavigation()
         val id = page("")
+        PerfLog.page = "search"; perfLabels[id] = "search"
+        val openedAt = android.os.SystemClock.elapsedRealtime()
+        // A page built again for Back needs the poster it was left on, however far down.
+        val wholeAtOnce = pendingFocus != null
         body.setPadding(0, systemTop + dp(22), 0, 0)
         val history = SearchHistory(this)
         data class Category(val key: String, val label: String, val load: () -> List<MediaItemData>)
@@ -7499,9 +7508,17 @@ class MainActivity : Activity() {
             // The focused card grows into the padding: clipping its children cut the first column's and first row's card
             // (and outline) at the grid's own edge. The split still clips the whole column under the top bar.
             clipChildren = false }
-        val grid = column().apply { clipChildren = false }
+        var nearRow: (Int) -> Unit = {}
+        val grid = object : LinearLayout(this) {
+            override fun requestChildFocus(child: View?, focused: View?) { super.requestChildFocus(child, focused); child?.let { nearRow(indexOfChild(it)) } }
+        }.apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
         gridScroll.addView(grid)
-        split.addView(gridScroll, LinearLayout.LayoutParams(0, -1, 1f))
+        val gridFrame = FrameLayout(this).apply { addView(gridScroll, FrameLayout.LayoutParams(-1, -1)) }
+        // Shown while answers are still on their way: the posters of the last search stay up meanwhile.
+        val searching = text(getString(R.string.t_searching), 13, Color.WHITE, true).apply {
+            background = rounded(withAlpha(Color.BLACK, 215), 16); setPadding(dp(16), dp(8), dp(16), dp(8)); visibility = View.GONE }
+        gridFrame.addView(searching, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { rightMargin = dp(14); bottomMargin = dp(14) })
+        split.addView(gridFrame, LinearLayout.LayoutParams(0, -1, 1f))
         val splitHeight = resources.displayMetrics.heightPixels - systemTop - dp(22 + 46 + 12 + 40 + 14)
         body.addView(split, LinearLayout.LayoutParams(-1, splitHeight).apply { topMargin = dp(14) })
 
@@ -7509,31 +7526,87 @@ class MainActivity : Activity() {
         val gridWidth = DeviceLayout.canvasWidth - theme.layout.railWidthDp - theme.layout.contentInsetDp * 2 - SEARCH_LIST_DP - 16 - 20 - 4
         val columns = 5
         val cardWidth = (gridWidth - (columns - 1) * theme.layout.cardGapDp) / columns
-        fun showGrid(items: List<MediaItemData>, captions: Boolean, empty: String) {
-            grid.removeAllViews(); gridScroll.scrollTo(0, 0)
-            if (items.isEmpty()) { grid.addView(text(empty, 14, muted), margin(-1, -2, top = 8)); return }
-            items.chunked(columns).forEach { chunk ->
-                val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }
-                grid.addView(row, margin(-1, -2, bottom = 14))
-                chunk.forEach { item ->
-                    // Plain posters: a caption would sit on top of a poster service's own title and ratings bar.
-                    val view = card(item)
-                    row.addView(view, margin(cardWidth, cardWidth * 3 / 2, right = theme.layout.cardGapDp))
-                }
+        // The rows in view come one per frame, the rest a row at a time while the remote is at rest (or as Down nears
+        // them): a whole grid at once held the page up for 0.2 s (onn 4K).
+        val waitingRows = ArrayDeque<List<MediaItemData>>()
+        var shownItems: List<MediaItemData>? = null
+        val rowsInView = splitHeight / dp(cardWidth * 3 / 2 + 14).coerceAtLeast(1) + 1
+        var gridBegan = 0L; var gridWork = 0L; var gridWorst = 0L
+        fun addGridRow() {
+            val began = System.nanoTime()
+            val row = LinearLayout(this).apply { tag = "media-grid-row"; clipChildren = false }
+            waitingRows.removeFirst().forEach { item ->
+                // Plain posters: a caption would sit on top of a poster service's own title and ratings bar.
+                row.addView(card(item), margin(cardWidth, cardWidth * 3 / 2, right = theme.layout.cardGapDp))
+            }
+            grid.addView(row, margin(-1, -2, bottom = 14))
+            if (PerfLog.on) {
+                val took = (System.nanoTime() - began) / 1_000_000
+                gridWork += took; gridWorst = maxOf(gridWorst, took)
+                val count = grid.childCount
+                if (count == rowsInView || waitingRows.isEmpty()) PerfLog.i { "search: ${if (waitingRows.isEmpty()) "all" else "first"} $count rows built " +
+                    "${android.os.SystemClock.elapsedRealtime() - gridBegan} ms after the titles came (work $gridWork ms, slowest row $gridWorst ms)" }
             }
         }
-        fun loading() { grid.removeAllViews(); grid.addView(text(getString(R.string.t_loading), 14, muted), margin(-1, -2, top = 8)) }
+        val moreRows = object : Runnable {
+            override fun run() {
+                if (waitingRows.isEmpty()) return
+                // Another page is open: on again when this one is back.
+                if (id != generation) { if (grid.isAttachedToWindow) grid.postDelayed(this, REST_QUIET_MS) else grid.post(this); return }
+                val inView = grid.childCount < rowsInView
+                if (!inView && android.os.SystemClock.elapsedRealtime() - lastInputAt < REST_QUIET_MS) { grid.postDelayed(this, REST_QUIET_MS); return }
+                addGridRow()
+                if (waitingRows.isEmpty()) return
+                if (grid.childCount < rowsInView) grid.postOnAnimation(this) else grid.postDelayed(this, REST_STEP_MS)
+            }
+        }
+        nearRow = { index -> if (waitingRows.isNotEmpty() && index + 2 >= grid.childCount) grid.post {
+            while (waitingRows.isNotEmpty() && grid.childCount <= index + 2) addGridRow()
+        } }
+        /** The posters on screen stay, dimmed, until the next ones are there. */
+        fun dimGrid(dim: Boolean) { gridScroll.animate().cancel(); gridScroll.animate().alpha(if (dim) 0.35f else 1f).setDuration(if (dim) 120 else 180).withLayer().start() }
+        fun clearGrid() { grid.removeCallbacks(moreRows); waitingRows.clear(); shownItems = null; grid.removeAllViews(); gridScroll.scrollTo(0, 0) }
+        fun gridMessage(message: String) { clearGrid(); grid.addView(text(message, 14, muted), margin(-1, -2, top = 8)); dimGrid(false) }
+        fun showGrid(items: List<MediaItemData>, empty: String) {
+            dimGrid(false)
+            if (items.isNotEmpty() && items == shownItems) { PerfLog.i { "search: same ${items.size} titles, grid kept" }; return }
+            if (items.isEmpty()) { gridMessage(empty); return }
+            val inGrid = grid.hasFocus()
+            clearGrid()
+            shownItems = items; gridBegan = android.os.SystemClock.elapsedRealtime(); gridWork = 0; gridWorst = 0
+            waitingRows.addAll(items.chunked(columns))
+            addGridRow()
+            if (inGrid) (grid.getChildAt(0) as? ViewGroup)?.getChildAt(0)?.requestFocus()
+            if (wholeAtOnce) while (waitingRows.isNotEmpty()) addGridRow()
+            else if (waitingRows.isNotEmpty()) grid.postOnAnimation(moreRows)
+        }
+        /** More titles for the grid the viewer is already in: added at its end, nothing on screen moves. */
+        fun addToGrid(more: List<MediaItemData>) {
+            val before = shownItems ?: return
+            if (more.isEmpty()) return
+            val all = before + more
+            var built = before.size - waitingRows.sumOf { it.size }
+            val last = grid.getChildAt(grid.childCount - 1) as? ViewGroup
+            while (last != null && built < all.size && last.childCount < columns)
+                last.addView(card(all[built++]), margin(cardWidth, cardWidth * 3 / 2, right = theme.layout.cardGapDp))
+            shownItems = all; waitingRows.clear(); waitingRows.addAll(all.drop(built).chunked(columns))
+            grid.removeCallbacks(moreRows); if (waitingRows.isNotEmpty()) grid.postOnAnimation(moreRows)
+        }
+        fun loading() { if (shownItems == null) gridMessage(getString(R.string.t_loading)) else dimGrid(true) }
 
         val rows = mutableListOf<TextView>()
         var browseFor = ""
-        fun browse(index: Int) {
-            val category = categories[index]
-            browseFor = category.key
-            searchBrowseCache[category.key]?.let { showGrid(it, false, getString(R.string.t_no_titles_found_try_a_different)); return }
-            loading()
+        val fetching = HashSet<String>()
+        val noTitles = getString(R.string.t_no_titles_found_try_a_different)
+        /** Loads a category (once at a time); it shows when it is still the one wanted. */
+        fun fetch(category: Category, ahead: Boolean) {
+            if (category.key in searchBrowseCache || !fetching.add(category.key)) return
+            val began = android.os.SystemClock.elapsedRealtime()
             worker.execute {
                 val found = runCatching { category.load() }
                 runOnUiThread {
+                    fetching -= category.key
+                    PerfLog.i { "search: ${category.key} ${found.getOrNull()?.let { "${it.size} titles" } ?: "failed"} in ${android.os.SystemClock.elapsedRealtime() - began} ms${if (ahead) " (ahead)" else ""}" }
                     // Cache before the display guard: typing may have taken the grid over (or the page moved
                     // on), but the loaded titles are still this category's, so the next visit is instant.
                     found.onSuccess { searchBrowseCache[category.key] = it }
@@ -7541,10 +7614,21 @@ class MainActivity : Activity() {
                     // threshold still belongs to this browse, so dropping the result here stranded the grid
                     // on Loading for a one-letter query, with no retry left to run.
                     if (!SearchBrowseGate.shouldShowBrowse(id == generation, browseFor == category.key, input.text.toString(), searchUsenet, searchAi)) return@runOnUiThread
-                    found.onSuccess { showGrid(it, false, getString(R.string.t_no_titles_found_try_a_different)) }
-                        .onFailure { grid.removeAllViews(); grid.addView(text(getString(R.string.sp_load_failed), 14, muted), margin(-1, -2, top = 8)) }
+                    found.onSuccess { showGrid(it, noTitles) }.onFailure { gridMessage(getString(R.string.sp_load_failed)) }
                 }
             }
+        }
+        // The next category down is loaded once this one has settled, so moving on shows it at once.
+        val fetchNext = Runnable { if (id == generation) categories.getOrNull(selected + 1)?.let { fetch(it, ahead = true) } }
+        fun browse(index: Int) {
+            val category = categories[index]
+            browseFor = category.key
+            list.removeCallbacks(fetchNext); list.postDelayed(fetchNext, 700)
+            val ready = searchBrowseCache[category.key]
+            PerfLog.i { "search: ${category.key} ${if (ready != null) "from memory" else "to load"}" }
+            if (ready != null) { showGrid(ready, noTitles); return }
+            loading()
+            fetch(category, ahead = false)
         }
         fun paintRows() = rows.forEachIndexed { index, row ->
             val focused = row.isFocused
@@ -7560,14 +7644,15 @@ class MainActivity : Activity() {
                         // Moving through the list shows each category after a short pause, so held ▼ doesn't load every one.
                         selected = index
                         current = { searchPage(input.text.toString(), index) }
-                        if (input.text.toString().isBlank()) { list.removeCallbacks(pick); list.postDelayed(pick, 260) }
+                        if (input.text.toString().isBlank()) { list.removeCallbacks(pick); list.postDelayed(pick, if (category.key in searchBrowseCache) 140 else 260) }
                     }
                     paintRows()
                 }
                 setOnClickListener {
                     if (input.text.toString().isNotBlank()) input.setText("")
                     list.removeCallbacks(pick); browse(index)
-                    (grid.getChildAt(0) as? ViewGroup)?.getChildAt(0)?.takeIf { it.isFocusable }?.requestFocus()
+                    // Not onto the last category's posters while this one still loads.
+                    if (category.key in searchBrowseCache) (grid.getChildAt(0) as? ViewGroup)?.getChildAt(0)?.takeIf { it.isFocusable }?.requestFocus()
                 }
             }
             rows += row
@@ -7577,11 +7662,16 @@ class MainActivity : Activity() {
 
         // While typing, the chips complete the search: matching past searches, then titles from the live results.
         var completions: List<String> = emptyList()
+        var chipsShown: Any? = null
         fun renderChips() {
-            chipsHost.removeAllViews()
             val typed = input.text.toString().trim()
             val past = history.matching(typed, if (typed.isBlank()) 10 else 4)
             val titles = if (typed.isBlank()) emptyList() else completions.filter { title -> past.none { it.equals(title, true) } }
+            // Most letters change nothing here: the row is only built again when it does.
+            val now = Triple(past, titles, typed.isBlank())
+            if (now == chipsShown) return
+            chipsShown = now
+            chipsHost.removeAllViews()
             if (past.isEmpty() && titles.isEmpty()) return
             val strip = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; clipChildren = false; setPadding(dp(2), dp(2), dp(2), dp(2)) }
             titles.forEach { title ->
@@ -7605,23 +7695,66 @@ class MainActivity : Activity() {
 
         // Typing: live results replace the category after a short pause; an empty field brings the category back.
         var liveFor = ""
+        var liveCut: dev.pov.tv.data.Net.Cut? = null
+        var liveShown = false
         val live = Runnable {
             val typed = input.text.toString().trim()
+            liveCut?.cut(); liveCut = null
             // No live AI requests while typing: each costs the viewer a call, so AI runs only on Search or the chip.
-            if (!SearchBrowseGate.liveSearchActive(typed, searchUsenet, searchAi)) { liveFor = ""; completions = emptyList(); renderChips(); browse(selected); return@Runnable }
+            if (!SearchBrowseGate.liveSearchActive(typed, searchUsenet, searchAi)) { liveFor = ""; liveShown = false; searching.visibility = View.GONE; completions = emptyList(); renderChips(); browse(selected); return@Runnable }
             liveFor = typed
-            loading()
-            worker.execute {
-                val found = runCatching { catalog.searchAll(typed).items }
-                runOnUiThread {
-                    if (id != generation || liveFor != typed || input.text.toString().trim() != typed) return@runOnUiThread
-                    found.onSuccess { items ->
-                        completions = items.map { it.title }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }.take(6)
-                        renderChips(); showGrid(items.take(60), true, getString(R.string.t_no_titles_found_try_a_different))
+            loading(); searching.visibility = View.VISIBLE
+            val cut = dev.pov.tv.data.Net.Cut().also { liveCut = it }
+            val began = android.os.SystemClock.elapsedRealtime()
+            val parts = catalog.searchParts(typed)
+            val answers = arrayOfNulls<List<MediaItemData>>(parts.size)
+            var left = parts.size; var failures = 0; var first = true
+            parts.forEachIndexed { index, (name, find) ->
+                liveSearchers.execute {
+                    val found = runCatching { dev.pov.tv.data.Net.under(cut, find) }
+                    runOnUiThread {
+                        val current = !cut.done && liveFor == typed && input.text.toString().trim() == typed
+                        // Never the words themselves: only how many letters.
+                        PerfLog.i { "search: ${typed.length} letters, $name ${found.getOrNull()?.let { "${it.size} titles" } ?: if (cut.done) "cut off" else "failed"} in " +
+                            "${android.os.SystemClock.elapsedRealtime() - began} ms${if (current) "" else " (typed on, not shown)"}" }
+                        if (!current) return@runOnUiThread
+                        left--
+                        found.onSuccess { answers[index] = it }.onFailure { failures++ }
+                        if (left == 0) searching.visibility = View.GONE
+                        // IMDb's suggestions keep their place at the top; films and shows take turns after them.
+                        val lists = answers.filterNotNull()
+                        val head = if (parts[0].first == "suggestions") answers[0].orEmpty() else emptyList()
+                        val rest = if (parts[0].first == "suggestions") answers.drop(1).filterNotNull() else lists
+                        val turns = (0 until (rest.maxOfOrNull { it.size } ?: 0)).flatMap { at -> rest.mapNotNull { it.getOrNull(at) } }
+                        val all = (head + turns).distinctBy { it.type to it.imdbId }.take(60)
+                        when {
+                            all.isNotEmpty() && found.isSuccess -> {
+                                liveShown = true
+                                // Already among the posters: the new ones go to the end, so none moves from under the viewer.
+                                if (!first && grid.hasFocus()) { val shown = shownItems.orEmpty().mapTo(HashSet()) { it.type to it.imdbId }
+                                    addToGrid(all.filter { (it.type to it.imdbId) !in shown }) }
+                                else showGrid(all, noTitles)
+                                first = false
+                                if (!chipsHost.hasFocus()) {
+                                    completions = all.map { it.title }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }.take(6)
+                                    renderChips()
+                                }
+                            }
+                            left == 0 && all.isEmpty() -> {
+                                liveShown = false
+                                gridMessage(if (failures == parts.size) getString(R.string.sp_load_failed) else noTitles)
+                            }
+                        }
                     }
-                        .onFailure { grid.removeAllViews(); grid.addView(text(getString(R.string.sp_load_failed), 14, muted), margin(-1, -2, top = 8)) }
                 }
             }
+        }
+        // Down with results showing: the words under the field, then the first result (not the categories beside it).
+        searchKeys = keys@{ event ->
+            if (event.keyCode != KeyEvent.KEYCODE_DPAD_DOWN || !liveShown || !grid.isAttachedToWindow) return@keys false
+            val onWords = chipsHost.hasFocus()
+            if (!onWords && !(top.hasFocus() && chipsHost.childCount == 0)) return@keys false
+            (grid.getChildAt(0) as? ViewGroup)?.getChildAt(0)?.requestFocus() == true
         }
         // Back on the field is handled by its onBack above (keyboard up: close it; else leave Search), with or without
         // text. Normal dispatch can't be used: the TV keyboard swallows Back while the field has focus.
@@ -7667,6 +7800,7 @@ class MainActivity : Activity() {
 
         if (initialQuery.trim().length >= 2) input.post(live) else browse(selected)
         wantsContentFocus = false
+        PerfLog.i { "search: page built in ${android.os.SystemClock.elapsedRealtime() - openedAt} ms" }
         body.post {
             if (id != generation) return@post
             val restore = pendingFocus
@@ -13011,8 +13145,8 @@ class MainActivity : Activity() {
                 overridePendingTransition(0, 0)
             }
         }
-        // Built-in seek previews are made on the player's loading screen (it reads this extra); otherwise none are kept.
-        if (!BuiltInPreviewPreferences(this).enabled || publicPreview || live) BuiltInSeekPreviews.clear()
+        // Previews made from the last video are let go; the player starts its own.
+        if (previewInPlace == null) BuiltInSeekPreviews.clear()
         // Playback always continues where it left off; the timeline can still scrub back to the start.
         if (previewInPlace != null || live || !InAppPlaybackSession.hasActive()) { start(); return }
         windingDown = true
@@ -15799,16 +15933,7 @@ class MainActivity : Activity() {
         // Built-in previews, made on this device from the video itself (for titles Seekr doesn't have).
         val builtIn = BuiltInPreviewPreferences(this)
         settingsToggle(previews, getString(R.string.t_built_in_seek_previews), previewNote(getString(R.string.t_built_in_seek_previews_hint)),
-            builtIn.enabled) { on -> BuiltInPreviewPreferences(this).enabled = on; refreshSettings() }
-        if (builtIn.enabled) settingsRow(previews, getString(R.string.t_start_playback_when), getString(R.string.t_x_of_previews_ready, builtIn.startAt),
-            getString(R.string.t_start_playback_when_hint)) {
-            val steps = BuiltInPreviewPreferences.STEPS
-            PovAlertBuilder(this).setTitle(getString(R.string.t_start_playback_when))
-                .setSingleChoiceItems(steps.map { if (it == 0) getString(R.string.t_at_once) else getString(R.string.t_x_of_previews_ready, it) }.toTypedArray(),
-                    steps.indexOf(builtIn.startAt)) { dialog, index ->
-                    BuiltInPreviewPreferences(this).startAt = steps[index]; dialog.dismiss(); refreshSettings()
-                }.setNegativeButton(getString(R.string.t_cancel), null).show()
-        }
+            builtIn.enabled) { on -> BuiltInPreviewPreferences(this).enabled = on }
         seekrInfo(previews)
         val seekr = store.get(SeekrPreferences.KEY)
         val seekrBuilt = BuildConfig.SEEKR_KEY.isNotBlank()

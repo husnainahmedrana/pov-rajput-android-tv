@@ -172,7 +172,7 @@ class PlayerActivity : Activity() {
         pauseInfoPosted = false
         // Not over another panel, a failure, seek previews being made, or while the viewer is seeking; not mid-seek buffering.
         if (stopped || isFinishing || isDestroyed || !pausedByViewer() || player?.playbackState != Player.STATE_READY ||
-            activeDialog != null || previewPrep != null ||
+            activeDialog != null ||
             InAppPlaybackSession.error != null || seekKey != KeyEvent.KEYCODE_UNKNOWN) return@Runnable
         val identity = panelIdentity() ?: return@Runnable
         pauseInfoShown = true
@@ -281,12 +281,6 @@ class PlayerActivity : Activity() {
             recreated = savedInstanceState != null)
         intent.getIntExtra("start_quality", 0).takeIf { it > 0 && !reuse && savedInstanceState == null }?.let { convertThenStart(it, false); return }
         intent.getIntExtra("usual_quality", 0).takeIf { it > 0 && !reuse && savedInstanceState == null }?.let { convertThenStart(it, true); return }
-        if (!reuse && savedInstanceState == null && BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("cached_playback", false) &&
-            // A live channel has no timeline to preview; an IPTV account often allows one connection only, and the
-            // preview decoder would be a second one.
-            !intent.getBooleanExtra("live", false) && !intent.getBooleanExtra("single_connection", false)) {
-            prepareThenStart(); return
-        }
         if (!reuse) startSession(savedInstanceState)
     }
 
@@ -300,7 +294,7 @@ class PlayerActivity : Activity() {
                 listOf(PlayerSheetChoice(getString(R.string.t_back_to_browsing)) { finish() }))
             return
         }
-        // Started after onStart (seek previews were made first): the screen attaches to the new player now, or it
+        // Started after onStart (TorBox was asked first): the screen attaches to the new player now, or it
         // would play sound only, with no picture and no working controls.
         view.useController = !stillLoading()
         if (savedInstanceState == null) armStartTimeout()
@@ -326,129 +320,6 @@ class PlayerActivity : Activity() {
         // plays on meanwhile. A failure shows them at once.
         val wait = if (InAppPlaybackSession.error == null) SPLASH_FADE_MS + 60 else 0
         view.postDelayed({ if (!isDestroyed && !isFinishing && !stopped && activeDialog?.isShowing != true) controls.show() }, wait)
-    }
-
-    /** Built-in seek previews being made on the loading screen: OK plays now, Back leaves. Null once playback starts. */
-    private var previewPrep: View? = null
-    private var swallowOkUp = false
-    /** Frames in the seek-preview strip on the loading screen. */
-    private val FRAMES = 24
-
-    /**
-     * Built-in seek previews: made here on the loading screen (the logo pulsing over the artwork) up to the share chosen
-     * in Settings, with a progress bar, the time left and Play now; then the video starts and the rest are made while it
-     * plays. Nothing else is decoding meanwhile, so the TV's hardware decoder is free for them.
-     */
-    private fun prepareThenStart() {
-        // A video still open (the mini player) would hold the hardware decoder the previews are about to use.
-        if (InAppPlaybackSession.hasActive()) InAppPlaybackSession.stop()
-        setSplash(true)
-        splashTitle.text = intent.getStringExtra("title").orEmpty().ifBlank { getString(R.string.t_loading) }
-        // Nothing to control yet: the seek bar and buttons stay away until the video starts.
-        view.hideController(); view.useController = false
-        // Nabrio's own look: a strip of frames under the logo that fill in with the theme's colour as previews are made
-        // (the next one breathing), one line with the share and time left, and the remote's keys as hints.
-        val frames = List(FRAMES) {
-            View(this).apply { background = GradientDrawable().apply { cornerRadius = dp(2).toFloat(); setColor(0x26FFFFFF) } }
-        }
-        val strip = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-            frames.forEachIndexed { index, frame -> addView(frame, LinearLayout.LayoutParams(dp(12), dp(20)).apply { if (index > 0) leftMargin = dp(5) }) }
-        }
-        val label = getString(R.string.t_seek_previews)
-        val line = TextView(this).apply { setTextColor(0xFF9AA3AF.toInt()); textSize = 16f; gravity = Gravity.CENTER; text = label }
-        fun key(cap: String, action: String) = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(this@PlayerActivity).apply {
-                text = cap; setTextColor(0xFFE6EAF0.toInt()); textSize = 11f; letterSpacing = 0.08f
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-                setPadding(dp(7), dp(2), dp(7), dp(2))
-                background = GradientDrawable().apply { cornerRadius = dp(4).toFloat(); setStroke(dp(1), 0x99E6EAF0.toInt()) }
-            })
-            addView(TextView(this@PlayerActivity).apply { text = action; setTextColor(0xFF9AA3AF.toInt()); textSize = 14f },
-                LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
-        }
-        val keys = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-            // Touch screens (phone, tablet, car) tap the same hints the remote presses.
-            addView(key("OK", getString(R.string.t_play_now)).apply {
-                isClickable = true; setPadding(dp(10), dp(10), dp(10), dp(10))
-                setOnClickListener { if (previewPrep != null) BuiltInSeekPreviews.playNow() }
-            })
-            addView(key("BACK", getString(R.string.t_leave)).apply {
-                isClickable = true; setPadding(dp(10), dp(10), dp(10), dp(10))
-                setOnClickListener { if (previewPrep != null) { BuiltInSeekPreviews.cancel(); previewPrep = null; finish() } }
-            }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(18) })
-        }
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            addView(strip, LinearLayout.LayoutParams(-2, -2))
-            addView(line, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) })
-            addView(keys, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(22) })
-        }
-        splash.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { topMargin = dp(150) })
-        var lit = 0
-        val breathe = ValueAnimator.ofFloat(0.25f, 0.85f).apply {
-            duration = 700; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
-            addUpdateListener { frames.getOrNull(lit)?.alpha = it.animatedValue as Float }
-            start()
-        }
-        panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {}
-            override fun onViewDetachedFromWindow(v: View) { breathe.cancel() }
-        })
-        fun show(percent: Int, left: Long) {
-            val now = (percent * FRAMES / 100).coerceIn(0, FRAMES)
-            for (index in lit until now) frames[index].apply {
-                alpha = 1f; background = GradientDrawable().apply { cornerRadius = dp(2).toFloat(); setColor(accent) }
-            }
-            if (now > lit) { lit = now; frames.getOrNull(lit)?.alpha = 0.25f }
-            val time = when {
-                left < 0 -> ""
-                left >= 90_000 -> "   ·   " + getString(R.string.t_about_x_min_left, ((left + 30_000) / 60_000).toString())
-                else -> "   ·   " + getString(R.string.t_about_x_s_left, (((left + 4_999) / 5_000) * 5).toString())
-            }
-            // [percent] is of the Settings target; shown as a share of all previews ("12% · plays at 20%"): a bar that
-            // reached "100%" at a 20% setting read as if every preview had been made first.
-            val target = BuiltInPreviewPreferences(this).startAt
-            val ofAll = percent * target / 100
-            line.text = android.text.SpannableStringBuilder(label).apply {
-                append("   ")
-                val from = length
-                append("$ofAll%   ·   " + getString(R.string.t_plays_at_x, target.toString()) + time)
-                setSpan(android.text.style.ForegroundColorSpan(Color.WHITE), from, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
-        previewPrep = panel
-        val started = android.os.SystemClock.elapsedRealtime()
-        val address = intent.getStringExtra("url").orEmpty()
-        val headers = runCatching { org.json.JSONObject(intent.getStringExtra("headers") ?: "{}").let { json ->
-            json.keys().asSequence().associateWith { json.optString(it) } } }.getOrDefault(emptyMap())
-        val media = runCatching { intent.getStringExtra("identity")?.let { dev.pov.tv.data.PlaybackIdentity.fromJson(org.json.JSONObject(it)) } }.getOrNull()
-        val startAt = BuiltInPreviewPreferences(this).startAt
-        Thread({
-            // Seek previews read the address on their own and don't know about a video inside a RAR.
-            val go = if (RarSlice.marked(address)) true else try {
-                // Other links of this title (the list the link was picked from): a lighter copy may make the pictures.
-                val copies = media?.let { identity -> StreamChoices.items?.takeIf { StreamChoices.key == StreamChoices.keyOf(identity) } }
-                    ?.let { LightCopy.from(it, address, intent.getLongExtra("media_size", 0L)) }.orEmpty()
-                BuiltInSeekPreviews.prepare(this, address, headers, startAt, seekrHas = { BuiltInSeekPreviews.seekrHas(this, media, it) },
-                    copies = copies) { percent ->
-                    val elapsed = android.os.SystemClock.elapsedRealtime() - started
-                    val left = if (percent >= 5) elapsed * (100 - percent) / percent else -1L
-                    runOnUiThread {
-                        if (previewPrep == null) return@runOnUiThread
-                        show(percent, left)
-                    }
-                }
-                true
-            } catch (_: InterruptedException) { false }
-            runOnUiThread {
-                if (previewPrep == null || isDestroyed) return@runOnUiThread
-                splash.removeView(previewPrep); previewPrep = null
-                if (go && !isFinishing) startSession() else finish()
-            }
-        }, "seek-previews-prepare").start()
     }
 
     private fun configureButtons() {
@@ -701,7 +572,6 @@ class PlayerActivity : Activity() {
     /**
      * The loading card: the current step (Usenet: NZB, news servers, release check, archive; debrid and direct links:
      * the service), then how much of the start (or, after a stall, of the cushion) has arrived, filling the strip.
-     * Hidden while seek previews are made here, since they have their own panel.
      */
     private fun updateLoadingPanel() {
         if (!::loadingPanel.isInitialized) return
@@ -712,13 +582,13 @@ class PlayerActivity : Activity() {
             return
         }
         val exo = player
-        if (fromCard && exo == null && previewPrep == null && InAppPlaybackSession.error == null) {
+        if (fromCard && exo == null && InAppPlaybackSession.error == null) {
             loadingPanel.visibility = View.VISIBLE; loadingStrip.travel(); loadingFormat.visibility = View.GONE
             loadingLine.text = intent.getStringExtra("opening_line").orEmpty().takeIf { it.isNotBlank() && it != PlaybackStatus.preparing() } ?: PlaybackStatus.line()
             return
         }
         // Only while a link starts: a seek or a rebuffer later shows the ring alone (a live channel the pulsing logo).
-        if (previewPrep != null || exo == null || InAppPlaybackSession.error != null || !streamStarting) { loadingPanel.visibility = View.GONE; loadingStrip.stop(); return }
+        if (exo == null || InAppPlaybackSession.error != null || !streamStarting) { loadingPanel.visibility = View.GONE; loadingStrip.stop(); return }
         loadingPanel.visibility = View.VISIBLE
         val ahead = if (exo.duration > 0 && exo.bufferedPosition > exo.currentPosition) exo.bufferedPosition - exo.currentPosition else 0L
         val target = if (everReady) 10_000L else 2_500L
@@ -742,7 +612,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun updateSplash() {
-        if (previewPrep != null || askingSince > 0) return                // previews are being made, or TorBox is asked, on the splash
+        if (askingSince > 0) return                // TorBox is asked, on the splash
         if (fromCard && player == null && !everReady && InAppPlaybackSession.error == null) return      // about to start
         val state = player?.playbackState
         if (state == Player.STATE_READY) {
@@ -754,6 +624,8 @@ class PlayerActivity : Activity() {
             }
             // The pause screen (Settings → Player → Info screen on pause) is ready before a pause.
             if (!everReady && PauseInfoPreferences(this).enabled) panelIdentity()?.let(PlayerPanels::preloadPaused)
+            // Previews are looked for with the first picture, not at the next look.
+            if (!everReady) { view.removeCallbacks(seekrLookup); view.post(seekrLookup) }
             everReady = true; streamStarting = false; controlsAfterLoading()
             linkShowedPicture = true; splashHandler.removeCallbacks(startTimeout)
         }
@@ -799,13 +671,9 @@ class PlayerActivity : Activity() {
     private val skipTicker = object : Runnable {
         override fun run() {
             updateSkip()
-            playheadForPreviews = player?.currentPosition ?: -1L
             if (!stopped) view.postDelayed(this, 250)
         }
     }
-    /** The playhead, copied here on the main thread for the preview maker (the player may only be read there). */
-    @Volatile private var playheadForPreviews = -1L
-
     /**
      * Skip intro / recap / credits while inside one, and Next episode once an episode's end credits start (or in its
      * last 40 seconds when the credits aren't known). Ignored, the button tucks away after 12 s while the controls are
@@ -826,6 +694,7 @@ class PlayerActivity : Activity() {
         } else endedAt = 0L
         if (exo == null || duration == null || !preferences.enabled || seekPreview.active ||
             activeDialog?.isShowing == true || InAppPlaybackSession.error != null) { hideSkip(); nextCountdownFrom = 0L; return }
+        InAppPlaybackSession.readyTheSkip(exo)
         val position = exo.currentPosition
         val segments = InAppPlaybackSession.skipSegments
         val segment = segments.firstOrNull { position >= it.startMs && position < (it.endMs ?: duration) - 1_500 }
@@ -836,7 +705,7 @@ class PlayerActivity : Activity() {
             segment != null -> {
                 val end = segment.endMs ?: duration
                 SkipAction("${segment.kind}:${segment.startMs}", segment.kind.label, (position - segment.startMs).toFloat() / (end - segment.startMs), false) {
-                    skipUsed += "${segment.kind}:${segment.startMs}"; exo.seekTo(end); hideSkip()
+                    skipUsed += "${segment.kind}:${segment.startMs}"; InAppPlaybackSession.skipTo(exo, end); hideSkip()
                 }
             }
             series && !creditsKnown && duration - position in 1..40_000 ->
@@ -1381,7 +1250,7 @@ class PlayerActivity : Activity() {
         if (stopped || isFinishing || isDestroyed || linkShowedPicture || InAppPlaybackSession.error != null) return
         // Seek previews still being made on the loading screen, a sheet open, or a link switch already on its way:
         // look again shortly instead of cutting in.
-        if (previewPrep != null || switching || activeDialog?.isShowing == true) { splashHandler.postDelayed(startTimeout, 2_000); return }
+        if (switching || activeDialog?.isShowing == true) { splashHandler.postDelayed(startTimeout, 2_000); return }
         if (player?.playbackState == Player.STATE_READY) { linkShowedPicture = true; return }
         val error = PlaybackException(getString(R.string.t_the_link_took_too_long_to), null, PlaybackException.ERROR_CODE_TIMEOUT)
         dev.pov.tv.UsenetLog.i("start timeout (${PlaybackFallback.timeoutSeconds(this)} s): no picture yet")
@@ -1722,11 +1591,8 @@ class PlayerActivity : Activity() {
         }.start()
     }
 
-    /** The file as it is after all, with its seek previews made first when they are on (as in onCreate). */
-    private fun startOriginal() {
-        if (BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("cached_playback", false) && !intent.getBooleanExtra("single_connection", false)) prepareThenStart()
-        else startSession()
-    }
+    /** The file as it is after all. */
+    private fun startOriginal() = startSession()
 
     /** The link the Quality button was last decided for. */
     private var qualityCheckedFor = ""
@@ -2075,6 +1941,9 @@ class PlayerActivity : Activity() {
         dialog.show()
     }
 
+    /** This seek shows the row of pictures and waits for OK. */
+    private var seekOnOk = false
+
     private fun beginOrMoveSeek(keyCode: Int): Boolean {
         val exo = player ?: return false
         if (!exo.isCurrentMediaItemSeekable || exo.duration <= 0) return false
@@ -2082,6 +1951,7 @@ class PlayerActivity : Activity() {
             seekPreview.stepMs = SkipStepPreferences(this).milliseconds
             if (!seekPreview.begin(exo.currentPosition, exo.duration)) return false
             pendingSeekResume = null
+            seekOnOk = stripPossible()
             resumeAfterSeek = exo.playWhenReady
             exo.pause()
         }
@@ -2092,6 +1962,7 @@ class PlayerActivity : Activity() {
         seekPreview.step(if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1)
         controls.show(); timeline.requestFocus()
         timeline.previewPosition = seekPreview.position
+        if (seekOnOk) { showStrip(seekPreview.position, exo.duration); return true }
         seekLabel.text = "${DpadSeekPreview.time(seekPreview.position)}\n${DpadSeekPreview.offset(seekPreview.offsetSeconds * 1000)}  ·  ${DpadSeekPreview.time(exo.duration)}"
         seekLabel.visibility = View.VISIBLE
         showThumb(seekPreview.position)
@@ -2100,7 +1971,7 @@ class PlayerActivity : Activity() {
 
     /**
      * Looks the playing title up on Seekr once its length is known and the first picture is up (its sheets downloaded
-     * during the start and took the line from the video's opening); retried every few seconds until then.
+     * during the start and took the line from the video's opening). The row of pictures doesn't wait for the answer.
      */
     private val seekrLookup: Runnable = object : Runnable {
         override fun run() {
@@ -2112,19 +1983,12 @@ class PlayerActivity : Activity() {
 
     /** Looks the title up on Seekr once and downloads its preview sheets in the background, so scrubbing is instant. */
     private fun loadSeekr(durationMs: Long) {
-        // Built-in previews prepared before playback carry on (software decoder only) while this video plays.
-        if (!builtInPreviewsGoing && BuiltInSeekPreviews.has(InAppPlaybackSession.sourceUrl)) {
-            builtInPreviewsGoing = true
-            BuiltInSeekPreviews.continueWhilePlaying(
-                playing = { !stopped && !isDestroyed && BuiltInSeekPreviews.has(InAppPlaybackSession.sourceUrl) },
-                playheadMs = { playheadForPreviews })
-        }
-        if (!seekrPrefs.enabled) return
+        if (!seekrPrefs.enabled) { startOwnPreviews(); return }
         val key = InAppPlaybackSession.secureValue(SeekrPreferences.KEY).ifBlank { BuildConfig.SEEKR_KEY }
-        val media = InAppPlaybackSession.playbackIdentity ?: return
-        if (key.isBlank() || !media.imdbId.startsWith("tt")) return
+        val media = InAppPlaybackSession.playbackIdentity
+        if (media == null || key.isBlank() || !media.imdbId.startsWith("tt")) { startOwnPreviews(); return }
         val id = "${media.imdbId}:${media.season}:${media.episode}"
-        if (id == seekrFor) return
+        if (id == seekrFor) { if (seekrTrack == null && seekrLoad?.isActive != true) startOwnPreviews(); return }
         seekrFor = id; seekrTrack = null; seekrLoad?.cancel()
         val content = if (media.type == "series" && media.season > 0 && media.episode > 0)
             tv.seekr.previews.core.SeekrContent.Episode(showImdbId = media.imdbId, season = media.season, episode = media.episode)
@@ -2134,22 +1998,109 @@ class PlayerActivity : Activity() {
             val track = runCatching { tv.seekr.previews.android.Seekr.create(key).loadTrack(content, durationMs) }
                 .onFailure { android.util.Log.w(SeekrPreferences.TAG, getString(R.string.t_seekr_lookup_failed), it) }.getOrNull()?.takeIf { !it.isEmpty }
             dev.pov.tv.DiagLog.i(SeekrPreferences.TAG, getString(R.string.t_seekr_x_previews_for_x_x, if (track != null) "has" else "has no", id, android.os.SystemClock.elapsedRealtime() - started))
-            if (track == null) return@launch
+            if (track == null) { startOwnPreviews(); return@launch }
             seekrTrack = track
+            refreshStrip()
             val sheets = android.os.SystemClock.elapsedRealtime()
             runCatching { track.prefetchSheets() }
             dev.pov.tv.DiagLog.i(SeekrPreferences.TAG, getString(R.string.t_seekr_sprite_sheets_ready_in_x, android.os.SystemClock.elapsedRealtime() - sheets))
         }
     }
 
-    private var builtInPreviewsGoing = false
+    /** Previews made here from the video itself, for a title Seekr doesn't have: only its index is read until a seek. */
+    private fun startOwnPreviews() {
+        if (stopped || !ownPreviewsAllowed()) return
+        BuiltInSeekPreviews.onReady = { if (!isDestroyed) refreshStrip() }
+        BuiltInSeekPreviews.onPicture = {
+            if (!isDestroyed) { if (stripShown) filmStrip.invalidate() else ownPreviewAt?.let { if (seekCard.visibility == View.VISIBLE || seekCardTime.visibility == View.VISIBLE) showThumb(it) } }
+        }
+        BuiltInSeekPreviews.start(this, InAppPlaybackSession.sourceUrl, InAppPlaybackSession.previewHeaders())
+    }
+    private fun ownPreviewsAllowed() = BuiltInPreviewPreferences(this).enabled && !intent.getBooleanExtra("live", false) && InAppPlaybackSession.quality == 0 &&
+        // Not when one connection is all this account has, or the link only works through the viewer's proxy.
+        !intent.getBooleanExtra("single_connection", false) && !InAppPlaybackSession.proxied
+    /** Where the single preview card (a finger on the seek bar) is showing an own picture. */
+    private var ownPreviewAt: Long? = null
+
+    // The row of pictures above the seek bar (Left / Right on a TV): the film stays where it is until OK.
+    private lateinit var filmStrip: SeekFilmStrip
+    private var stripShown = false
+    /** Seekr's pictures for the row, by position; null while one is on its way. */
+    private val stripShots = android.util.LruCache<Long, android.graphics.Bitmap>(24)
+    private val stripAsked = HashMap<Long, kotlinx.coroutines.Job>()
+    private var stripTrack: Any? = null
+
+    /**
+     * Whether there are pictures to choose from, or may be in a moment: the row opens at once and they fill in. Only when
+     * this video is known to have none does a seek land as the key is let go, as it always did.
+     */
+    private fun stripPossible(): Boolean {
+        if (!DeviceLayout.tv || (player?.duration ?: 0) <= 0 || intent.getBooleanExtra("live", false)) return false
+        val address = InAppPlaybackSession.sourceUrl
+        if (activeSeekr != null || BuiltInSeekPreviews.ready(address)) return true
+        if (ownPreviewsAllowed() && BuiltInSeekPreviews.opening(address)) return true
+        // Seekr: not asked yet, or its answer is on the way.
+        val media = InAppPlaybackSession.playbackIdentity
+        return seekrPrefs.enabled && media != null && media.imdbId.startsWith("tt") &&
+            (BuildConfig.SEEKR_KEY.isNotBlank() || InAppPlaybackSession.secureValue(SeekrPreferences.KEY).isNotBlank()) &&
+            (seekrFor != "${media.imdbId}:${media.season}:${media.episode}" || seekrLoad?.isActive == true && seekrTrack == null)
+    }
+
+    /** The pictures' source has just turned up while the row waits: it is asked for the ones on screen. */
+    private fun refreshStrip() { if (stripShown && seekPreview.active) player?.let { showStrip(seekPreview.position, it.duration) } }
+
+    private fun showStrip(position: Long, durationMs: Long) {
+        val overlay = view.overlayFrameLayout ?: return
+        if (!::filmStrip.isInitialized) {
+            filmStrip = SeekFilmStrip(this, accent).apply { visibility = View.GONE }
+            overlay.addView(filmStrip, FrameLayout.LayoutParams(-1, filmStrip.fullHeight, Gravity.TOP))
+        }
+        val first = !stripShown
+        if (first) {
+            stripShown = true
+            view.removeCallbacks(hideCard); seekCard.animate().cancel(); seekCard.visibility = View.GONE; seekCardTime.visibility = View.GONE
+            filmStrip.animate().cancel(); filmStrip.alpha = 1f; filmStrip.visibility = View.VISIBLE
+            titleRow()?.alpha = 0f                                          // the row takes the title's place
+        }
+        seekLabel.visibility = View.GONE
+        val o = IntArray(2); overlay.getLocationInWindow(o)
+        val b = IntArray(2); timeline.getLocationInWindow(b)
+        filmStrip.y = (b[1] - o[1] - filmStrip.fullHeight + dp(2)).toFloat()
+        val track = activeSeekr
+        filmStrip.show(position, seekPreview.stepMs, durationMs, first)
+        if (track == null) {
+            filmStrip.picture = { BuiltInSeekPreviews.picture(InAppPlaybackSession.sourceUrl, it) }
+            BuiltInSeekPreviews.want(filmStrip.spots())
+            return
+        }
+        if (stripTrack !== track) { stripTrack = track; stripShots.evictAll(); stripAsked.values.forEach { it.cancel() }; stripAsked.clear() }
+        filmStrip.picture = { stripShots.get(it) }
+        for (spot in filmStrip.spots()) {
+            if (stripShots.get(spot) != null || spot in stripAsked) continue
+            stripAsked[spot] = uiScope.launch {
+                val shot = runCatching { nearestSeekrFrame(track, spot) }.getOrNull()
+                stripAsked.remove(spot)
+                if (shot != null && stripTrack === track) { stripShots.put(spot, withoutBlackBars(track, shot)); filmStrip.invalidate() }
+            }
+        }
+    }
+
+    private fun hideStrip() {
+        if (!stripShown) return
+        stripShown = false
+        BuiltInSeekPreviews.rest()
+        titleRow()?.animate()?.alpha(1f)?.setDuration(CARD_FADE_MS)?.start()
+        filmStrip.animate().alpha(0f).setDuration(CARD_FADE_MS).withEndAction { if (!stripShown) filmStrip.visibility = View.GONE }.start()
+    }
+    private fun titleRow() = view.findViewById<View>(R.id.pov_playback_title)?.parent as? View
 
     /** The Seekr thumbnail nearest [position] above the seek label, or hide it when null. */
     private val hideCard = Runnable { showThumb(null) }
     private fun showThumb(position: Long?) {
         view.removeCallbacks(hideCard)
+        ownPreviewAt = position
         if (position == null) {
-            seekrFrame?.cancel()
+            seekrFrame?.cancel(); if (!stripShown) BuiltInSeekPreviews.rest()
             // Both fade out rather than vanishing.
             for (part in listOf<View>(seekCard, seekCardTime)) if (part.visibility == View.VISIBLE)
                 part.animate().alpha(0f).setDuration(CARD_FADE_MS).withEndAction {
@@ -2167,7 +2118,7 @@ class PlayerActivity : Activity() {
         seekCardTime.text = DpadSeekPreview.time(position)
         seekCardTime.visibility = if (onBar) View.VISIBLE else View.GONE
         // Seekr first; otherwise the built-in previews made on this device, when there are any.
-        if (track == null) BuiltInSeekPreviews.focus(position)                // what the viewer looks at is made next
+        if (track == null) BuiltInSeekPreviews.want(listOf(position))          // what the viewer looks at is made next
         val local = if (track == null) BuiltInSeekPreviews.nearest(InAppPlaybackSession.sourceUrl, position) else null
         seekCard.visibility = if (track != null || local != null) View.VISIBLE else View.GONE
         placeSeekCard(position)
@@ -2290,7 +2241,8 @@ class PlayerActivity : Activity() {
         timeline.previewPosition = null
         seekLabel.visibility = View.GONE
         // A landed seek keeps its preview for a moment, then it fades; a cancelled one goes at once.
-        if (target == null) showThumb(null) else { view.removeCallbacks(hideCard); view.postDelayed(hideCard, SEEK_LINGER_MS) }
+        if (seekOnOk) { seekOnOk = false; hideStrip() }
+        else if (target == null) showThumb(null) else { view.removeCallbacks(hideCard); view.postDelayed(hideCard, SEEK_LINGER_MS) }
         seekKey = KeyEvent.KEYCODE_UNKNOWN
         if (!restorePlayback && resume) pendingSeekResume = player
         player?.let { exo ->
@@ -2338,8 +2290,7 @@ class PlayerActivity : Activity() {
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) controls.userInteraction()
-        // While previews are prepared the loading screen's own buttons take the taps (the player gestures have no video yet).
-        if (previewPrep == null && activeDialog?.isShowing != true && gestures?.onTouch(event) == true) return true
+        if (activeDialog?.isShowing != true && gestures?.onTouch(event) == true) return true
         return super.dispatchTouchEvent(event)
     }
 
@@ -2348,15 +2299,6 @@ class PlayerActivity : Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Controls hidden again since Back brought them up: the next Back shows them, not leaves.
         if (!view.isControllerFullyVisible) controlsShownByBack = false
-        // Seek previews being prepared on the loading screen: OK plays now with what is ready, Back goes back.
-        val ok = event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A)
-        if (swallowOkUp && ok && event.action == KeyEvent.ACTION_UP) { swallowOkUp = false; return true }
-        if (previewPrep != null && (ok || event.keyCode == KeyEvent.KEYCODE_BACK)) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                if (ok) { BuiltInSeekPreviews.playNow(); swallowOkUp = true } else { BuiltInSeekPreviews.cancel(); previewPrep = null; finish() }
-            }
-            return true
-        }
         // Opened by holding Back in the TV Guide: the rest of that press is not a Back here.
         if (swallowBack && event.keyCode == KeyEvent.KEYCODE_BACK) { if (event.action == KeyEvent.ACTION_UP) swallowBack = false; return true }
         if (backHold.intercept(event)) return true
@@ -2364,7 +2306,8 @@ class PlayerActivity : Activity() {
         if (event.action == KeyEvent.ACTION_UP && horizontal && seekPreview.active) {
             // Releasing the key seeks at once (buffered video plays instantly); the preview stays up a moment so the scene
             // can be seen, and another press fine-tunes from there.
-            if (event.keyCode == seekKey) finishSeek(cancelled = event.isCanceled)
+            // With the row of pictures the film waits for OK instead.
+            if (!seekOnOk && event.keyCode == seekKey) finishSeek(cancelled = event.isCanceled)
             return true
         }
         if (event.action == KeyEvent.ACTION_DOWN && seekPreview.active && !horizontal) {
@@ -2373,6 +2316,12 @@ class PlayerActivity : Activity() {
             }
             if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
                 finishSeek(); revealKey = event.keyCode; return true // OK lands on the previewed scene now
+            }
+            if (seekOnOk) {
+                if (event.keyCode in LOUDNESS_KEYS) return super.dispatchKeyEvent(event)
+                // Play goes to the chosen scene too; anything else leaves the film where it was.
+                val play = event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY || event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                finishSeek(cancelled = !play); revealKey = event.keyCode; return true
             }
             finishSeek()
         }
@@ -2481,7 +2430,7 @@ class PlayerActivity : Activity() {
         when {
             seekPreview.active -> finishSeek(cancelled = true)
             // Still loading (no controls yet): Back leaves, as the card's hint says.
-            stillLoading() && previewPrep == null -> { InAppPlaybackSession.stop(); finish() }
+            stillLoading() -> { InAppPlaybackSession.stop(); finish() }
             else -> when (
                 decidePlayerBack(
                     isTv = DeviceLayout.tv,
@@ -2592,6 +2541,7 @@ class PlayerActivity : Activity() {
     override fun onDestroy() {
         splashHandler.removeCallbacks(showSplashLater); splashHandler.removeCallbacks(startTimeout); splashPulse?.cancel()
         controls.release()
+        BuiltInSeekPreviews.onPicture = null; BuiltInSeekPreviews.onReady = null
         InAppPlaybackSession.removeListener(sessionListener)
         uiScope.cancel()
         super.onDestroy()
@@ -2618,6 +2568,7 @@ class PlayerActivity : Activity() {
     private val sessionNotes: (String) -> Unit = { text -> if (!isFinishing && !isDestroyed) playerNote(text) }
 
     companion object {
+        private val LOUDNESS_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE)
         private const val SEEKR_LOOKUP_MS = 3_000L
         private const val PAUSE_INFO_MS = 700L
         /** How long the seek preview stays after the key or finger is released, before the video jumps there. */

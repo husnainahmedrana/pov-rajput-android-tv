@@ -233,13 +233,15 @@ internal object ExternalPlayer {
 
     /**
      * The same sources the built-in player reads, outside the player: Usenet (news providers), Easynews with the saved
-     * login, and plain links with their request headers. Used by the local stream server and built-in seek previews.
+     * login, and plain links with their request headers. Used by the local stream server and built-in seek previews,
+     * which bring their own reader for [plain] links.
      */
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-    fun sources(context: Context, store: SecureStore, headers: Map<String, String>): androidx.media3.datasource.DataSource.Factory {
+    fun sources(context: Context, store: SecureStore, headers: Map<String, String>,
+                plain: androidx.media3.datasource.DataSource.Factory? = null): androidx.media3.datasource.DataSource.Factory {
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val http = plain ?: DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000).setReadTimeoutMs(60_000).setDefaultRequestProperties(headers)
         return EasynewsRoutingDataSource.Factory(http, { Easynews.connections(store) },
             usenet = { address -> UsenetPlayback.session(address, store, app.cacheDir) { note ->

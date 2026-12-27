@@ -96,6 +96,20 @@ object Net {
         throw ApiException(0, L10n.tr(R.string.t_the_service_returned_an_unreadable_response, "The service returned an unreadable response."))
     }
 
+    /** Ends the requests made under it from another thread: a search nobody waits for any more frees its server. */
+    internal class Cut {
+        private val open = HashSet<HttpURLConnection>()
+        @Volatile var done = false; private set
+        fun cut() {
+            val now = synchronized(open) { done = true; open.toList() }
+            if (now.isNotEmpty()) Thread({ now.forEach { runCatching { it.disconnect() } } }, "net-cut").apply { isDaemon = true }.start()
+        }
+        fun add(connection: HttpURLConnection) = synchronized(open) { if (done) throw IOException("Cut off."); open += connection }
+        fun remove(connection: HttpURLConnection) { synchronized(open) { open -= connection } }
+    }
+    private val cutting = ThreadLocal<Cut?>()
+    internal fun <T> under(cut: Cut, work: () -> T): T { cutting.set(cut); try { return work() } finally { cutting.remove() } }
+
     /** The X-Pagination-Next cursor of this thread's last answer (WeTrakr compact pages are walked with it), else null. */
     private val paginationNext = ThreadLocal<String?>()
     fun lastPaginationNext(): String? = paginationNext.get()
@@ -122,6 +136,7 @@ object Net {
         var connection: HttpURLConnection? = null
         try {
             connection = target.openConnection() as HttpURLConnection
+            cutting.get()?.add(connection)
             connection.connectTimeout = 15_000
             connection.readTimeout = 25_000
             // Do not forward authorization or a token query to an unexpected redirect target.
@@ -191,7 +206,7 @@ object Net {
         } catch (_: IOException) {
             throw ApiException(0, L10n.tr(R.string.t_the_service_could_not_be_reached, "The service could not be reached. Check your connection."))
         } finally {
-            connection?.disconnect()
+            connection?.let { cutting.get()?.remove(it); it.disconnect() }
         }
     }
 

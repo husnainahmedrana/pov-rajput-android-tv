@@ -1856,7 +1856,6 @@
     <string name="t_decode_all_audio">Tout décoder (PCM)</string>
     <string name="t_audio_passthrough_hint">S\'applique à la prochaine vidéo. Si le TrueHD ou le DTS-HD donne des grésillements ou du bruit sur votre barre de son, décodez-le dans l\'app : tous les canaux sont conservés, mais les objets Atmos et DTS:X sont perdus.</string>
     <string name="t_surround_sound_never_hint">Le réglage Son surround du téléviseur est sur Jamais : Android ne laisse aucune app transmettre l\'audio tel quel et Nabrio le décode. Pour le passthrough, réglez-le sur Automatique dans Paramètres du téléviseur → Écran et son → Audio (ou Manuel avec DTS-HD et Dolby TrueHD activés).</string>
-    <string name="t_plays_at_x">lecture à %1$s%%</string>
     <string name="t_status_getting_nzb">Récupération du NZB auprès de l\'indexeur</string>
     <string name="t_status_connecting_x">Connexion à %1$s</string>
     <string name="t_status_opening_release_x">Ouverture de la release sur %1$s</string>
@@ -1893,17 +1892,10 @@
     <string name="t_deepbrid_could_not_read_this_nzb">Deepbrid n’a pas pu lire ce NZB. Choisissez un autre lien.</string>
     <string name="t_deepbrid_did_not_return_a_playable">Deepbrid n’a pas renvoyé de lien lisible.</string>
     <string name="t_built_in_seek_previews">Aperçus intégrés</string>
-    <string name="t_built_in_seek_previews_hint">Pour les titres absents de Seekr : Nabrio crée les aperçus à partir de la vidéo elle-même. Une partie avant la lecture, le reste pendant si l’appareil a un décodeur adapté.</string>
-    <string name="t_start_playback_when">Lancer la lecture à</string>
-    <string name="t_x_of_previews_ready">%1$s%% des aperçus prêts</string>
-    <string name="t_start_playback_when_hint">Plus d’aperçus prêts avant signifie plus d’attente, mais des aperçus partout dès le début.</string>
-    <string name="t_at_once">Tout de suite</string>
+    <string name="t_built_in_seek_previews_hint">Pour les titres absents de Seekr : Nabrio crée les images à partir de la vidéo elle-même, seulement là où vous regardez. La lecture ne les attend jamais.</string>
     <string name="t_download_this_on_deepbrid">Télécharger ce lien sur Deepbrid ? Il reste dans votre Deepbrid ; relancez-le ici quand il est terminé.</string>
     <string name="t_added_to_deepbrid">Ajouté à Deepbrid. Relancez-le quand le téléchargement est terminé.</string>
     <string name="t_deepbrid_did_not_take_this_torrent">Deepbrid n’a pas accepté ce torrent.</string>
-    <string name="t_about_x_min_left">encore environ %1$s min</string>
-    <string name="t_about_x_s_left">encore environ %1$s s</string>
-    <string name="t_play_now">Lire maintenant</string>
     <string name="t_opening_the_stream">Ouverture du flux…</string>
     <string name="t_seek_previews">Aperçus</string>
     <string name="t_connecting_to_your_news_provider">Connexion à votre fournisseur de news…</string>

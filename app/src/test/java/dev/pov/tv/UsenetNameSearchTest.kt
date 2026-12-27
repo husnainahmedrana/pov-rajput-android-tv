@@ -93,9 +93,8 @@ class UsenetNameSearchTest {
     }
 
     @Test fun `the loading strip reaches its last frame`() {
-        assertEquals(FrameStrip.FRAMES - 1, FrameStrip.frameAt(FrameStrip.FRAMES - 0.5f))
-        assertEquals(FrameStrip.FRAMES - 1, FrameStrip.frameAt(FrameStrip.FRAMES.toFloat()))
-        assertEquals(0, FrameStrip.frameAt(0f))
+        // The light begins at the moment every screen shares, and wraps round after its last beginning.
+        assertEquals(0, FrameStrip.lightAt(0, 14)); assertEquals(1, FrameStrip.lightAt(2_800 + 210, 14)); assertEquals(0, FrameStrip.lightAt(2_750, 14))
         assertEquals(FrameStrip.FRAMES, FrameStrip.filledFrames(99))
         assertEquals(1, FrameStrip.filledFrames(1))
         assertEquals(0, FrameStrip.filledFrames(0))

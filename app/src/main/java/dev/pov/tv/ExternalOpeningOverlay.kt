@@ -61,7 +61,11 @@ internal object OpeningArtwork {
     private const val STILL_MS = 400L
 
     /** A card opens: it stands still at first, the logo at full strength. */
-    fun begin() { clock = -STILL_MS; clockAt = android.os.SystemClock.uptimeMillis() }
+    fun begin() { clock = -STILL_MS; clockAt = android.os.SystemClock.uptimeMillis(); lightFrom = clockAt }
+
+    /** When the loading bar's light set out. It glides on while the screen is held up, so it goes by real time. */
+    private var lightFrom = 0L
+    fun lightTime(): Long = android.os.SystemClock.uptimeMillis() - lightFrom
 
     private fun time(): Long {
         val now = android.os.SystemClock.uptimeMillis()

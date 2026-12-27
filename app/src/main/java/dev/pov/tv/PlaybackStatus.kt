@@ -73,21 +73,23 @@ internal object PlaybackStatus {
 }
 
 /**
- * The frame strip bent into a small ring, for a wait in the middle of a video: the same frames, a lit one travelling
- * round with its trail. It moves only while it is shown.
+ * The frame strip bent into a small ring, for a wait in the middle of a video: the same frames, a light gliding round
+ * them with its trail (loading_ring.xml, moved by the system's drawing thread like the strip's). It moves only while shown.
  */
-internal class FrameRing(context: Context, private val accent: Int) : View(context) {
+internal class FrameRing(context: Context, private val accent: Int) : android.widget.ImageView(context) {
     /** The sizes below are for a 76 dp ring; it is shown at 80 % of that. */
     private val density = context.resources.displayMetrics.density * 0.8f
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val frame = android.graphics.RectF()
-    private var at = 0
-    private val step = object : Runnable {
-        override fun run() { at = (at + 1) % FRAMES; invalidate(); postDelayed(this, STEP_MS) }
-    }
 
-    fun start() { removeCallbacks(step); at = 0; invalidate(); postDelayed(step, STEP_MS) }
-    fun stop() = run { removeCallbacks(step); Unit }
+    init { scaleType = ScaleType.FIT_XY }
+
+    fun start() {
+        stop()
+        val light = context.getDrawable(R.drawable.loading_ring_turn)?.mutate() as? android.graphics.drawable.AnimatedVectorDrawable ?: return
+        light.setTint(accent); setImageDrawable(light); light.start()
+    }
+    fun stop() { (drawable as? android.graphics.drawable.AnimatedVectorDrawable)?.stop(); setImageDrawable(null) }
     override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
@@ -101,68 +103,62 @@ internal class FrameRing(context: Context, private val accent: Int) : View(conte
             paint.color = 0x73000000; canvas.drawRoundRect(frame, 3 * density, 3 * density, paint)
             frame.set(centre - wide / 2, top, centre + wide / 2, top + tall)
             paint.color = 0x80FFFFFF.toInt(); canvas.drawRoundRect(frame, 2 * density, 2 * density, paint)
-            // The lit frame, then its trail behind it.
-            val behind = (at - index + FRAMES) % FRAMES
-            if (behind <= 3) { paint.color = accent; paint.alpha = 255 - behind * 65; canvas.drawRoundRect(frame, 2 * density, 2 * density, paint) }
             canvas.restore()
         }
+        super.onDraw(canvas)                                                // the light over them
     }
 
-    private companion object { const val FRAMES = 12; const val STEP_MS = 90L }
+    private companion object { const val FRAMES = 12 }
 }
 
 /**
  * Nabrio's frame strip: 24 small frames under the title. While there's nothing to measure, one lit frame travels along
  * it; once there is, it fills with the theme's colour. Used on the player's loading screen.
  */
-internal class FrameStrip(context: Context, private val accent: Int) : LinearLayout(context) {
+internal class FrameStrip(context: Context, private val accent: Int) : android.widget.FrameLayout(context) {
     private val density = context.resources.displayMetrics.density
     private val frames = List(FRAMES) { View(context).apply { background = tile(DIM) } }
-    private var pulse: ValueAnimator? = null
+    /**
+     * The travelling light. An animated vector is moved by the system's drawing thread, so it glides on while the app
+     * is busy opening the player; moved from the app's own thread it stopped whenever that was held up.
+     */
+    private val light = android.widget.ImageView(context).apply { visibility = View.GONE }
+    private var moving: android.graphics.drawable.AnimatedVectorDrawable? = null
     private var lit = -1
-    /** Where the travelling pulse is; -1 while filling. */
-    private var pulseAt = -1
 
     init {
-        orientation = HORIZONTAL; gravity = Gravity.CENTER
-        frames.forEachIndexed { index, frame ->
-            addView(frame, LayoutParams((12 * density).toInt(), (20 * density).toInt()).apply { if (index > 0) leftMargin = (5 * density).toInt() })
-        }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            frames.forEachIndexed { index, frame ->
+                addView(frame, LinearLayout.LayoutParams((12 * density).toInt(), (20 * density).toInt()).apply { if (index > 0) leftMargin = (5 * density).toInt() })
+            }
+        }, LayoutParams(-2, -2))
+        val pitch = (12 * density).toInt() + (5 * density).toInt()
+        addView(light, LayoutParams(pitch * FRAMES - (5 * density).toInt(), (20 * density).toInt()))
+        light.scaleType = android.widget.ImageView.ScaleType.FIT_XY
     }
 
-    /** Nothing to measure yet: a travelling pulse. */
+    /** Nothing to measure yet: a light travelling over the frames, in step with every other screen's ([OpeningArtwork.lightTime]). */
     fun travel() {
-        if (pulse != null) return
-        lit = -1; pulseAt = -1
-        // A float over 0..FRAMES, so the last frame gets its full share of the trip: counting 0..FRAMES-1 in whole
-        // numbers reached it only at the turn's last instant, so the pulse seemed to turn back one frame early.
-        pulse = ValueAnimator.ofFloat(0f, FRAMES.toFloat()).apply {
-            duration = 1_400; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
-            addUpdateListener {
-                val at = frameAt(OpeningArtwork.wave(1_400) * FRAMES)
-                // Nothing moved since the last redraw: 24 new backgrounds each time kept the memory cleaner busy.
-                if (at == pulseAt) return@addUpdateListener
-                pulseAt = at
-                frames.forEachIndexed { index, frame ->
-                    val distance = kotlin.math.abs(index - at)
-                    paint(frame, if (distance == 0) accent else DIM)
-                    frame.alpha = if (distance <= 2) 1f - distance * 0.25f else 1f
-                }
-            }
-            start()
-        }
+        if (moving != null) return
+        if (lit != 0) { lit = 0; frames.forEach { paint(it, DIM) } }
+        val drawable = context.getDrawable(LIGHTS[lightAt(OpeningArtwork.lightTime(), LIGHTS.size)])?.mutate() as? android.graphics.drawable.AnimatedVectorDrawable ?: return
+        drawable.setTint(accent)
+        light.setImageDrawable(drawable); light.visibility = View.VISIBLE
+        moving = drawable
+        drawable.start()
     }
 
     /** [percent] done: the strip fills from the left. */
     fun fill(percent: Int) {
-        pulse?.cancel(); pulse = null
+        stop()
         val now = filledFrames(percent)
         if (now == lit) return
         lit = now
-        frames.forEachIndexed { index, frame -> frame.alpha = 1f; paint(frame, if (index < now) accent else DIM) }
+        frames.forEachIndexed { index, frame -> paint(frame, if (index < now) accent else DIM) }
     }
 
-    fun stop() { pulse?.cancel(); pulse = null }
+    fun stop() { moving?.stop(); moving = null; light.setImageDrawable(null); light.visibility = View.GONE }
 
     override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
 
@@ -172,8 +168,13 @@ internal class FrameStrip(context: Context, private val accent: Int) : LinearLay
 
     internal companion object {
         const val FRAMES = 24
-        /** The frame lit at [position] along 0..FRAMES. */
-        fun frameAt(position: Float): Int = position.toInt().coerceIn(0, FRAMES - 1)
+        /** The same trip (there and back in 2.8 s) begun at 14 different moments: a vector can't start halfway by itself. */
+        private val LIGHTS = intArrayOf(R.drawable.loading_light_00, R.drawable.loading_light_01, R.drawable.loading_light_02, R.drawable.loading_light_03, R.drawable.loading_light_04, 
+            R.drawable.loading_light_05, R.drawable.loading_light_06, R.drawable.loading_light_07, R.drawable.loading_light_08, R.drawable.loading_light_09, 
+            R.drawable.loading_light_10, R.drawable.loading_light_11, R.drawable.loading_light_12, R.drawable.loading_light_13)
+        /** Which of [count] beginnings is the closest at [time]. */
+        fun lightAt(time: Long, count: Int): Int = ((time % TRIP_MS + TRIP_MS / count / 2) / (TRIP_MS / count) % count).toInt()
+        const val TRIP_MS = 2_800L
         /** Frames filled at [percent]: rounded up, so 99% (the most the loading card shows) lights the last frame too. */
         fun filledFrames(percent: Int): Int = ((percent.coerceIn(0, 100) * FRAMES + 99) / 100).coerceIn(0, FRAMES)
         const val DIM = 0x26FFFFFF

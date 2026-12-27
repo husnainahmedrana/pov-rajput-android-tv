@@ -87,6 +87,38 @@ class CatalogApi internal constructor(
         return catalog("$BASE/catalog/$type/top/search=${Net.encode(term)}.json", type)
     }
 
+    /**
+     * A search while the viewer still types, in parts that show as each arrives. The chosen add-on is asked for films
+     * and shows apart (one can take seconds longer), and its "nothing found" stands. Without an add-on IMDb's own
+     * suggestions come first (Cinemeta takes up to 15 s for a few letters), then Cinemeta's fuller lists.
+     */
+    internal fun searchParts(query: String): List<Pair<String, () -> List<MediaItemData>>> {
+        val term = query.trim().take(120)
+        val addon = source()
+        val own = listOf("movie", "series").map { type ->
+            val listed = addon?.searches?.get(type)
+            type to {
+                val found = if (listed == null) null else runCatching {
+                    parseCatalog(addonJson("${addon.address}/catalog/$type/${Net.encode(listed)}/search=${Net.encode(term)}.json"), type) }.getOrNull()
+                found ?: catalog("$BASE/catalog/$type/top/search=${Net.encode(term)}.json", type)
+            }
+        }
+        val covered = addon != null && addon.searches.keys.containsAll(setOf("movie", "series"))
+        return if (covered) own else listOf("suggestions" to { suggestions(addonJson("$SUGGESTIONS/${Net.encode(term.lowercase())}.json")) }) + own
+    }
+
+    /** IMDb's suggestion answer: films and shows only (it also lists people, games and single episodes). */
+    internal fun suggestions(answer: JSONObject): List<MediaItemData> {
+        val all = answer.optJSONArray("d") ?: return emptyList()
+        return (0 until all.length()).mapNotNull { index ->
+            val one = all.optJSONObject(index) ?: return@mapNotNull null
+            val type = when (one.optString("qid")) { "movie", "tvMovie" -> "movie"; "tvSeries", "tvMiniSeries" -> "series"; else -> return@mapNotNull null }
+            val id = one.optString("id"); val title = one.optString("l").trim()
+            if (!IMDB_ID.matches(id) || title.isEmpty()) return@mapNotNull null
+            MediaItemData(imdbId = id, type = type, title = title, year = one.optString("yr").ifBlank { one.optInt("y").takeIf { it > 0 }?.toString().orEmpty() })
+        }
+    }
+
     fun details(item: MediaItemData): MediaItemData {
         requireType(item.type)
         require(IMDB_ID.matches(item.imdbId)) { "This title has no supported IMDb identifier." }
@@ -176,6 +208,7 @@ class CatalogApi internal constructor(
 
     companion object {
         private const val BASE = "https://v3-cinemeta.strem.io"
+        private const val SUGGESTIONS = "https://v3.sg.media-imdb.com/suggestion/x"
         private val IMDB_ID = Regex("tt[0-9]{5,12}")
         const val SORT_POPULAR = "popular"
         const val SORT_FEATURED = "featured"

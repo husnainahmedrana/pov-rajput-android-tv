@@ -1856,7 +1856,6 @@
     <string name="t_decode_all_audio">Alles dekodieren (PCM)</string>
     <string name="t_audio_passthrough_hint">Gilt ab dem nächsten Video. Wenn TrueHD oder DTS-HD an deiner Soundbar als Rauschen oder Knistern ankommt, dekodiere es in der App: Alle Kanäle bleiben erhalten, aber Atmos- und DTS:X-Objekte gehen verloren.</string>
     <string name="t_surround_sound_never_hint">Die Surround-Sound-Einstellung des Fernsehers steht auf „Nie“, daher erlaubt Android keiner App das Durchreichen von Audio und Nabrio decodiert es. Für Passthrough in den Einstellungen des Fernsehers unter Display &amp; Ton → Audio auf „Automatisch“ stellen (oder „Manuell“ mit DTS-HD und Dolby TrueHD aktiviert).</string>
-    <string name="t_plays_at_x">startet bei %1$s%%</string>
     <string name="t_status_getting_nzb">NZB wird vom Indexer geholt</string>
     <string name="t_status_connecting_x">Verbindung zu %1$s</string>
     <string name="t_status_opening_release_x">Release wird auf %1$s geöffnet</string>
@@ -1893,17 +1892,10 @@
     <string name="t_deepbrid_could_not_read_this_nzb">Deepbrid konnte diese NZB nicht lesen. Wähle einen anderen Link.</string>
     <string name="t_deepbrid_did_not_return_a_playable">Deepbrid hat keinen abspielbaren Link geliefert.</string>
     <string name="t_built_in_seek_previews">Eigene Vorschaubilder</string>
-    <string name="t_built_in_seek_previews_hint">Für Titel, die Seekr nicht hat: Nabrio erstellt Vorschaubilder aus dem Video selbst. Ein Teil entsteht vor der Wiedergabe, der Rest währenddessen, wenn das Gerät einen passenden Decoder hat.</string>
-    <string name="t_start_playback_when">Wiedergabe starten bei</string>
-    <string name="t_x_of_previews_ready">%1$s%% der Vorschaubilder bereit</string>
-    <string name="t_start_playback_when_hint">Mehr vorab bedeutet längeres Warten, aber sofort überall Vorschaubilder.</string>
-    <string name="t_at_once">Sofort</string>
+    <string name="t_built_in_seek_previews_hint">Für Titel, die Seekr nicht hat: Nabrio erstellt die Bilder aus dem Video selbst, nur dort, wo du hinschaust. Die Wiedergabe wartet nie darauf.</string>
     <string name="t_download_this_on_deepbrid">Diesen Link auf Deepbrid herunterladen? Er bleibt in deinem Deepbrid; spiel ihn hier erneut ab, wenn er fertig ist.</string>
     <string name="t_added_to_deepbrid">Zu Deepbrid hinzugefügt. Spiel ihn erneut ab, wenn der Download fertig ist.</string>
     <string name="t_deepbrid_did_not_take_this_torrent">Deepbrid hat diesen Torrent nicht angenommen.</string>
-    <string name="t_about_x_min_left">noch etwa %1$s Min.</string>
-    <string name="t_about_x_s_left">noch etwa %1$s s</string>
-    <string name="t_play_now">Jetzt abspielen</string>
     <string name="t_opening_the_stream">Stream wird geöffnet…</string>
     <string name="t_seek_previews">Vorschaubilder</string>
     <string name="t_connecting_to_your_news_provider">Verbindung zu deinem Newsserver…</string>

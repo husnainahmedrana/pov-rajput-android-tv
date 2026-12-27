@@ -1856,7 +1856,6 @@
     <string name="t_decode_all_audio">Alles decoderen (PCM)</string>
     <string name="t_audio_passthrough_hint">Geldt vanaf de volgende video. Klinkt TrueHD of DTS-HD als ruis of gekraak op je soundbar, decodeer het dan in de app: alle kanalen blijven, maar Atmos- en DTS:X-objecten gaan verloren.</string>
     <string name="t_surround_sound_never_hint">De instelling Surroundgeluid van de tv staat op Nooit, dus Android laat geen enkele app audio doorgeven en Nabrio decodeert het. Zet het voor passthrough op Automatisch in de instellingen van de tv → Scherm en geluid → Audio (of Handmatig met DTS-HD en Dolby TrueHD aan).</string>
-    <string name="t_plays_at_x">speelt af bij %1$s%%</string>
     <string name="t_status_getting_nzb">NZB ophalen bij de indexer</string>
     <string name="t_status_connecting_x">Verbinden met %1$s</string>
     <string name="t_status_opening_release_x">Release openen op %1$s</string>
@@ -1893,17 +1892,10 @@
     <string name="t_deepbrid_could_not_read_this_nzb">Deepbrid kon deze NZB niet lezen. Kies een andere link.</string>
     <string name="t_deepbrid_did_not_return_a_playable">Deepbrid gaf geen afspeelbare link terug.</string>
     <string name="t_built_in_seek_previews">Ingebouwde voorbeelden</string>
-    <string name="t_built_in_seek_previews_hint">Voor titels die Seekr niet heeft: Nabrio maakt voorbeelden uit de video zelf. Een deel vóór het afspelen, de rest tijdens het afspelen als het apparaat een geschikte decoder heeft.</string>
-    <string name="t_start_playback_when">Afspelen starten bij</string>
-    <string name="t_x_of_previews_ready">%1$s%% van de voorbeelden klaar</string>
-    <string name="t_start_playback_when_hint">Meer vooraf betekent langer wachten, maar meteen overal voorbeelden.</string>
-    <string name="t_at_once">Meteen</string>
+    <string name="t_built_in_seek_previews_hint">Voor titels die Seekr niet heeft: Nabrio maakt de beelden uit de video zelf, alleen waar je kijkt. Het afspelen wacht er nooit op.</string>
     <string name="t_download_this_on_deepbrid">Deze link op Deepbrid downloaden? Hij blijft in je Deepbrid; speel hem hier opnieuw af als hij klaar is.</string>
     <string name="t_added_to_deepbrid">Toegevoegd aan Deepbrid. Speel hem opnieuw af als de download klaar is.</string>
     <string name="t_deepbrid_did_not_take_this_torrent">Deepbrid heeft deze torrent niet aangenomen.</string>
-    <string name="t_about_x_min_left">nog ongeveer %1$s min</string>
-    <string name="t_about_x_s_left">nog ongeveer %1$s s</string>
-    <string name="t_play_now">Nu afspelen</string>
     <string name="t_opening_the_stream">Stream wordt geopend…</string>
     <string name="t_seek_previews">Voorbeelden</string>
     <string name="t_connecting_to_your_news_provider">Verbinden met je nieuwsprovider…</string>
