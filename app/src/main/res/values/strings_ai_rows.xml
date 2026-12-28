@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="air_tag">AI</string>
+    <string name="air_group">AI rows</string>
+    <string name="air_create">Create a row with AI</string>
+    <string name="air_create_detail">Describe what you want, look at the titles, then add them to Home.</string>
+    <string name="air_add">Add as Home row</string>
+    <string name="air_on_home">✓ Home row</string>
+    <string name="air_added">%1$s is now on Home</string>
+    <string name="air_name">Row name</string>
+    <string name="air_find_more">Find more</string>
+    <string name="air_refresh">Refresh</string>
+    <string name="air_refresh_confirm">Ask the AI again and replace all titles in %1$s?</string>
+    <string name="air_found">New titles added: %1$d</string>
+    <string name="air_full">A row holds up to %1$d titles. Remove some, or use Refresh.</string>
+    <string name="air_full_all">AI rows hold up to %1$d titles together. Delete a row first.</string>
+    <string name="air_rename">Rename</string>
+    <string name="air_remove">Remove from this row</string>
+    <string name="air_delete_confirm">Delete %1$s from Home?</string>
+    <string name="air_sort_best">Best match first</string>
+    <string name="air_sub">Titles: %1$d · %2$s</string>
+    <string name="air_empty">This row has no titles. Choose Find more.</string>
+</resources>

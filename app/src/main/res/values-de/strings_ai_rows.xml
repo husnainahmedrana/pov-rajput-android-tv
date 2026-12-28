@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="air_tag">KI</string>
+    <string name="air_group">KI-Reihen</string>
+    <string name="air_create">Reihe mit KI erstellen</string>
+    <string name="air_create_detail">Beschreibe, was du willst, sieh dir die Titel an und füge sie zur Startseite hinzu.</string>
+    <string name="air_add">Als Startseiten-Reihe</string>
+    <string name="air_on_home">✓ Startseiten-Reihe</string>
+    <string name="air_added">%1$s ist jetzt auf der Startseite</string>
+    <string name="air_name">Name der Reihe</string>
+    <string name="air_find_more">Mehr finden</string>
+    <string name="air_refresh">Neu suchen</string>
+    <string name="air_refresh_confirm">Die KI noch einmal fragen und alle Titel in %1$s ersetzen?</string>
+    <string name="air_found">Neue Titel hinzugefügt: %1$d</string>
+    <string name="air_full">Eine Reihe fasst bis zu %1$d Titel. Entferne einige oder suche neu.</string>
+    <string name="air_full_all">KI-Reihen fassen zusammen bis zu %1$d Titel. Lösche zuerst eine Reihe.</string>
+    <string name="air_rename">Umbenennen</string>
+    <string name="air_remove">Aus dieser Reihe entfernen</string>
+    <string name="air_delete_confirm">%1$s von der Startseite löschen?</string>
+    <string name="air_sort_best">Beste Treffer zuerst</string>
+    <string name="air_sub">Titel: %1$d · %2$s</string>
+    <string name="air_empty">Diese Reihe hat keine Titel. Wähle „Mehr finden“.</string>
+</resources>

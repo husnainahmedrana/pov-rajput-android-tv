@@ -29,6 +29,12 @@ internal object PlaybackFallback {
     /** Links (TvChoiceKeys.source) that failed this app session. */
     val failed: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
+    /** Whether another link could play after [error]: not without internet, a login, or while the service refuses requests. */
+    fun nextMayHelp(error: Throwable): Boolean = generateSequence(error) { it.cause?.takeIf { cause -> cause !== it } }.take(8).none { cause ->
+        cause is InterruptedException || cause is java.net.UnknownHostException || cause is dev.pov.tv.data.RealDebridPausedException ||
+            cause is dev.pov.tv.data.ApiException && cause.code in setOf(401, 429)
+    }
+
     fun encodeBackups(links: List<BackupLink>): String =
         JSONArray().apply { links.forEach { put(it.toJson()) } }.toString()
 

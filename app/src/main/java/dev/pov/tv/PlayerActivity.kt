@@ -120,7 +120,7 @@ class PlayerActivity : Activity() {
     private val rowIds = listOf(R.id.pov_stop, androidx.media3.ui.R.id.exo_rew, androidx.media3.ui.R.id.exo_play_pause,
         androidx.media3.ui.R.id.exo_ffwd, R.id.pov_next_episode, R.id.pov_jump_30, R.id.pov_jump_60, R.id.pov_jump_90, R.id.pov_jump_120,
         R.id.pov_audio, R.id.pov_subtitles, R.id.pov_speed, R.id.pov_quality, R.id.pov_screen_fit, R.id.pov_browse,
-        R.id.pov_info, R.id.pov_episodes)
+        R.id.pov_chapters, R.id.pov_info, R.id.pov_episodes)
     private var streamsDialog: Dialog? = null
     private val streamsChanged: () -> Unit = { if (!stopped && streamsDialog != null && streamsDialog === activeDialog && activeDialog?.isShowing == true) showStreams() }
     private val sessionListener: () -> Unit = {
@@ -207,7 +207,7 @@ class PlayerActivity : Activity() {
         setContentView(view)
         OpenSteps.mark("layout")
         controls = PlayerControlVisibility.bind(view)
-        controls.visibilityChanged = { updatePauseLogo() }
+        controls.visibilityChanged = { updatePauseLogo(); placeSubtitles(); view.post(pauseToBar) }
         configureButtons()
         seekLabel = TextView(this).apply {
             tag = "pov_seek_preview"; textSize = 30f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
@@ -350,6 +350,7 @@ class PlayerActivity : Activity() {
             visibility = if (series) View.VISIBLE else View.GONE
             setOnClickListener { panelIdentity()?.let { current -> showPanel(PlayerPanels.episodes(this@PlayerActivity, current) { picked -> playEpisode(current, picked) }) } }
         }
+        view.findViewById<View>(R.id.pov_chapters).setOnClickListener { showChapters() }
         // The focused control is a white pill with dark icon and text; the pill glides between buttons.
         val pill = SlidingFocusPill(view.findViewById(R.id.pov_player_actions), rowIds.map { view.findViewById<View>(it) })
         rowIds.forEachIndexed { index, id ->
@@ -359,7 +360,10 @@ class PlayerActivity : Activity() {
             button.nextFocusUpId = androidx.media3.ui.R.id.exo_progress
             button.nextFocusLeftId = rowIds[(index - 1).coerceAtLeast(0)]
             button.nextFocusRightId = rowIds[(index + 1).coerceAtMost(rowIds.lastIndex)]
-            button.setOnFocusChangeListener { _, focused -> pill.focusChanged(button, focused) }
+            button.setOnFocusChangeListener { _, focused ->
+                pill.focusChanged(button, focused)
+                if (id == R.id.pov_chapters) { button.removeCallbacks(chaptersSoon); if (focused) button.postDelayed(chaptersSoon, 300) }
+            }
         }
         // Jump buttons: straight to 30 minutes, 1 hour, 1h 30m or 2 hours (shown when the video is that long).
         JUMPS.forEach { id -> view.findViewById<View>(id).setOnClickListener { button -> (button.tag as? Long)?.let { at -> jumpTo(at); controls.userInteraction() } } }
@@ -823,8 +827,10 @@ class PlayerActivity : Activity() {
         if (!PlaybackSpeed.shown(dev.pov.tv.data.SecureStore(this))) return hide()
         val exo = player ?: return hide()
         label.setCompoundDrawablesRelative(null, null, null, null)
-        label.text = PlaybackSpeed.line(PlaybackSpeed.latest, loadedMs(exo)?.let { it / 1000 },
+        val line = PlaybackSpeed.line(PlaybackSpeed.latest, loadedMs(exo)?.let { it / 1000 },
             { getString(R.string.t_speed_seconds_loaded, it.toInt()) }, { getString(R.string.t_speed_filled_at, it) }) ?: return
+        // With the Chapters button too, an episode's row has no room for the last fill's speed: its last button was cut off.
+        label.text = if (chapters.isNotEmpty() && line.startsWith("\u2713")) line.substringBefore(" · ") else line
         label.visibility = View.VISIBLE; space?.visibility = View.VISIBLE
     }
 
@@ -1002,6 +1008,30 @@ class PlayerActivity : Activity() {
         }.apply { isDaemon = true }.start()
     }
 
+    /** Subtitles move up to just above the badges while the controls show, and back when they hide. */
+    private fun placeSubtitles() {
+        val panel = view.findViewById<View>(R.id.pov_bottom_scrim)
+        val top = if (view.isControllerFullyVisible && panel != null && view.height > 0)
+            (view.height - (panel.height.takeIf { it > 0 } ?: panel.layoutParams.height) + panel.paddingTop - dp(6)) / view.height.toFloat() else 1f
+        InAppPlaybackSession.keepSubtitlesAbove(if (top in 0.5f..1f) top else 1f)
+    }
+
+    /**
+     * TV: controls that come up have the seek bar selected, which seeks (Left / Right) and pauses (OK) at once; Down goes
+     * to the buttons. Pause where there is nothing to seek (live channels, a length not known yet).
+     */
+    private fun focusMainControl() {
+        val exo = player
+        val seeks = DeviceLayout.tv && !intent.getBooleanExtra("live", false) && exo != null && exo.isCurrentMediaItemSeekable && exo.duration > 0
+        if (!seeks || !timeline.requestFocus()) view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause).requestFocus()
+    }
+    /** Media3 selects Pause whenever its controls appear. */
+    private val pauseToBar = Runnable {
+        if (DeviceLayout.tv && !isDestroyed && view.isControllerFullyVisible && currentFocus?.id == androidx.media3.ui.R.id.exo_play_pause) focusMainControl()
+    }
+    /** The film's length was not known yet when the controls first came up; false once it was, or a key was pressed. */
+    private var barWhenKnown = true
+
     private fun updatePauseLogo() {
         if (!::pauseLogo.isInitialized) return
         val exo = player
@@ -1049,6 +1079,7 @@ class PlayerActivity : Activity() {
 
     private fun updateControls() {
         updateTrackFlags()
+        if (barWhenKnown && (player?.duration ?: 0L) > 0 && view.isControllerFullyVisible) { barWhenKnown = false; view.post(pauseToBar) }
         // A jump button shows only when the video runs past that point (and on TV: the phone's row has no room).
         val length = player?.duration?.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
         // Up to four points spread over this video's own length, so a short episode gets useful buttons too.
@@ -1061,6 +1092,7 @@ class PlayerActivity : Activity() {
                 button.tag = at; button.text = jumpLabel(at); button.contentDescription = getString(R.string.t_jump_to_x, jumpLabel(at))
             }
         }
+        updateChapters(length)
         updateSplash()
         updatePauseLogo()
         updateEndTime()
@@ -1178,9 +1210,12 @@ class PlayerActivity : Activity() {
         }
         // Settings → Playback → Player engine Auto: a format or container this player can't handle plays in mpv,
         // from the same spot, instead of stopping here.
-        if (PlayerEngine.get(this) == PlayerEngine.AUTO && !InAppPlaybackSession.usingMpv && deadUsenetKind(error) == null && formatFailure(error)) {
+        // Not Dolby Vision Profile 5: mpv shows it green and pink (no HDR10 picture inside, and mpv here can't convert it).
+        val dolbyOnly = (error as? VideoCompatibilityException)?.issue?.dolbyProfile == 5
+        if (!dolbyOnly && PlayerEngine.get(this) == PlayerEngine.AUTO && !InAppPlaybackSession.usingMpv && deadUsenetKind(error) == null && formatFailure(error)) {
             switchToMpv(); return
         }
+        if (dolbyOnly && PlaybackFallback.enabled(this) && playNextLink(error, DeadLink.UNPLAYABLE)) return
         if (error is VideoCompatibilityException) {
             showSheet(getString(R.string.t_choose_a_compatible_video), error.issue.message,
                 listOf(PlayerSheetChoice(getString(R.string.t_choose_another_source)) { showStreams() }))
@@ -1313,6 +1348,7 @@ class PlayerActivity : Activity() {
         }
         val playingUrl = InAppPlaybackSession.sourceUrl
         val playingName = InAppPlaybackSession.mediaName
+        val checksOnPlay = dev.pov.tv.data.DebridServices.connected(dev.pov.tv.data.SecureStore(this)).any { it in dev.pov.tv.data.LinkDebrids.CHECK_ON_PLAY }
         val current = links.indexOfFirst { source ->
             (source.directUrl.isNotBlank() && source.directUrl == playingUrl) ||
                 (playingName.isNotBlank() && SourceBadges.name(source).let { it.isNotBlank() && playingName.contains(it.take(40)) })
@@ -1320,7 +1356,9 @@ class PlayerActivity : Activity() {
         links.getOrNull(current)?.let { PlaybackFallback.failed += TvChoiceKeys.source(it) }
         val rest = links.drop(current + 1).filter { source ->
             source.directUrl != playingUrl && !(source.directUrl.isNotBlank() && UsenetPlayback.refused(source.directUrl)) &&
-                TvChoiceKeys.source(source) !in PlaybackFallback.failed
+                TvChoiceKeys.source(source) !in PlaybackFallback.failed &&
+                // An uncached torrent can't start by itself, unless a service that checks on play may have it.
+                (source.directUrl.isNotBlank() || source.cached || checksOnPlay)
         }
         val next = rest.firstOrNull() ?: return false
         autoNextTries++
@@ -1333,7 +1371,9 @@ class PlayerActivity : Activity() {
             DeadLink.FAILED -> getString(R.string.t_stream_failed_trying_next, name)
             DeadLink.TIMEOUT -> getString(R.string.t_start_timeout_trying_next, PlaybackFallback.timeoutSeconds(this).toString(), name)
         }
-        runSwitch(media, next, at, message) {
+        // That one couldn't be prepared either: on to the one after it, and only then the message.
+        val skip = { _: String -> PlaybackFallback.failed += TvChoiceKeys.source(next); if (!stopped) showPlaybackFailure(error) }
+        runSwitch(media, next, at, message, skip) {
             switcher.prepare(next, media, rest)
         }
         return true
@@ -1813,7 +1853,9 @@ class PlayerActivity : Activity() {
         streamsDialog = activeDialog
     }
 
-    private fun runSwitch(media: PlaybackIdentity, source: dev.pov.tv.data.SourceItem, at: Long, message: String, work: () -> StreamSwitcher.Result) {
+    private fun runSwitch(media: PlaybackIdentity, source: dev.pov.tv.data.SourceItem, at: Long, message: String,
+                          /** Automatic fallback: called instead of showing why the link couldn't be prepared. */ failed: ((String) -> Unit)? = null,
+                          work: () -> StreamSwitcher.Result) {
         val previous = player
         switching = true
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -1832,7 +1874,7 @@ class PlayerActivity : Activity() {
                         val latest = previous?.takeIf { it === player && it.playerError == null }?.currentPosition
                         startSwitchedStream(media, result, latest?.takeIf { it >= 0 } ?: at, source)
                     }
-                    is StreamSwitcher.Result.Failed -> Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                    is StreamSwitcher.Result.Failed -> if (failed != null) failed(result.message) else Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
                     is StreamSwitcher.Result.ChooseFile -> showSheet(getString(R.string.t_choose_a_file), getString(R.string.t_this_link_has_several_videos_pick),
                         result.files.map { (id, name, size) ->
                             PlayerSheetChoice(name, detail = if (size > 0) getString(R.string.t_2f_gb).format(java.util.Locale.ROOT, size / 1_000_000_000.0) else "") {
@@ -1906,14 +1948,92 @@ class PlayerActivity : Activity() {
         intent.getStringExtra("identity")?.let { PlaybackIdentity.fromJson(org.json.JSONObject(it)) }?.takeIf { it.imdbId.startsWith("tt") }
     } catch (_: Exception) { null }
 
+    // The file's own chapters: gaps in the seek bar, their names while seeking, and the Chapters button.
+    private var chapters: List<VideoChapter> = emptyList()
+    private fun updateChapters(length: Long) {
+        val found = player?.takeIf { length > 0 && !intent.getBooleanExtra("live", false) }?.let { Chapters.of(it.currentTracks, length) }.orEmpty()
+        if (found == chapters) return
+        chapters = found; chapterChosen = null
+        timeline.setChapters(LongArray(found.size) { found[it].startMs })
+        val button = view.findViewById<View>(R.id.pov_chapters)
+        if (found.isEmpty() && button.hasFocus()) timeline.requestFocus()
+        button.visibility = if (found.isEmpty()) View.GONE else View.VISIBLE
+        if (found.isNotEmpty()) dev.pov.tv.DiagLog.i("PovPlayer", "${found.size} chapters, ${found.count { it.name != null }} with a name (${player?.currentTracks?.let(Chapters::asWritten)})")
+    }
+    private fun chapterName(position: Long): String? =
+        Chapters.indexAt(chapters, position).takeIf { it >= 0 }?.let { ChaptersPanel.label(this, chapters, it) }
+
+    private var chapterChosen: Long? = null
+    private var chaptersPanel: ChaptersPanel? = null
+    /** Keeps the playing mark right, and asks again for pictures held back while the film had too little loaded. */
+    private val chaptersTick = object : Runnable {
+        override fun run() {
+            val panel = chaptersPanel ?: return
+            player?.let { panel.playing(Chapters.playing(chapters, it.currentPosition, chapterChosen)) }
+            panel.refresh()
+            view.postDelayed(this, 1_000)
+        }
+    }
+
+    /** Resting on the Chapters button: the pictures its panel opens on are begun, once the film has enough loaded. */
+    private val chaptersSoon = Runnable {
+        val exo = player ?: return@Runnable
+        if (chapters.isEmpty() || activeSeekr != null || !picturesPossible() || exo.bufferedPosition - exo.currentPosition < CHAPTER_CUSHION_MS) return@Runnable
+        val playing = Chapters.playing(chapters, exo.currentPosition, chapterChosen).coerceAtLeast(0)
+        BuiltInSeekPreviews.want(chapters.drop(playing / 4 * 4).take(8).map { chapterSpot(it, exo.duration) })
+    }
+
+    /** Some way into the chapter: many begin on a fade from black, whose keyframe is all black. A short one: its middle. */
+    private fun chapterSpot(chapter: VideoChapter, durationMs: Long): Long {
+        val end = chapters.firstOrNull { it.startMs > chapter.startMs }?.startMs ?: durationMs.coerceAtLeast(chapter.startMs)
+        return chapter.startMs + minOf(CHAPTER_PICTURE_MS, (end - chapter.startMs) / 2)
+    }
+
+    private fun showChapters() {
+        val exo = player ?: return
+        val list = chapters
+        if (list.isEmpty()) return
+        val shots = HashMap<Int, android.graphics.Bitmap>()
+        val asked = HashMap<Int, kotlinx.coroutines.Job>()
+        fun spot(index: Int) = chapterSpot(list[index], exo.duration)
+        val panel = ChaptersPanel(this, InAppPlaybackSession.title.ifBlank { getString(R.string.t_now_playing) }, list, accent, picturesPossible(),
+            wanted = { shown ->
+                val track = activeSeekr
+                // The film plays on behind the panel and its own loading comes first.
+                val short = exo.isPlaying && exo.bufferedPosition - exo.currentPosition < CHAPTER_CUSHION_MS
+                if (track == null) BuiltInSeekPreviews.want(if (short) emptyList() else shown.map(::spot))
+                else for (index in shown) if (index !in asked && index !in shots) asked[index] = uiScope.launch {
+                    val shot = runCatching { nearestSeekrFrame(track, spot(index)) }.getOrNull()
+                    if (shot != null) { shots[index] = withoutBlackBars(track, shot); chaptersPanel?.refresh() }
+                    // Asked again by the next tick when it failed, not at once.
+                    asked.remove(index)
+                }
+            },
+            picture = { index ->
+                if (activeSeekr != null) shots.remove(index)
+                else BuiltInSeekPreviews.picture(InAppPlaybackSession.sourceUrl, spot(index))?.let { withoutBlackBars(InAppPlaybackSession.sourceUrl, it) }
+            },
+            picked = { chapterChosen = it.startMs; jumpTo(it.startMs) })
+        panel.playing(Chapters.playing(list, exo.currentPosition, chapterChosen).coerceAtLeast(0))
+        showPanel(panel.dialog) {
+            if (chaptersPanel === panel) { chaptersPanel = null; view.removeCallbacks(chaptersTick) }
+            asked.values.toList().forEach { it.cancel() }
+            BuiltInSeekPreviews.rest()
+        }
+        if (!panel.dialog.isShowing) return
+        chaptersPanel = panel
+        view.removeCallbacks(chaptersTick); view.postDelayed(chaptersTick, 1_000)
+    }
+
     /** Info / Episodes: full-screen panels over the playing video; the controls come back when they close. */
-    private fun showPanel(dialog: Dialog) {
+    private fun showPanel(dialog: Dialog, closed: () -> Unit = {}) {
         finishSeek(cancelled = true)
         activeDialog?.dismiss()
         if (isFinishing || isDestroyed) return
         controls.dismiss()
         activeDialog = dialog
         dialog.setOnDismissListener {
+            closed()
             if (activeDialog === dialog) { activeDialog = null; if (!stopped) controls.show() }
         }
         dialog.show()
@@ -1963,7 +2083,8 @@ class PlayerActivity : Activity() {
         controls.show(); timeline.requestFocus()
         timeline.previewPosition = seekPreview.position
         if (seekOnOk) { showStrip(seekPreview.position, exo.duration); return true }
-        seekLabel.text = "${DpadSeekPreview.time(seekPreview.position)}\n${DpadSeekPreview.offset(seekPreview.offsetSeconds * 1000)}  ·  ${DpadSeekPreview.time(exo.duration)}"
+        seekLabel.text = "${DpadSeekPreview.time(seekPreview.position)}\n${DpadSeekPreview.offset(seekPreview.offsetSeconds * 1000)}  ·  ${DpadSeekPreview.time(exo.duration)}" +
+            chapterName(seekPreview.position)?.let { "\n$it" }.orEmpty()
         seekLabel.visibility = View.VISIBLE
         showThumb(seekPreview.position)
         return true
@@ -2010,9 +2131,9 @@ class PlayerActivity : Activity() {
     /** Previews made here from the video itself, for a title Seekr doesn't have: only its index is read until a seek. */
     private fun startOwnPreviews() {
         if (stopped || !ownPreviewsAllowed()) return
-        BuiltInSeekPreviews.onReady = { if (!isDestroyed) refreshStrip() }
+        BuiltInSeekPreviews.onReady = { if (!isDestroyed) { refreshStrip(); chaptersPanel?.refresh() } }
         BuiltInSeekPreviews.onPicture = {
-            if (!isDestroyed) { if (stripShown) filmStrip.invalidate() else ownPreviewAt?.let { if (seekCard.visibility == View.VISIBLE || seekCardTime.visibility == View.VISIBLE) showThumb(it) } }
+            if (!isDestroyed) { chaptersPanel?.refresh(); if (stripShown) filmStrip.invalidate() else ownPreviewAt?.let { if (seekCard.visibility == View.VISIBLE || seekCardTime.visibility == View.VISIBLE) showThumb(it) } }
         }
         BuiltInSeekPreviews.start(this, InAppPlaybackSession.sourceUrl, InAppPlaybackSession.previewHeaders())
     }
@@ -2034,8 +2155,9 @@ class PlayerActivity : Activity() {
      * Whether there are pictures to choose from, or may be in a moment: the row opens at once and they fill in. Only when
      * this video is known to have none does a seek land as the key is let go, as it always did.
      */
-    private fun stripPossible(): Boolean {
-        if (!DeviceLayout.tv || (player?.duration ?: 0) <= 0 || intent.getBooleanExtra("live", false)) return false
+    private fun stripPossible(): Boolean = DeviceLayout.tv && picturesPossible()
+    private fun picturesPossible(): Boolean {
+        if ((player?.duration ?: 0) <= 0 || intent.getBooleanExtra("live", false)) return false
         val address = InAppPlaybackSession.sourceUrl
         if (activeSeekr != null || BuiltInSeekPreviews.ready(address)) return true
         if (ownPreviewsAllowed() && BuiltInSeekPreviews.opening(address)) return true
@@ -2052,7 +2174,7 @@ class PlayerActivity : Activity() {
     private fun showStrip(position: Long, durationMs: Long) {
         val overlay = view.overlayFrameLayout ?: return
         if (!::filmStrip.isInitialized) {
-            filmStrip = SeekFilmStrip(this, accent).apply { visibility = View.GONE }
+            filmStrip = SeekFilmStrip(this, accent).apply { visibility = View.GONE; chapter = ::chapterName; settled = ::refreshStrip }
             overlay.addView(filmStrip, FrameLayout.LayoutParams(-1, filmStrip.fullHeight, Gravity.TOP))
         }
         val first = !stripShown
@@ -2070,9 +2192,12 @@ class PlayerActivity : Activity() {
         filmStrip.show(position, seekPreview.stepMs, durationMs, first)
         if (track == null) {
             filmStrip.picture = { BuiltInSeekPreviews.picture(InAppPlaybackSession.sourceUrl, it) }
-            BuiltInSeekPreviews.want(filmStrip.spots())
+            // Racing along: a few pictures where the viewer is heading, and the closest one there is on screen.
+            filmStrip.closest = { if (filmStrip.roaming) BuiltInSeekPreviews.nearest(InAppPlaybackSession.sourceUrl, it, BuiltInSeekPreviews.reach(filmStrip.pace)) else null }
+            BuiltInSeekPreviews.want(if (filmStrip.roaming) BuiltInSeekPreviews.ahead(position, filmStrip.pace, durationMs) else filmStrip.spots())
             return
         }
+        filmStrip.closest = { null }
         if (stripTrack !== track) { stripTrack = track; stripShots.evictAll(); stripAsked.values.forEach { it.cancel() }; stripAsked.clear() }
         filmStrip.picture = { stripShots.get(it) }
         for (spot in filmStrip.spots()) {
@@ -2080,7 +2205,7 @@ class PlayerActivity : Activity() {
             stripAsked[spot] = uiScope.launch {
                 val shot = runCatching { nearestSeekrFrame(track, spot) }.getOrNull()
                 stripAsked.remove(spot)
-                if (shot != null && stripTrack === track) { stripShots.put(spot, withoutBlackBars(track, shot)); filmStrip.invalidate() }
+                if (shot != null && stripTrack === track) { withoutBlackBars(track, shot).let { stripShots.put(spot, it); filmStrip.arrived(it) } }
             }
         }
     }
@@ -2346,7 +2471,7 @@ class PlayerActivity : Activity() {
             activeDialog?.isShowing != true && (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)) {
             skipAction?.run?.invoke(); revealKey = event.keyCode; return true
         }
-        if (event.action == KeyEvent.ACTION_DOWN) controls.userInteraction()
+        if (event.action == KeyEvent.ACTION_DOWN) { barWhenKnown = false; controls.userInteraction() }
         // Left/Right along the buttons skips the ones a stream can't use (Rewind and Forward on a live or otherwise
         // unseekable stream). The default search stopped at a disabled button, leaving focus stuck on Pause.
         if (event.action == KeyEvent.ACTION_DOWN && horizontal && !seekPreview.active && activeDialog?.isShowing != true) {
@@ -2393,7 +2518,7 @@ class PlayerActivity : Activity() {
         if (event.action == KeyEvent.ACTION_DOWN && dpad) {
             if (!view.isControllerFullyVisible) {
                 controls.show()
-                view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause).requestFocus()
+                focusMainControl()
                 revealKey = event.keyCode
                 return true
             }
@@ -2445,7 +2570,7 @@ class PlayerActivity : Activity() {
                 PlayerBackAction.DISMISS_SHEET -> activeDialog?.dismiss()
                 PlayerBackAction.SHOW_CONTROLS -> {
                     controls.show(); controlsShownByBack = true
-                    view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause).requestFocus()
+                    focusMainControl()
                 }
                 PlayerBackAction.HIDE_CONTROLS -> view.hideController()
                 // Leaving for the mini player, or stopping the video (saving its progress, like Stop) when it is off.
@@ -2570,6 +2695,8 @@ class PlayerActivity : Activity() {
     companion object {
         private val LOUDNESS_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE)
         private const val SEEKR_LOOKUP_MS = 3_000L
+        private const val CHAPTER_PICTURE_MS = 12_000L
+        private const val CHAPTER_CUSHION_MS = 6_000L
         private const val PAUSE_INFO_MS = 700L
         /** How long the seek preview stays after the key or finger is released, before the video jumps there. */
         private const val SPLASH_FADE_MS = 260L

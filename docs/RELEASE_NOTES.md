@@ -1,29 +1,28 @@
-# Nabrio 0.4.49
+# Nabrio 0.4.50
 
-**See the scene before you jump to it, skip intros without waiting, faster search, sorted lists on Home, and videos that start without subtitles.**
+**Turn an AI search into a Home row, jump between chapters, and type your Usenet logins on your phone.**
+
+## AI rows on Home
+
+- **Add as Home row:** keep the results of an AI search as a row on Home. You can also start from Settings → Home rows → Create a row with AI.
+- **Find more, Refresh, Sort, Rename or Delete** a row whenever you like, and remove single titles from it.
+- **Speak or use your phone (TV):** say what you want to watch, or type it on your phone, when creating a row.
+- AI searches fail less often: Nabrio waits longer for a slow answer and asks again by itself when the AI is busy.
 
 ## Player
 
-- **Choose the scene first (TV):** moving along the seek bar with Left and Right opens a row of pictures while the video stays where it is. Press OK to jump there, or Back to stay.
-- **New built-in seek previews:** pictures are now made only where you look, so nothing has to be prepared before the video starts. They are off by default: turn them on in Settings → Playback.
-- **Skip intro with less waiting:** Nabrio loads the part after an intro or recap while it plays, and pauses that when your video needs the connection.
-- The loading bar and the buffering ring now move smoothly.
+- **Easier to follow while seeking (TV):** hold Left or Right and one larger picture stays in the middle while the scene in it changes. Stop, and the pictures beside it come back.
+- **The seek bar is selected first (TV):** Left and Right seek at once, OK pauses, and Down goes to the buttons.
+- **Chapters:** a new button shows the chapters of a video that has them, with pictures when seek previews are available. The seek bar shows where each chapter starts.
+- **Subtitles move up** while the player controls are showing, so the two no longer overlap.
+- Fixed some large MP4 films stopping again and again on debrid links.
 
-## Search (TV)
+## Setup
 
-- **Results while you type arrive much sooner:** movies and shows appear as soon as each is found, and old searches no longer hold up the new one.
-- **Down goes straight to the results** instead of the categories.
-- The search page is smoother, and the next category is ready before you reach it.
-
-## Lists on Home
-
-- **Sort:** show a list by newest, oldest, date added, title, rating or popularity. It's in Settings → Home rows.
-- **MDBList links keep their order:** add a link that is already sorted and the list stays that way.
-- **Choose liked lists:** pick which of your liked Trakt and WeTrakr lists show on Home.
-- **Paste a list link:** add a public Trakt or WeTrakr list without liking it first.
-- **Delete:** remove a list from Home. It stays liked on Trakt or WeTrakr.
-- Trakt and WeTrakr lists now show right away when you open Nabrio, from the titles saved last time.
-
-## Subtitles
-
-- **Start with subtitles off:** videos start without subtitles, and you can turn them on in the player. Your language stays set and Nabrio still finds subtitles online. Turn it on in Settings → Audio & Subtitles.
+- **Use phone (TV):** fill in a Usenet provider, indexer or Torznab indexer from your phone. Scan the code, or type it at nabrio.app/link.
+- **Sliders for numbers:** the highest bitrate, connections and other numbers are now set with a slider.
+- **Priority while adding an indexer:** no need to edit it afterwards.
+- Button labels now sit in the middle.
+- Fixed the side menu opening while a search was loading.
+- Fixed the Save button missing from number boxes on some car screens.
+- Fixed an indexer losing its priority, backup setting and daily limits when you edited it.

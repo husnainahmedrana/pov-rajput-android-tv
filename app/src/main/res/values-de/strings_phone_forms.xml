@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pf_intro">Scanne dies mit der Kamera deines Handys und gib dort die Zugangsdaten oder den Schlüssel ein. Sie werden auf dem Handy nur für diesen Fernseher verschlüsselt.</string>
+    <string name="pf_qr">QR-Code für die Handyseite</string>
+    <string name="pf_intro_text">Scanne dies mit der Kamera deines Handys und schreibe oder sprich dort, was du sehen willst.</string>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="air_tag">IA</string>
+    <string name="air_group">Filas con IA</string>
+    <string name="air_create">Crear una fila con IA</string>
+    <string name="air_create_detail">Describe lo que quieres, mira los títulos y añádelos a Inicio.</string>
+    <string name="air_add">Añadir como fila de Inicio</string>
+    <string name="air_on_home">✓ Fila de Inicio</string>
+    <string name="air_added">%1$s ya está en Inicio</string>
+    <string name="air_name">Nombre de la fila</string>
+    <string name="air_find_more">Buscar más</string>
+    <string name="air_refresh">Renovar</string>
+    <string name="air_refresh_confirm">¿Preguntar de nuevo a la IA y reemplazar todos los títulos de %1$s?</string>
+    <string name="air_found">Títulos nuevos añadidos: %1$d</string>
+    <string name="air_full">Una fila admite hasta %1$d títulos. Quita algunos o usa Renovar.</string>
+    <string name="air_full_all">Las filas con IA admiten hasta %1$d títulos en total. Elimina una fila primero.</string>
+    <string name="air_rename">Cambiar nombre</string>
+    <string name="air_remove">Quitar de esta fila</string>
+    <string name="air_delete_confirm">¿Eliminar %1$s de Inicio?</string>
+    <string name="air_sort_best">Mejores coincidencias primero</string>
+    <string name="air_sub">Títulos: %1$d · %2$s</string>
+    <string name="air_empty">Esta fila no tiene títulos. Elige Buscar más.</string>
+</resources>

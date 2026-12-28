@@ -211,7 +211,7 @@
     <string name="t_cd_video_timeline">Video timeline</string>
     <string name="t_change">Change</string>
     <string name="t_change_login">Change login</string>
-    <string name="t_change_ok_save_back_cancel">"▲ ▼  change      OK  save      Back  cancel"</string>
+    <string name="t_change_ok_save_back_cancel">"◀ ▶  change      OK  save      Back  cancel"</string>
     <string name="t_change_password">Change password</string>
     <string name="t_change_the_address_to_your_own">Change the address to your own server\'s, then enter its API key.</string>
     <string name="t_change_the_streamnzb_admin_password_in">Change the StreamNZB admin password in its dashboard first, then sign in here.</string>
@@ -1274,7 +1274,7 @@
     <string name="t_take_a_screenshot_or_write_it">Take a screenshot or write it down, and keep it somewhere safe.</string>
     <string name="t_talk">Talk</string>
     <string name="t_tap_anywhere">tap anywhere</string>
-    <string name="t_tap_or_to_change">Tap ▲ or ▼ to change</string>
+    <string name="t_tap_or_to_change">Drag the slider, or tap − and +</string>
     <string name="t_tap_the_address_the_code_is_copied">Tap the address: the code is copied for you, so just paste it on the page.</string>
     <string name="t_tap_to_return_hold_for_options">Tap to return · Hold for options</string>
     <string name="t_tap_turns_x_on_or_off">Tap turns %1$s on or off · Press and hold for Edit, Test, Remove</string>

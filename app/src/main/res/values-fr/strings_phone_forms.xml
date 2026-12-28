@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pf_intro">Scannez ceci avec l’appareil photo de votre téléphone, puis saisissez-y l’identifiant ou la clé. Tout est chiffré sur le téléphone pour cette TV uniquement.</string>
+    <string name="pf_qr">Code QR de la page pour téléphone</string>
+    <string name="pf_intro_text">Scannez ceci avec l’appareil photo de votre téléphone, puis écrivez ou dites-y ce que vous voulez regarder.</string>
+</resources>

@@ -1539,7 +1539,7 @@ class MainActivity : Activity() {
 
     private fun Int?.orZero() = this ?: 0
     private fun pageRevision() = java.security.MessageDigest.getInstance("SHA-256").digest(
-        listOf(IndexerCatalog.round.toString(), theme.id, wetrakr.accountRevision(), wetrakr.connected().toString(), store.get("offcloud.key"), store.get("torbox.token"), store.get("wetrakr.home_liked_opt_in"), store.get("sources.endpoint"), store.get(SourceProviders.KEY), store.get(TMDB_KEY), store.get(TMDB_REGION), TmdbCatalog.language, store.get(TVDB_KEY), store.get(TVDB_SHOWS), store.get(RESUME_CARDS), store.get(CatalogAddons.KEY), homeListsRevision(), homeRows.revision, PosterServices.active.let { "${it.service}|${it.key}|${it.custom}|${it.profile}|${it.base}" }, posterQuality,
+        listOf(IndexerCatalog.round.toString(), theme.id, wetrakr.accountRevision(), wetrakr.connected().toString(), store.get("offcloud.key"), store.get("torbox.token"), store.get("wetrakr.home_liked_opt_in"), aiRows.revision, store.get("sources.endpoint"), store.get(SourceProviders.KEY), store.get(TMDB_KEY), store.get(TMDB_REGION), TmdbCatalog.language, store.get(TVDB_KEY), store.get(TVDB_SHOWS), store.get(RESUME_CARDS), store.get(CatalogAddons.KEY), homeListsRevision(), homeRows.revision, PosterServices.active.let { "${it.service}|${it.key}|${it.custom}|${it.profile}|${it.base}" }, posterQuality,
             // Without a tracker, Home and title pages show local progress, so a kept copy is stale once something was watched.
             if (publicPreview || wetrakr.connected()) "" else history.continueRevision()).joinToString("\u0000").toByteArray()
     ).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -1761,7 +1761,10 @@ class MainActivity : Activity() {
         }
         // Home opens with the rows saved from the last visit (like Netflix and YouTube), then refreshes them quietly.
         val revision = shelfRevision()
-        val saved = if (publicPreview || skipHomeRefresh) null else shelfCache.load(revision)
+        // AI rows are on this device: they are put in as they are now, so adding or changing one doesn't wait for the catalogs.
+        val saved = if (publicPreview || skipHomeRefresh) null else shelfCache.load(revision)?.let { rows ->
+            dev.pov.tv.data.AiRows.placed(rows, homeRows.visible(aiShelves()) { it.id }) { it.id.startsWith(LIKED_ROW) }.let { all ->
+                all.take(2) + homeRows.visible(all.drop(2)) { it.id } } }
         val refreshed = skipHomeRefresh; skipHomeRefresh = false
         PerfLog.i { if (saved != null) "home: saved rows (${saved.size})" else "home: no saved rows, waiting for the catalogs" }
         if (saved != null) {
@@ -1877,7 +1880,7 @@ class MainActivity : Activity() {
             } + mdbTasks.map { (list, task) ->
                 val result = try { task.get(8, java.util.concurrent.TimeUnit.SECONDS) } catch (failure: Exception) { Result.failure(failure) }
                 CatalogApi.HomeShelf(list.name, "mixed", result.getOrDefault(emptyList()), result.isFailure, MdbListLists.rowId(list))
-            }
+            } + aiShelves()
             fun row(id: String, title: String, type: String, items: List<MediaItemData>) = CatalogApi.HomeShelf(title, type, items, id = id)
             // My List saved on this device (no tracker signed in): its own Home row, movable and hideable like the rest.
             fun myListRow() = if (publicPreview || wetrakr.signedIn()) null
@@ -1918,6 +1921,9 @@ class MainActivity : Activity() {
     private fun indexerMoviesReady() { if (!isFinishing && !isDestroyed && isHome && scroller.scrollY == 0) home() }
     private fun indexerCatalogTitle(posted: IndexerCatalog) = if (posted == IndexerCatalog.MOVIES) INDEXER_MOVIES else INDEXER_SHOWS
     private val catalogAddons get() = CatalogAddons(store)
+    /** Every AI row's first titles, from this device only; none is asked for or looked up when Home opens. */
+    private fun aiShelves() = if (publicPreview) emptyList() else aiRows.home().map { row -> CatalogApi.HomeShelf(row.name, "mixed", row.entries.map { it.item }, id = row.id) }.filter { it.items.isNotEmpty() }
+    private val aiRows by lazy { dev.pov.tv.data.AiRows(this) }
     private val mdbListApi by lazy { MdbListLists(this, store) }
     private fun mdbLists(): List<MdbList> = MdbListLists.load(store.get(MdbListLists.LISTS_KEY))
 
@@ -1930,7 +1936,8 @@ class MainActivity : Activity() {
             HomeRow(ROW_FEATURED_MOVIES, getString(R.string.t_featured_movies)), HomeRow(ROW_FEATURED_SHOWS, getString(R.string.t_featured_shows)),
             HomeRow(ROW_POPULAR_MOVIES, getString(R.string.t_popular_movies)), HomeRow(ROW_POPULAR_SHOWS, getString(R.string.t_popular_shows)))
         val addons = catalogAddons.load().flatMap { addon -> addon.catalogs.filterNot { it.live }.map { HomeRow(CatalogAddons.rowId(addon, it), "${it.name} (${addon.name})") } } +
-            mdbLists().map { HomeRow(MdbListLists.rowId(it), "${it.name} (MDBList)") }
+            mdbLists().map { HomeRow(MdbListLists.rowId(it), "${it.name} (MDBList)") } +
+            aiRows.home().map { HomeRow(it.id, "${it.name} (${getString(R.string.air_tag)})") }
         // Liked lists on Home (Trakt and the other trackers) can be moved and switched off like any other row.
         val liked = homeListRows().map { HomeRow(it.id, "${it.title} (${it.trackerName})") }
         val charts = if (flix) listOf(HomeRow(ROW_TOP10_MOVIES, getString(R.string.t_top_10_movies)), HomeRow(ROW_TOP10_SHOWS, getString(R.string.t_top_10_shows)))
@@ -1971,6 +1978,7 @@ class MainActivity : Activity() {
                 val chosen = addon.catalogs.firstOrNull { CatalogAddons.rowId(addon, it) == id } ?: throw IllegalStateException(getString(R.string.t_this_catalog_was_removed))
                 catalogAddons.items(addon, chosen, skip)
             }
+            id.startsWith(dev.pov.tv.data.AiRows.ROW) -> if (skip > 0) emptyList() else aiRows.row(id)?.items.orEmpty()
             id == ROW_CINEMAS -> tmdb?.nowPlaying() ?: throw IllegalStateException(getString(R.string.t_this_catalog_is_temporarily_unavailable))
             else -> emptyList()
         }
@@ -2013,6 +2021,7 @@ class MainActivity : Activity() {
 
     /** "See all" for a Home row: its whole catalog, a page at a time, loading on as it is scrolled. */
     private fun rowGrid(shelf: CatalogApi.HomeShelf, saved: RowGridPaging.Snapshot? = null) {
+        if (shelf.id.startsWith(dev.pov.tv.data.AiRows.ROW)) { aiRowPage(shelf.id); return }
         val paging = saved?.let(RowGridPaging::restored) ?: RowGridPaging()
         current = { rowGrid(shelf, saved) }
         val id = page(shelfTitle(shelf.title))
@@ -2059,8 +2068,9 @@ class MainActivity : Activity() {
             val on = row.id !in hidden
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)); clipToPadding = false; clipChildren = false }
             val isList = row.id.startsWith(LIKED_ROW) || row.id.startsWith(MdbListLists.ROW)
+            val ai = if (row.id.startsWith(dev.pov.tv.data.AiRows.ROW)) aiRows.home().firstOrNull { it.id == row.id } else null
             val sorted = if (isList) sorts[row.id] else null
-            line.addView(text(shelfTitle(row.title) + sorted?.let { " · " + listSortLabel(it) }.orEmpty(), 14, if (on) ink else muted, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
+            line.addView(text(shelfTitle(row.title) + (sorted?.let(::listSortLabel) ?: ai?.let { aiSortLabel(it.sort) })?.let { " · $it" }.orEmpty(), 14, if (on) ink else muted, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
                 LinearLayout.LayoutParams(0, -2, 1f))
             fun control(label: String, tagName: String, description: String, enabled: Boolean, width: Int = if (label.length > 2) 64 else 46, action: () -> Unit) {
                 line.addView(button(label) { if (enabled) action() }.apply {
@@ -2068,6 +2078,7 @@ class MainActivity : Activity() {
                     alpha = if (enabled) 1f else 0.3f; isFocusable = enabled
                 }, margin(width, 38).apply { leftMargin = dp(6) })
             }
+            if (ai != null) control("⋯", "row-more", getString(R.string.hl_options_x, ai.name), true) { aiRows.row(ai.id)?.let(::aiRowMenu) }
             // Lists have their own order and can be deleted. Left of On and Move, which stay in one column down the page.
             if (isList) {
                 val name = shelfTitle(row.title)
@@ -2102,6 +2113,11 @@ class MainActivity : Activity() {
         }
         settingsRow(addons, getString(R.string.t_add_catalog_add_on), "", getString(R.string.t_paste_a_stremio_catalog_add_on)) { addCatalogAddon() }
         settingsRow(addons, getString(R.string.t_catalogs_from_your_add_ons), "", getString(R.string.t_catalogs_from_your_add_ons_hint)) { catalogsFromSourceAddons() }
+
+        if (!publicPreview) {
+            val ai = settingsGroup(getString(R.string.air_group), "library")
+            settingsRow(ai, getString(R.string.air_create), "", getString(R.string.air_create_detail)) { createAiRow() }
+        }
 
         val mdb = settingsGroup(getString(R.string.mdbl_group), "library")
         val mdbConnected = store.get(MdbListRatings.KEY).isNotBlank()
@@ -5106,8 +5122,9 @@ class MainActivity : Activity() {
             if (row.unavailable) return@mapNotNull row
             // An add-on row that came back with nothing playable stays, saying so, instead of silently vanishing.
             if (row.items.isEmpty() && row.id.startsWith("addon:")) return@mapNotNull row
-            // An MDBList list is the viewer's own pick: shown whole, in its own order, even titles in a Top 10.
+            // An MDBList list or AI row is the viewer's own pick: shown whole, in its own order, even titles in a Top 10.
             if (row.id.startsWith(MdbListLists.ROW)) return@mapNotNull row
+            if (row.id.startsWith(dev.pov.tv.data.AiRows.ROW)) return@mapNotNull row.takeIf { it.items.isNotEmpty() }
             row.copy(items = row.items.filter { it.imdbId !in ranked[row.type].orEmpty() }).takeIf { it.items.isNotEmpty() }
         }
         return listOf(CatalogApi.HomeShelf(TOP10_MOVIES, "movie", movies, id = ROW_TOP10_MOVIES), CatalogApi.HomeShelf(TOP10_SHOWS, "series", shows, id = ROW_TOP10_SHOWS)) + others
@@ -6187,6 +6204,8 @@ class MainActivity : Activity() {
         return item
     }
 
+    /** When the backdrop's running fade is over (uptime). */
+    private var backdropFadeEnds = 0L
     private fun currentBackdrop(): android.graphics.drawable.Drawable? =
         (backdropArt.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) }
             ?: backdropArt.drawable
@@ -7875,7 +7894,11 @@ class MainActivity : Activity() {
         val actions = LinearLayout(this).apply { gravity = Gravity.CENTER; clipChildren = false }
         val searchAction = primaryButton(getString(R.string.t_search_2)) { submit() }.apply { contentDescription = getString(R.string.t_search) }
         input.onBack = { hideKeyboard(input); searchAction.requestFocus() }
-        val voiceAction = button(if (DeviceLayout.phone) getString(R.string.t_voice) else getString(R.string.t_voice_search)) { dialog.dismiss(); voiceSearch() }.apply { tag = "search-voice" }
+        val voiceAction = button(if (DeviceLayout.phone) getString(R.string.t_voice) else getString(R.string.t_voice_search)) {
+            dialog.dismiss()
+            // With AI search chosen, spoken words go to the AI too.
+            if (searchAi && aiSetup() != null) voice(getString(R.string.ai_hint), { search() }) { heard -> navigate { aiSearchResults(heard) } } else voiceSearch()
+        }.apply { tag = "search-voice" }
         val cancelAction = button(getString(R.string.t_cancel)) { dialog.dismiss() }
         listOf(searchAction to 1.3f, voiceAction to 1f, cancelAction to 1f).forEachIndexed { index, (view, weight) ->
             (view as? TextView)?.apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(6), 0, dp(6), 0) }
@@ -7972,7 +7995,14 @@ class MainActivity : Activity() {
      * Voice search listens in the app with the device's speech service (Google on Android TV), showing a mic
      * and the words as they are heard; the system voice screen is only a fallback when that service is missing.
      */
-    private fun voiceSearch() {
+    private fun voiceSearch() = voice(getString(R.string.t_say_a_movie_or_show), { search() }) { heard -> navigate { searchResults(heard) } }
+
+    /** What is said goes to [voiceDone]; [voiceFailed] runs when this device has no way to listen. */
+    private var voiceDone: (String) -> Unit = {}
+    private var voiceFailed: () -> Unit = {}
+    private var voicePrompt = ""
+    private fun voice(prompt: String, failed: () -> Unit, done: (String) -> Unit) {
+        voicePrompt = prompt; voiceFailed = failed; voiceDone = done
         if (android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) listen()
             else requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
@@ -8003,7 +8033,7 @@ class MainActivity : Activity() {
         micFrame.addView(mic, FrameLayout.LayoutParams(micSize, micSize, Gravity.CENTER))
         column.addView(micFrame, margin(110, 110))
         val status = text(getString(R.string.t_listening), 15, muted, true)
-        val heard = text(getString(R.string.t_say_a_movie_or_show), 30, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        val heard = text(voicePrompt, 30, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         column.addView(status, margin(-2, -2, top = 16))
         column.addView(heard, margin(560, -2, top = 12))
         val retry = primaryButton(getString(R.string.t_try_again)) { }.apply { visibility = View.GONE }
@@ -8016,7 +8046,7 @@ class MainActivity : Activity() {
             addUpdateListener { pulse.scaleX = it.animatedValue as Float; pulse.scaleY = pulse.scaleX }
         }
         fun start() {
-            status.text = getString(R.string.t_listening); heard.text = getString(R.string.t_say_a_movie_or_show); retry.visibility = View.GONE; idle.start()
+            status.text = getString(R.string.t_listening); heard.text = voicePrompt; retry.visibility = View.GONE; idle.start()
             recognizer.startListening(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
@@ -8038,9 +8068,9 @@ class MainActivity : Activity() {
                 heard.text = getString(R.string.t_press_ok_to_try_again); retry.visibility = View.VISIBLE; retry.requestFocus()
             }
             override fun onResults(results: Bundle?) {
-                val query = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty().take(200)
+                val query = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty().take(dev.pov.tv.data.AiSearch.MAX_QUERY)
                 if (query.isBlank()) { onError(android.speech.SpeechRecognizer.ERROR_NO_MATCH); return }
-                heard.text = query; dialog.dismiss(); navigate { searchResults(query) }
+                heard.text = query; dialog.dismiss(); voiceDone(query)
             }
             override fun onPartialResults(partialResults: Bundle?) {
                 partialResults?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf(String::isNotBlank)?.let { heard.text = it }
@@ -8054,16 +8084,16 @@ class MainActivity : Activity() {
     private fun systemVoiceSearch() {
         val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.t_search_movies_tv_shows))
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, voicePrompt)
         try { @Suppress("DEPRECATION") startActivityForResult(intent, VOICE_REQUEST) }
-        catch (_: android.content.ActivityNotFoundException) { toast(getString(R.string.t_voice_search_is_unavailable_on_this)); search() }
+        catch (_: android.content.ActivityNotFoundException) { toast(getString(R.string.t_voice_search_is_unavailable_on_this)); voiceFailed() }
     }
     @Deprecated("Activity result compatibility for Android TV")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == VOICE_REQUEST) {
-            val query = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty().take(200)
-            if (resultCode == RESULT_OK && query.isNotBlank()) navigate { searchResults(query) } else search()
+            val query = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty().take(dev.pov.tv.data.AiSearch.MAX_QUERY)
+            if (resultCode == RESULT_OK && query.isNotBlank()) voiceDone(query) else voiceFailed()
         } else if (requestCode == VPN_FILE_REQUEST) {
             val uri = data?.data
             if (resultCode == RESULT_OK && uri != null) worker.execute {
@@ -8110,7 +8140,7 @@ class MainActivity : Activity() {
         private const val SOURCE_LINKS = "links"
         private const val USENET_PROVIDERS = "providers"; private const val USENET_INDEXERS = "indexers"; private const val USENET_STREAMING = "streaming"
         private const val USENET_SEARCH = "search"; private const val USENET_ADVANCED = "advanced"
-        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 400; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_HINTS = "ui.autoplay_hints"; const val AUTOPLAY_SHOW_LINKS = "sources.autoplay_show_links"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val RENDER_GAP_MS = 250L; const val ROWS_AHEAD = 20; const val MIN_ROWS = 14; const val ROW_BUDGET_MS = 6L; const val ROWS_PLANNED = 40; const val ROWS_FIRST = 8; const val LINK_PLAN_PRIORITY = 2; const val ROWS_PER_LOGO = 24; const val SWITCH_BUDGET_MS = 12L; const val FOLLOW_TOP_QUIET_MS = 1_500L; const val LOGO_KEY_MS = 600L; const val HOME_ROWS_AT_ONCE = 3; const val INSTANT_LINKS = "instant"; const val KIND_DEBRID = "kind:debrid"; const val KIND_DIRECT = "kind:direct"; const val KIND_USENET = "kind:usenet"; const val KIND_P2P = "kind:p2p"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
+        private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 400; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_HINTS = "ui.autoplay_hints"; const val AUTOPLAY_SHOW_LINKS = "sources.autoplay_show_links"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val MAX_LINK_FALLBACKS = 5; const val RENDER_GAP_MS = 250L; const val ROWS_AHEAD = 20; const val MIN_ROWS = 14; const val ROW_BUDGET_MS = 6L; const val ROWS_PLANNED = 40; const val ROWS_FIRST = 8; const val LINK_PLAN_PRIORITY = 2; const val ROWS_PER_LOGO = 24; const val SWITCH_BUDGET_MS = 12L; const val FOLLOW_TOP_QUIET_MS = 1_500L; const val LOGO_KEY_MS = 600L; const val HOME_ROWS_AT_ONCE = 3; const val INSTANT_LINKS = "instant"; const val KIND_DEBRID = "kind:debrid"; const val KIND_DIRECT = "kind:direct"; const val KIND_USENET = "kind:usenet"; const val KIND_P2P = "kind:p2p"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
         /** "false" keeps the search-and-details add-on saved but switched off. */
@@ -8127,6 +8157,8 @@ class MainActivity : Activity() {
         const val CAST_CARD_WIDTH = 132; const val CAST_PHOTO = 112
         /** Room kept for the cast row while it loads, so the details don't move when it arrives. */
         const val CAST_ROW_HEIGHT = 250
+        /** Titles drawn at a time on an AI row's page. */
+        const val AI_ROW_PAGE = 60
         /** AIOStreams library files loaded per step (its catalog page size). */
         const val AIO_LIBRARY_PAGE = 100
         const val CAST_CARD_WIDTH_PHONE = 108; const val CAST_PHOTO_PHONE = 96; const val CAST_ROW_HEIGHT_PHONE = 210
@@ -8215,7 +8247,8 @@ class MainActivity : Activity() {
             }
             mediaGrid(result.items.filter { filter == "all" || it.type == filter }, showType = true, empty = getString(R.string.t_no_titles_found_try_a_different))
         }
-        if (cached == null) read(id, { catalog.searchAll(query) }, done = ::render) else { render(cached); focusAfterRender(id) }
+        if (cached == null) read(id, { catalog.searchAll(query) }, done = ::render) else render(cached)
+        focusAfterRender(id)
     }
 
     private fun aiSetup(): dev.pov.tv.data.AiSearch.Setup? =
@@ -8248,7 +8281,8 @@ class MainActivity : Activity() {
         for ((value, name) in listOf("all" to getString(R.string.t_all), "movie" to getString(R.string.t_movies), "series" to getString(R.string.t_tv_shows))) {
             actions.addView(button(if (value == filter) "✓ $name" else name) { searchFilterFocus(value); aiSearchResults(query, value) }.apply { tag = "search-filter:$value" }, margin(130, 38, right = 8))
         }
-        actions.addView(button(getString(R.string.t_new_search)) { search(query) }, margin(150, 38))
+        // A gap: the pills before it filter the titles, the ones after it do something.
+        actions.addView(button(getString(R.string.t_new_search)) { search(query) }, margin(150, 38).apply { leftMargin = dp(16) })
         fun render(items: List<MediaItemData>) {
             aiSearchCache[query] = items
             var all = items
@@ -8264,6 +8298,20 @@ class MainActivity : Activity() {
             }
             fill()
             if (items.isEmpty()) return
+            // Keeps what is on screen (this filter's titles, More results too) as a row on Home; pressed again, opens it.
+            var kept = aiRows.rows().firstOrNull { it.query == query && it.filter == filter }?.id
+            lateinit var keep: TextView
+            keep = button(getString(if (kept == null) R.string.air_add else R.string.air_on_home)) {
+                kept?.let { row -> navigate { aiRowPage(row) }; return@button }
+                val chosen = visible(all)
+                if (chosen.isEmpty()) return@button
+                if (aiRows.room() == 0) { toast(getString(R.string.air_full_all, dev.pov.tv.data.AiRows.MAX_IN_ALL)); return@button }
+                inputSetting(getString(R.string.air_name), getString(R.string.air_name), query.replaceFirstChar { it.titlecase() }.take(60)) { name ->
+                    val row = aiRows.add(name, query, filter, visible(all)) ?: return@inputSetting
+                    kept = row.id; keep.text = getString(R.string.air_on_home); toast(getString(R.string.air_added, row.name))
+                }
+            }
+            actions.addView(keep.apply { tag = "ai-keep"; maxLines = 1; minWidth = dp(160) }, margin(-2, 38).apply { leftMargin = dp(8) })
             // More results: one more AI call that is told what is already on screen, so it names new titles.
             lateinit var more: TextView
             var busy = false
@@ -8297,11 +8345,128 @@ class MainActivity : Activity() {
         else {
             toast(getString(R.string.ai_thinking, label))
             read(id, { aiFind(setup, query) }, done = ::render)
+            // While the AI thinks, focus waits on the filters; with nothing focused here Android opened the menu.
+            focusAfterRender(id)
         }
     }
 
-    /** Settings → AI search: pick the service, then the key (and for a custom server its address and model). */
-    private fun chooseAiSearch() {
+    /** Settings → Home rows → Create a row with AI: a description, then the results page with its Add to Home. */
+    private fun createAiRow() {
+        if (aiSetup() == null) { chooseAiSearch { createAiRow() }; return }
+        val input = TvEditText(this).apply { hint = getString(R.string.ai_hint); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
+        val dialog = PovAlertBuilder(this).setTitle(getString(R.string.air_create)).setView(input)
+            .setPositiveButton(getString(R.string.t_search_2)) { _, _ ->
+                val words = input.text.toString().trim().take(dev.pov.tv.data.AiSearch.MAX_QUERY)
+                if (words.isNotEmpty()) navigate { aiSearchResults(words) }
+            }.setNegativeButton(getString(R.string.t_cancel), null).setNeutralButton(getString(R.string.t_voice), null).show()
+        dialog.submitOnEnter(input); widen(dialog)
+        // Spoken or sent words land in the box, to be read before the AI is asked.
+        fun ready() { input.setSelection(input.length()); dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.requestFocus() }
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener {
+            voice(getString(R.string.ai_hint), {}) { heard -> if (dialog.isShowing) { input.setText(heard); ready() } }
+        }
+        addPhoneButton(dialog, "text", null, mapOf("text" to input)) { ready() }
+    }
+
+    private fun aiSortLabel(sort: ListSort) = if (sort == ListSort.DEFAULT) getString(R.string.air_sort_best) else listSortLabel(sort)
+
+    /** An AI row's own page (See all): every title in the row's order, with Find more, Refresh and Sort. */
+    private fun aiRowPage(rowId: String, shown: Int = AI_ROW_PAGE, focusTag: String? = null, keepScroll: Int = 0) {
+        val row = aiRows.row(rowId) ?: run { home(); return }
+        current = { aiRowPage(rowId, shown) }
+        val id = page(row.name, getString(R.string.air_sub, row.entries.size, row.query))
+        val actions = horizontalRow()
+        fun again(tag: String) = aiRowPage(rowId, AI_ROW_PAGE, tag)
+        actions.addView(button(getString(R.string.air_find_more)) { growAiRow(rowId) { again("air:more") } }.apply { tag = "air:more" }, margin(150, 38, right = 8))
+        actions.addView(button(getString(R.string.air_refresh)) { refreshAiRow(row) { again("air:refresh") } }.apply { tag = "air:refresh" }, margin(130, 38, right = 8))
+        actions.addView(button(getString(R.string.hl_sort) + " · " + aiSortLabel(row.sort)) { sortAiRow(row) { again("air:sort") } }.apply { tag = "air:sort" }, margin(260, 38))
+        val host = column().apply { setTag(R.id.pov_list_scope, rowId) }
+        body.addView(host)
+        val items = row.items
+        // Whole lines at a time, so the next titles never leave a gap in the grid.
+        val step = gridColumns().let { (AI_ROW_PAGE / it).coerceAtLeast(1) * it }
+        fun more(from: Int, to: Int) {
+            if (from < items.size) mediaGrid(items.subList(from, minOf(to, items.size)), showType = true, host = host)
+            current = { aiRowPage(rowId, to) }
+            if (to < items.size) endlessMore(host) { more(to, to + step) }
+        }
+        if (items.isEmpty()) host.addView(text(getString(R.string.air_empty), 14, muted), margin(-1, -2, top = 16))
+        else more(0, ((shown + step - 1) / step) * step)
+        if (focusTag != null) keepPlace(id, focusTag, keepScroll) else focusAfterRender(id)
+    }
+
+    private var aiRowBusy = false
+    /** Asks the AI for the row's description again: new titles are added at the end, or with [refresh] take the old ones' place. */
+    private fun growAiRow(rowId: String, refresh: Boolean = false, done: () -> Unit) {
+        val row = aiRows.row(rowId) ?: return
+        val setup = aiSetup() ?: run { chooseAiSearch { growAiRow(rowId, refresh, done) }; return }
+        if (aiRowBusy) return
+        if (!refresh && aiRows.room(row) == 0) {
+            toast(if (row.entries.size >= dev.pov.tv.data.AiRows.MAX_IN_ROW) getString(R.string.air_full, dev.pov.tv.data.AiRows.MAX_IN_ROW) else getString(R.string.air_full_all, dev.pov.tv.data.AiRows.MAX_IN_ALL))
+            return
+        }
+        aiRowBusy = true
+        toast(getString(R.string.ai_thinking, if (setup.provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) setup.model else setup.provider.label))
+        val id = generation
+        val words = row.query + when (row.filter) { "movie" -> "\n(movies only)"; "series" -> "\n(TV shows only)"; else -> "" }
+        worker.execute {
+            val found = runCatching { aiFind(setup, words, if (refresh) emptyList() else row.entries.map { it.item }) }
+            runOnUiThread {
+                aiRowBusy = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                // Kept even when the viewer has left the page meanwhile: the answer was paid for.
+                found.onSuccess { all ->
+                    val titles = all.filter { row.filter == "all" || it.type == row.filter }
+                    if (refresh) { if (!aiRows.replace(rowId, titles)) { toast(getString(R.string.ai_none)); return@onSuccess } }
+                    else {
+                        val added = aiRows.extend(rowId, titles)
+                        toast(if (added == 0) getString(R.string.ai_no_more) else getString(R.string.air_found, added))
+                        if (added == 0) return@onSuccess
+                    }
+                    if (id == generation) done()
+                }.onFailure { error -> toast((error as? Exception)?.let(::uiErrorMessage)?.takeIf { it.isNotBlank() } ?: getString(R.string.sp_load_failed)) }
+            }
+        }
+    }
+
+    private fun refreshAiRow(row: dev.pov.tv.data.AiRows.Row, done: () -> Unit) =
+        confirm(getString(R.string.air_refresh_confirm, row.name)) { growAiRow(row.id, refresh = true, done = done) }
+
+    private fun sortAiRow(row: dev.pov.tv.data.AiRows.Row, done: () -> Unit) {
+        val sorts = dev.pov.tv.data.AiRows.SORTS
+        PovAlertBuilder(this).setTitle(getString(R.string.t_sort_by) + " · " + row.name)
+            .setSingleChoiceItems(sorts.map(::aiSortLabel).toTypedArray(), sorts.indexOf(row.sort)) { dialog, index ->
+                dialog.dismiss(); aiRows.sort(row.id, sorts[index])
+                val unrated = row.entries.map { it.item }.filter { it.rating.isBlank() }
+                if (sorts[index] != ListSort.RATING || unrated.isEmpty()) done()
+                // Search results often come without a rating: each is looked up once and kept.
+                else load(generation, {
+                    val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+                    try {
+                        unrated.map { item -> pool.submit(java.util.concurrent.Callable { dev.pov.tv.data.AiRows.key(item) to runCatching { catalog.details(item).rating }.getOrDefault("") }) }
+                            .mapNotNull { runCatching { it.get(20, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull() }.filter { it.second.isNotBlank() }.toMap()
+                    } finally { pool.shutdownNow() }
+                }) { ratings -> aiRows.rated(row.id, ratings); done() }
+            }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** Settings → Home rows → ⋯ on an AI row. */
+    private fun aiRowMenu(row: dev.pov.tv.data.AiRows.Row) {
+        val back = { homeRowsPage("row-more:${row.id}") }
+        PovAlertBuilder(this).setTitle(row.name).setItems(arrayOf(getString(R.string.air_find_more), getString(R.string.air_refresh),
+            getString(R.string.t_sort_by_x, aiSortLabel(row.sort)), getString(R.string.air_rename), getString(R.string.hl_delete))) { _, index ->
+            when (index) {
+                0 -> growAiRow(row.id, done = back)
+                1 -> refreshAiRow(row, back)
+                2 -> sortAiRow(row, back)
+                3 -> inputSetting(getString(R.string.air_name), getString(R.string.air_name), row.name) { aiRows.rename(row.id, it); back() }
+                else -> confirm(getString(R.string.air_delete_confirm, row.name)) { aiRows.delete(row.id); homeRows.forgetRow(row.id); homeRowsPage() }
+            }
+        }.setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
+    /** Settings → AI search: pick the service, then the key (and for a custom server its address and model). [then]: what asked for it goes on. */
+    private fun chooseAiSearch(then: (() -> Unit)? = null) {
         val providers = dev.pov.tv.data.AiSearch.Provider.entries
         val names = providers.map { if (it == dev.pov.tv.data.AiSearch.Provider.CUSTOM) getString(R.string.ai_custom) else it.label }
         val now = dev.pov.tv.data.AiSearch.Provider.of(store.get(dev.pov.tv.data.AiSearch.PROVIDER_KEY))
@@ -8317,7 +8482,7 @@ class MainActivity : Activity() {
                                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
                             PovAlertBuilder(this).setTitle(getString(R.string.t_x_api_key, getString(R.string.ai_custom))).setView(input)
                                 .setPositiveButton(getString(R.string.t_save)) { _, _ ->
-                                    saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, input.text.toString().trim(), model.trim(), address.trim()))
+                                    saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, input.text.toString().trim(), model.trim(), address.trim()), then)
                                 }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
                         }
                     }
@@ -8327,7 +8492,7 @@ class MainActivity : Activity() {
                         val saved = store.get(dev.pov.tv.data.AiSearch.MODEL_KEY).takeIf { now == provider && it in models } ?: provider.defaultModel
                         PovAlertBuilder(this).setTitle(getString(R.string.ai_model))
                             .setSingleChoiceItems(models.toTypedArray(), models.indexOf(saved)) { modelDialog, modelIndex ->
-                                modelDialog.dismiss(); saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, key.trim(), models[modelIndex]))
+                                modelDialog.dismiss(); saveAiSearch(dev.pov.tv.data.AiSearch.Setup(provider, key.trim(), models[modelIndex]), then)
                             }.setNegativeButton(getString(R.string.t_cancel), null).show()
                     }
                 }
@@ -8335,11 +8500,11 @@ class MainActivity : Activity() {
     }
 
     /** Checks the setup with one real question before saving, so a wrong key or model shows up here, not on the Search page. */
-    private fun saveAiSearch(setup: dev.pov.tv.data.AiSearch.Setup) {
+    private fun saveAiSearch(setup: dev.pov.tv.data.AiSearch.Setup, then: (() -> Unit)?) {
         load(generation, { check(dev.pov.tv.data.AiSearch().ask(setup, "Inception").isNotEmpty()) { "The AI answered with no titles." } }) {
             store.putAll(mapOf(dev.pov.tv.data.AiSearch.PROVIDER_KEY to setup.provider.id, dev.pov.tv.data.AiSearch.SECRET_KEY to setup.key,
                 dev.pov.tv.data.AiSearch.MODEL_KEY to setup.model, dev.pov.tv.data.AiSearch.ADDRESS_KEY to setup.address))
-            aiSearchCache.clear(); toast(getString(R.string.ai_ready)); refreshSettings()
+            aiSearchCache.clear(); toast(getString(R.string.ai_ready)); if (then != null) then() else refreshSettings()
         }
     }
 
@@ -11806,6 +11971,7 @@ class MainActivity : Activity() {
                 close()
                 if (request == generation && !isFinishing && !isDestroyed) {
                     resolvingGeneration = null
+                    if (openNextLink(error, identity, null)) return@runOnUiThread
                     if (error !is InterruptedException) linkFailed(error)
                     catchUpSearch()
                 }
@@ -11866,6 +12032,7 @@ class MainActivity : Activity() {
         cancelAutoplayCountdown(); pickedFromSearch()
         pressedAt = android.os.SystemClock.elapsedRealtime()
         playingSourceText = ""; playingMedia = null
+        openingLink = null; fallbackTries = 0
         val request = generation; resolvingGeneration = request
         val wait = OpeningCard(request, identity.title, identity.imdbId)
         wait.show(getString(R.string.t_checking_links), -1)
@@ -11897,6 +12064,7 @@ class MainActivity : Activity() {
                     if (request != generation || isFinishing || isDestroyed) wait.close(0) else {
                         resolvingGeneration = null
                         if (prepared == null && fallback != null) { wait.handOver(); resolve(fallback, identity, byHand = false); endSearchCard(); return@runOnUiThread }
+                        openingLink = prepared?.source?.takeIf { only == null }?.let { it to identity }
                         // One file: the same card goes on while it is unlocked. Anything else needs the page below.
                         if (prepared != null && prepared.files.size == 1) openingCard = wait else wait.close(0)
                         when {
@@ -11978,8 +12146,11 @@ class MainActivity : Activity() {
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (wait.gone.get()) return@runOnUiThread
+                if (request == generation && !isFinishing && !isDestroyed) {
+                    if (openNextLink(error, identity, wait)) return@runOnUiThread
+                    linkFailed(error)
+                }
                 wait.close(0)
-                if (request == generation && !isFinishing && !isDestroyed) linkFailed(error)
             } }
         }
     }
@@ -12006,7 +12177,8 @@ class MainActivity : Activity() {
     }
 
     /** [service] plays the link on that debrid service instead of the preferred one (chosen by holding OK on a link). */
-    private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null, byHand: Boolean = true, quality: Int = 0) {
+    private fun resolve(source: SourceItem, identity: PlaybackIdentity, service: String? = null, byHand: Boolean = true, quality: Int = 0,
+                        /** Automatic fallback: this link plays because the one before it couldn't be opened. */ fallback: Boolean = false) {
         if (resolvingGeneration == generation || launchingPlayer) { toast(getString(R.string.t_preparing_the_selected_source)); return }
         playingQuality = quality
         // Opening converted (picked here, or by Settings for a bigger file): TorBox is asked while the link is made.
@@ -12028,6 +12200,9 @@ class MainActivity : Activity() {
         // A Usenet season pack: offered first on this season's other episodes (and taken by auto-next).
         if (source.seasonPack) SeasonPackMemory(this).remember(identity, source)
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
+        // One service picked by hand, or a download asked for: another link isn't what the viewer wants then.
+        openingLink = if (service == null && source.downloadService == null) source to identity else null
+        if (!fallback) fallbackTries = 0
         val request = generation; resolvingGeneration = request
         if (dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl)) TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
         if ((service == "offcloud" || service == null && TorBoxUsenetPlayback.offcloud) && dev.pov.tv.data.UsenetLinks.isNzb(source.directUrl)) { playTorBoxUsenet(source, identity, request, viaOffcloud = true); return }
@@ -12096,14 +12271,43 @@ class MainActivity : Activity() {
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (wait.gone.get()) return@runOnUiThread
-                wait.close(0)
                 // Debrid stats: the service it was to play on (picked by hand, else the first with it cached).
                 if (error !is InterruptedException) dev.pov.tv.data.DebridStats.failedBeforePlay(service ?: source.cachedServices.firstOrNull(), dev.pov.tv.data.DebridStats.reasonOf(error))
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; linkFailed(error); catchUpSearch()
-                }
+                    resolvingGeneration = null
+                    if (openNextLink(error, identity, wait, quality)) return@runOnUiThread
+                    wait.close(0); linkFailed(error); catchUpSearch()
+                } else wait.close(0)
             } }
         }
+    }
+
+    /** The link being opened and its title, for [openNextLink]; null when only that link will do. */
+    private var openingLink: Pair<SourceItem, PlaybackIdentity>? = null
+    private var fallbackTries = 0
+
+    /**
+     * Settings → Playback → Automatic fallback, before the player: the debrid service couldn't prepare or unlock the
+     * link (removed, not cached after all, an error there), so the next one in the list that plays at once is opened,
+     * on the same card. The player does the same for a link that fails once it is open. False: nothing more to try, or
+     * the next link would fail the same way (no internet, a refused login, too many requests).
+     */
+    private fun openNextLink(error: Exception, identity: PlaybackIdentity?, wait: OpeningCard?, quality: Int = 0): Boolean {
+        val (source, media) = openingLink ?: return false
+        if (media != identity || !PlaybackFallback.enabled(this) || fallbackTries >= MAX_LINK_FALLBACKS || !PlaybackFallback.nextMayHelp(error)) return false
+        if (StreamChoices.key != StreamChoices.keyOf(media)) return false
+        val key = TvChoiceKeys.source(source)
+        PlaybackFallback.failed += key
+        val links = StreamChoices.items.orEmpty()
+        val at = links.indexOfFirst { TvChoiceKeys.source(it) == key }
+        if (at < 0) return false
+        val next = links.drop(at + 1).firstOrNull { playsAtOnce(it) && TvChoiceKeys.source(it) !in PlaybackFallback.failed } ?: return false
+        fallbackTries++
+        dev.pov.tv.DiagLog.i("PovStart") { "link couldn't be opened (${error.javaClass.simpleName}); next one, try $fallbackTries" }
+        Toast.makeText(applicationContext, getString(R.string.t_stream_failed_trying_next, SourceBadges.name(next).ifBlank { next.title }.lineSequence().first().take(60)), Toast.LENGTH_SHORT).show()
+        wait?.handOver()
+        resolve(next, media, byHand = false, quality = quality, fallback = true); endSearchCard()
+        return true
     }
 
     /** The opening card of the link being opened, handed from the step that found the file to the one that unlocks it. */
@@ -12992,10 +13196,13 @@ class MainActivity : Activity() {
                 }
             } catch (error: Exception) { runOnUiThread {
                 if (wait.gone.get()) return@runOnUiThread
-                wait.close(0)
                 if (request == generation && !isFinishing && !isDestroyed) {
-                    resolvingGeneration = null; linkFailed(error); catchUpSearch()
+                    resolvingGeneration = null
+                    // Not for a file played from the TorBox library, which has no other links.
+                    if (key.startsWith("media:") && openNextLink(error, identity, wait)) return@runOnUiThread
+                    linkFailed(error); catchUpSearch()
                 }
+                wait.close(0)
             } }
         }
     }
@@ -14689,7 +14896,7 @@ class MainActivity : Activity() {
 
     /** A form field with its name in small type above it: the hint inside disappears once the field holds text. */
     private fun captioned(field: View): View = column().apply {
-        val caption = (field as? TextView)?.takeIf { it !is android.widget.CheckBox }?.hint?.toString()?.substringBefore(" (")
+        val caption = (field as? TextView)?.takeIf { it !is android.widget.CheckBox }?.hint?.toString()?.substringBefore(" (")?.let { if ("http" in it) it.substringBefore(",") else it }
         // The usual dialog box keeps 24 dp clear on each side (meant for full-width fields); in a captioned form the
         // box fills its column so the text has room and every box lines up with its caption.
         if (field is android.widget.EditText) field.background = getDrawable(R.drawable.pov_dialog_field_tight)
@@ -14699,6 +14906,55 @@ class MainActivity : Activity() {
 
     private fun usenetField(hint: String, value: String, type: Int) = TvEditText(this).apply {
         this.hint = hint; setSingleLine(); inputType = type or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS; setText(value)
+    }
+
+    /** A form box for a number: pressing it opens the slider ([NumberStepper]) instead of the keyboard. */
+    private fun numberBox(caption: String, value: Int, range: IntRange, detail: String) = TextView(this).apply {
+        hint = caption; text = value.toString(); setTextColor(ink); textSize = 16f; gravity = Gravity.CENTER_VERTICAL
+        background = getDrawable(R.drawable.pov_dialog_field_tight)
+        isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv
+        setOnClickListener { NumberStepper.show(this@MainActivity, caption.substringBefore(" ("), detail, text.toString().toIntOrNull() ?: value, range) { text = it.toString() } }
+    }
+    private fun fieldRow(vararg fields: Pair<View, Float>) = LinearLayout(this).apply {
+        fields.forEachIndexed { index, (field, share) -> addView(captioned(field), LinearLayout.LayoutParams(0, -2, share).apply { if (index > 0) leftMargin = dp(8) }) }
+    }
+    private val wideForm get() = resources.configuration.screenWidthDp >= 720
+    /** Name and priority, then address and key: two rows on a TV, so the whole form shows at once; one under the other on a phone. */
+    private fun indexerFields(content: LinearLayout, name: View?, priority: View, address: View, key: View) {
+        val first = listOfNotNull(name?.let { it to 3f }, priority to 1f).toTypedArray()
+        content.addView(fieldRow(*first), margin(-1, -2))
+        if (wideForm) content.addView(fieldRow(address to 1f, key to 1f), margin(-1, -2, top = 4))
+        else { content.addView(captioned(address), margin(-1, -2, top = 4)); content.addView(captioned(key), margin(-1, -2, top = 4)) }
+        // The caption above has the words; the box itself shows only the example, which fits.
+        (address as? TextView)?.let { box -> Regex("https?://[^\\s)]+").find(box.hint ?: "")?.let { box.hint = it.value } }
+    }
+    /** Two boxes side by side need more room than the usual dialog width on a TV. */
+    private fun widen(dialog: AlertDialog) {
+        if (wideForm) dialog.window?.setLayout(resources.displayMetrics.widthPixels * 62 / 100, android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+    }
+    private fun priorityBox(value: Int, highest: Int) = numberBox(getString(R.string.nb_priority), value, 1..highest,
+        L10n.tr(R.string.t_priority_stepper_detail, "Lower numbers are searched first. Indexers with the same number are searched together."))
+
+    /**
+     * "Use phone" beside Test in a TV form's button row: a login or key is typed on the phone and lands in [fields], by the
+     * phone page's names. Android's dialogs only have three buttons, so this one is added to their row, in the same style.
+     */
+    private fun addPhoneButton(dialog: AlertDialog, mode: String, status: TextView?, fields: Map<String, TextView>, filled: () -> Unit = {}) {
+        if (!DeviceLayout.tv || publicPreview) return
+        val test = dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL) ?: return
+        val row = test.parent as? LinearLayout ?: return
+        val at = row.indexOfChild(test)
+        row.addView(android.widget.Button(test.context, null, android.R.attr.buttonBarButtonStyle).apply {
+            text = getString(R.string.t_use_phone)
+            setOnClickListener {
+                accountDialogs.phoneForm(mode) { sent ->
+                    if (!dialog.isShowing) return@phoneForm
+                    sent.forEach { (name, value) -> fields[name]?.text = value }
+                    status?.text = getString(R.string.t_check_it_then_save); filled()
+                }
+            }
+        // On the inner side of Test, whichever end of the row this Android version puts it.
+        }, if (at == 0) 1 else at, LinearLayout.LayoutParams(test.layoutParams as LinearLayout.LayoutParams))
     }
 
     /** Add or edit a news provider: any server, port, SSL on or off, and how many connections to use. */
@@ -14713,8 +14969,11 @@ class MainActivity : Activity() {
         val user = usenetField(getString(R.string.t_username), provider?.user ?: easynews?.first ?: knownUser, plain)
         val password = usenetField(getString(R.string.t_password), provider?.password ?: easynews?.second.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val suggested = minOf(NewsProviders.DEFAULT_CONNECTIONS, preset?.maxConnections ?: NewsProviders.DEFAULT_CONNECTIONS)
-        val connections = usenetField(getString(R.string.t_connections), (provider?.connections ?: suggested).toString(), InputType.TYPE_CLASS_NUMBER)
-        val pipeline = usenetField(getString(R.string.t_pipeline_default_x_1_x, NewsProviders.DEFAULT_PIPELINE_DEPTH, NewsProviders.MAX_PIPELINE_DEPTH), (provider?.pipelineDepth ?: NewsProviders.DEFAULT_PIPELINE_DEPTH).toString(), InputType.TYPE_CLASS_NUMBER)
+        val known = preset ?: provider?.let { saved -> NewsProviders.PRESETS.firstOrNull { it.host.equals(saved.host, ignoreCase = true) } }
+        val most = maxOf(known?.maxConnections ?: NewsProviders.MAX_CONNECTIONS, provider?.connections ?: 1).coerceAtMost(NewsProviders.MAX_CONNECTIONS)
+        val connections = numberBox(getString(R.string.t_connections), provider?.connections ?: suggested, 1..most, getString(R.string.nb_suggested, minOf(suggested, most)))
+        val pipeline = numberBox(getString(R.string.nb_pipeline), provider?.pipelineDepth ?: NewsProviders.DEFAULT_PIPELINE_DEPTH, 1..NewsProviders.MAX_PIPELINE_DEPTH,
+            getString(R.string.nb_suggested, NewsProviders.DEFAULT_PIPELINE_DEPTH) + " " + getString(R.string.nb_pipeline_hint))
         val tls = android.widget.CheckBox(this).apply { text = "SSL"; isChecked = provider?.tls ?: true; setTextColor(ink) }
         val backup = android.widget.CheckBox(this).apply { text = getString(R.string.t_backup_only_fills_in_what_the); isChecked = provider?.backup ?: false; setTextColor(ink) }
         // Switching SSL moves a standard port to its counterpart; a custom port is left alone.
@@ -14747,7 +15006,8 @@ class MainActivity : Activity() {
             content.addView(name, margin(-1, -2))
             content.addView(row(host to 3f, port to 1f), margin(-1, -2, top = 4))
             content.addView(row(user to 1f, password to 1f), margin(-1, -2, top = 4))
-            content.addView(row(connections to 1f, pipeline to 1f), margin(-1, -2, top = 4))
+            // A number alone says little here, so these two keep their names above them.
+            content.addView(row(captioned(connections) to 1f, captioned(pipeline) to 1f), margin(-1, -2, top = 4))
             content.addView(tls, margin(-1, -2))
         }
         content.addView(backup, margin(-1, -2))
@@ -14757,6 +15017,7 @@ class MainActivity : Activity() {
             .apply { window?.setSoftInputMode(formInputMode()) }
         dialog.setOnDismissListener { password.setText("") }
         dialog.show()
+        addPhoneButton(dialog, "news", status, mapOf("user" to user, "password" to password, "host" to host, "port" to port, "connections" to connections))
         // Three columns of boxes need more room than the usual dialog width on a TV.
         if (resources.configuration.screenWidthDp >= 720)
             dialog.window?.setLayout(resources.displayMetrics.widthPixels * 62 / 100, android.view.WindowManager.LayoutParams.WRAP_CONTENT)
@@ -14960,17 +15221,22 @@ class MainActivity : Activity() {
             preset.url.startsWith("http://") -> getString(R.string.t_change_the_address_to_your_own)
             else -> getString(R.string.t_enter_your_x_api_key_it, preset.name)
         }, 13, muted)
-        content.addView(captioned(name), margin(-1, -2)); content.addView(captioned(address), margin(-1, -2, top = 4)); content.addView(captioned(key), margin(-1, -2, top = 4))
+        val priority = priorityBox(indexer?.priority ?: 1, NewznabIndexers.MAX_PRIORITY)
+        indexerFields(content, name, priority, address, key)
         val dialog = PovAlertBuilder(this).setTitle(if (indexer == null) getString(R.string.t_add_indexer) else getString(R.string.t_edit_x, indexer.name))
             .setView(formWithStatus(content, status))
             .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).setNeutralButton(getString(R.string.t_test), null).create()
             .apply { window?.setSoftInputMode(formInputMode()) }
-        dialog.show()
+        dialog.show(); widen(dialog)
+        addPhoneButton(dialog, "indexer", status, mapOf("key" to key, "url" to address, "name" to name))
         // A known indexer only needs its key: start there.
         if (preset != null && !preset.url.startsWith("http://")) key.requestFocus()
         fun typed(): NewznabIndexer {
             val made = NewznabIndexers.create(name.text.toString(), address.text.toString(), key.text.toString())
-            return if (indexer == null) made else made.copy(id = indexer.id, enabled = indexer.enabled)
+            val level = priority.text.toString().toInt()
+            // A priority chosen for a backup indexer makes it a main one again, as in its hold menu.
+            return if (indexer == null) made.copy(priority = level)
+                else made.copy(id = indexer.id, enabled = indexer.enabled, priority = level, backupOnly = indexer.backupOnly && level == indexer.priority, dailyLimit = indexer.dailyLimit, dailyGrabLimit = indexer.dailyGrabLimit)
         }
         dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
             val candidate = try { typed() } catch (error: Exception) { status.text = uiErrorMessage(error); return@setOnClickListener }
@@ -15155,14 +15421,16 @@ class MainActivity : Activity() {
             kind == TorznabIndexers.JACKETT && indexer == null -> getString(R.string.tz_jackett_hint)
             else -> ""
         }, 13, muted)
-        if (!prowlarrServer) content.addView(captioned(name), margin(-1, -2))
-        content.addView(captioned(address), margin(-1, -2, top = 4)); content.addView(captioned(key), margin(-1, -2, top = 4))
+        val priority = priorityBox(indexer?.priority ?: 1, TorznabIndexers.MAX_PRIORITY)
+        // A Prowlarr server's indexers bring their own names; the priority goes to all of them.
+        indexerFields(content, name.takeUnless { prowlarrServer }, priority, address, key)
         val title = if (indexer != null) getString(R.string.t_edit_x, indexer.name) else when (kind) {
             TorznabIndexers.JACKETT -> getString(R.string.tz_kind_jackett); TorznabIndexers.PROWLARR -> getString(R.string.tz_kind_prowlarr); else -> getString(R.string.tz_kind_url) }
         val dialog = PovAlertBuilder(this).setTitle(title).setView(formWithStatus(content, status))
             .setPositiveButton(getString(R.string.t_save), null).setNegativeButton(getString(R.string.t_cancel), null).setNeutralButton(getString(R.string.t_test), null).create()
             .apply { window?.setSoftInputMode(formInputMode()) }
-        dialog.show()
+        dialog.show(); widen(dialog)
+        addPhoneButton(dialog, "torznab", status, mapOf("url" to address, "key" to key, "name" to name))
         if (prefill != null) key.requestFocus()
         val agent = UsenetHeaders.query { store.get(it) }
         fun typed(): TorznabIndexer {
@@ -15170,7 +15438,9 @@ class MainActivity : Activity() {
             val fallbackName = runCatching { java.net.URI(TorznabIndexers.address(typedAddress)).host }.getOrNull().orEmpty().removePrefix("www.").ifBlank { torznabKindName(kind) }
             val made = TorznabIndexers.create(name.text.toString().ifBlank { fallbackName }, typedAddress, key.text.toString().ifBlank { keyInAddress },
                 if (indexer == null) kind else TorznabIndexers.URL)
-            return if (indexer == null) made else made.copy(id = indexer.id, enabled = indexer.enabled, priority = indexer.priority, backupOnly = indexer.backupOnly, kind = indexer.kind)
+            val level = priority.text.toString().toInt()
+            return if (indexer == null) made.copy(priority = level)
+                else made.copy(id = indexer.id, enabled = indexer.enabled, priority = level, backupOnly = indexer.backupOnly && level == indexer.priority, kind = indexer.kind)
         }
         dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
             status.text = getString(R.string.t_asking_the_indexer)
@@ -15188,11 +15458,12 @@ class MainActivity : Activity() {
         save.setOnClickListener {
             if (prowlarrServer) {
                 val typedAddress = address.text.toString(); val typedKey = key.text.toString()
+                val level = priority.text.toString().toInt()
                 status.text = getString(R.string.t_asking_the_indexer); save.isEnabled = false
                 worker.execute {
                     val outcome = try {
                         val found = Torznab().prowlarrIndexers(typedAddress, typedKey, agent)
-                        if (found.isEmpty()) Result.failure(IllegalStateException(getString(R.string.tz_prowlarr_none))) else Result.success(TorznabIndexers(store).add(found))
+                        if (found.isEmpty()) Result.failure(IllegalStateException(getString(R.string.tz_prowlarr_none))) else Result.success(TorznabIndexers(store).add(found.map { it.copy(priority = level) }))
                     } catch (error: Exception) { Result.failure(error) }
                     runOnUiThread {
                         if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
@@ -18450,6 +18721,11 @@ class MainActivity : Activity() {
         val host = column().apply { if (title.contains("watchlist", ignoreCase = true) && items.isNotEmpty()) setTag(R.id.pov_list_scope, "watchlist:${items.first().type}") }
         body.addView(host); mediaGrid(items, host = host); focusAfterRender(id)
     }
+    private fun gridSpace() = DeviceLayout.canvasWidth - theme.layout.railWidthDp - theme.layout.contentInsetDp * 2
+    /** Posters to a line in [mediaGrid]. */
+    private fun gridColumns(): Int = gridSpace().let { width ->
+        if (flix) (if (theme.layout.cards == CardFormat.POSTER) posterColumns(width) else if (DeviceLayout.phone) DeviceLayout.phoneColumns(width) else 4)
+        else (width / (cardWidth() + theme.layout.cardGapDp)).coerceAtLeast(1) }
     private fun mediaGrid(items: List<MediaItemData>, showType: Boolean = false, host: LinearLayout = body, empty: String? = null) {
         // The focused poster grows past its row: let it draw over the gaps instead of being cut off at the edges.
         host.clipChildren = false
@@ -18460,9 +18736,9 @@ class MainActivity : Activity() {
             return
         }
         showTitlePanel(items.first())
-        val width = DeviceLayout.canvasWidth - theme.layout.railWidthDp - theme.layout.contentInsetDp * 2
+        val width = gridSpace()
         val posters = theme.layout.cards == CardFormat.POSTER
-        val count = if (flix) (if (posters) posterColumns(width) else if (DeviceLayout.phone) DeviceLayout.phoneColumns(width) else 4) else (width / (cardWidth() + theme.layout.cardGapDp)).coerceAtLeast(1)
+        val count = gridColumns()
         // Streaming grids stretch their columns to the full content width.
         val gridWidth = if (flix) (width - 6 - (count - 1) * theme.layout.cardGapDp) / count else cardWidth()
         val gridHeight = if (flix) (if (posters) gridWidth * 3 / 2 else gridWidth * 9 / 16) else theme.layout.cardHeightDp
@@ -18593,7 +18869,7 @@ class MainActivity : Activity() {
             false
         }
         // Holding OK gives the same choices everywhere: play, pick a stream by hand, details, mark watched.
-        frame.setOnLongClickListener { titleMenu(item, info ?: action); true }
+        frame.setOnLongClickListener { titleMenu(item, frame, info ?: action); true }
         return frame.pressable(theme.layout.cornerRadiusDp)
     }
 
@@ -18820,7 +19096,7 @@ class MainActivity : Activity() {
     }
 
     /** One hold-OK menu for a title anywhere (rows, search, anime): [open] is what a normal press does. */
-    private fun titleMenu(item: MediaItemData, open: () -> Unit) {
+    private fun titleMenu(item: MediaItemData, from: View? = null, open: () -> Unit) {
         val options = mutableListOf<Pair<String, () -> Unit>>()
         val saved = savedFor(item)?.identity
         val playable = item.imdbId.matches(Regex("tt\\d+"))
@@ -18843,6 +19119,16 @@ class MainActivity : Activity() {
         if (playable && item.type == "movie" && tracker.connected()) {
             val identity = PlaybackIdentity(item.imdbId, item.type, item.title)
             options += getString(R.string.t_mark_as_watched) to { load(generation, { tracker.markWatched(identity); mirrorHistory { it.markWatched(identity) } }) { markedWatched(identity); toast(getString(R.string.t_x_marked_watched, item.title)) } }
+        }
+        // On an AI row's own page a title that doesn't belong can go.
+        generateSequence(from) { it.parent as? View }.mapNotNull { it.getTag(R.id.pov_list_scope) as? String }.firstOrNull { it.startsWith(dev.pov.tv.data.AiRows.ROW) }?.let { rowId ->
+            options += getString(R.string.air_remove) to {
+                val items = aiRows.row(rowId)?.items.orEmpty()
+                val at = items.indexOfFirst { it.imdbId == item.imdbId && it.type == item.type }
+                val next = items.getOrNull(at + 1) ?: items.getOrNull(at - 1)
+                aiRows.remove(rowId, item)
+                aiRowPage(rowId, at + AI_ROW_PAGE, next?.let { "media:${it.type}:${it.imdbId}" } ?: "air:more", scroller.scrollY)
+            }
         }
         holdMenu(item.title, options)
     }
@@ -18901,11 +19187,14 @@ class MainActivity : Activity() {
             }
             val previous = (view.drawable as? android.graphics.drawable.TransitionDrawable)?.let { it.getDrawable(it.numberOfLayers - 1) } ?: view.drawable
             if (backdrop && feature && previous != null) {
-                // Home's backdrop: the old picture fades out while the new one fades in, quickly.
+                // The new picture fades in over the old one, which stays solid: fading the old one out at the same time let
+                // the dark page through halfway, a black flicker each time a small backdrop became the sharp one.
                 val fade = android.graphics.drawable.TransitionDrawable(arrayOf(previous, android.graphics.drawable.BitmapDrawable(resources, bitmap)))
-                    .apply { isCrossFadeEnabled = true }
                 view.setImageDrawable(fade)
                 fade.startTransition(BACKDROP_FADE_MS)
+                backdropFadeEnds = android.os.SystemClock.uptimeMillis() + BACKDROP_FADE_MS
+                // Then the new one alone: the covered picture isn't drawn (or kept) any longer.
+                view.postDelayed({ if (view.drawable === fade) view.setImageDrawable(fade.getDrawable(1)) }, BACKDROP_FADE_MS + 50L)
             } else view.setImageBitmap(bitmap)
             if (backdrop) {
                 view.setTag(R.id.pov_backdrop_key, key)
@@ -18951,7 +19240,12 @@ class MainActivity : Activity() {
                     val bitmap = fetchBitmap(address, target, if (exact && !cleanLogo) slotHeight else 0, queuedAt, first = feature || backdrop)
                         ?.takeUnless { cleanLogo && LogoCleanup.blank(it) }
                         ?.let { if (backdrop) shadedBackdrop(it, corner) else if (cleanLogo) LogoCleanup.clean(it) else it }
-                    if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread { if (wanted()) { show(bitmap, async = true); loaded?.invoke(true) } } }
+                    if (bitmap != null) { bitmapCache.put(cacheKey, bitmap); runOnUiThread {
+                        val sharp = Runnable { if (wanted()) { show(bitmap, async = true); loaded?.invoke(true) } }
+                        // Its small copy is still fading in: let that finish, or the shading jumps.
+                        val wait = if (backdrop && feature && view.getTag(R.id.pov_backdrop_key) == key) backdropFadeEnds - android.os.SystemClock.uptimeMillis() else 0L
+                        if (wait > 0) view.postDelayed(sharp, wait) else sharp.run()
+                    } }
                     else if (loaded != null) runOnUiThread { if (wanted()) loaded(false) }
                 } catch (_: Exception) {
                     /* The title remains usable when artwork is unavailable. */
@@ -19276,7 +19570,7 @@ class MainActivity : Activity() {
         typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL); includeFontPadding = false
     }
     private fun button(label: String, action: () -> Unit): TextView = text(label, 13, ink, true).apply {
-        gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(5), dp(14), dp(5)); background = rounded(panel, CHIP_RADIUS)
+        gravity = Gravity.CENTER; setPadding(dp(14), dp(5), dp(14), dp(5)); background = rounded(panel, CHIP_RADIUS)
         isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true; contentDescription = label; tag = "action:$label"
         if (flix) {
             // Translucent until focused, then solid white with dark text.

@@ -211,7 +211,7 @@
     <string name="t_cd_video_timeline">Tijdlijn van de video</string>
     <string name="t_change">Wijzigen</string>
     <string name="t_change_login">Login wijzigen</string>
-    <string name="t_change_ok_save_back_cancel">"▲ ▼  wijzigen      OK  opslaan      Terug  annuleren"</string>
+    <string name="t_change_ok_save_back_cancel">"◀ ▶  wijzigen      OK  opslaan      Terug  annuleren"</string>
     <string name="t_change_password">Wachtwoord wijzigen</string>
     <string name="t_change_the_address_to_your_own">Wijzig het adres naar dat van je eigen server en voer daarna de API-sleutel in.</string>
     <string name="t_change_the_streamnzb_admin_password_in">Wijzig eerst het beheerderswachtwoord van StreamNZB in het dashboard en log daarna hier in.</string>
@@ -1274,7 +1274,7 @@
     <string name="t_take_a_screenshot_or_write_it">Maak een screenshot of schrijf hem op, en bewaar hem op een veilige plek.</string>
     <string name="t_talk">Talkshow</string>
     <string name="t_tap_anywhere">tik ergens</string>
-    <string name="t_tap_or_to_change">Tik op ▲ of ▼ om te wijzigen</string>
+    <string name="t_tap_or_to_change">Sleep de schuif of tik op − en +</string>
     <string name="t_tap_the_address_the_code_is_copied">Tik op het adres: de code wordt voor je gekopieerd, plak hem gewoon op de pagina.</string>
     <string name="t_tap_to_return_hold_for_options">Tik om terug te gaan · Houd ingedrukt voor opties</string>
     <string name="t_tap_turns_x_on_or_off">Tikken zet %1$s aan of uit · Houd ingedrukt voor Bewerken, Testen, Verwijderen</string>

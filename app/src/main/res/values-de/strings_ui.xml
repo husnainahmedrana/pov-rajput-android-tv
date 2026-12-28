@@ -211,7 +211,7 @@
     <string name="t_cd_video_timeline">Video-Zeitleiste</string>
     <string name="t_change">Ändern</string>
     <string name="t_change_login">Anmeldung ändern</string>
-    <string name="t_change_ok_save_back_cancel">"▲ ▼  ändern      OK  speichern      Zurück  abbrechen"</string>
+    <string name="t_change_ok_save_back_cancel">"◀ ▶  ändern      OK  speichern      Zurück  abbrechen"</string>
     <string name="t_change_password">Passwort ändern</string>
     <string name="t_change_the_address_to_your_own">Ändere die Adresse auf deinen eigenen Server und gib dann dessen API-Schlüssel ein.</string>
     <string name="t_change_the_streamnzb_admin_password_in">Ändere zuerst das StreamNZB-Admin-Passwort im Dashboard und melde dich dann hier an.</string>
@@ -1274,7 +1274,7 @@
     <string name="t_take_a_screenshot_or_write_it">Mach einen Screenshot oder schreib ihn auf und bewahre ihn sicher auf.</string>
     <string name="t_talk">Talkshow</string>
     <string name="t_tap_anywhere">tippe irgendwo</string>
-    <string name="t_tap_or_to_change">Tippe ▲ oder ▼ zum Ändern</string>
+    <string name="t_tap_or_to_change">Zieh den Regler oder tippe auf − und +</string>
     <string name="t_tap_the_address_the_code_is_copied">Tippe auf die Adresse: Der Code wird für dich kopiert, du musst ihn nur auf der Seite einfügen.</string>
     <string name="t_tap_to_return_hold_for_options">Tippen zum Zurückkehren · Halten für Optionen</string>
     <string name="t_tap_turns_x_on_or_off">Tippen schaltet %1$s ein oder aus · Gedrückt halten für Bearbeiten, Testen, Entfernen</string>

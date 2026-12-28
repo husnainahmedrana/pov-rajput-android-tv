@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pf_intro">Escanéalo con la cámara del móvil y escribe o pega allí el usuario o la clave. Se cifra en el móvil solo para esta TV.</string>
+    <string name="pf_qr">Código QR de la página para el móvil</string>
+    <string name="pf_intro_text">Escanéalo con la cámara del móvil y escribe o di allí qué quieres ver.</string>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="air_tag">IA</string>
+    <string name="air_group">Rangées IA</string>
+    <string name="air_create">Créer une rangée avec l’IA</string>
+    <string name="air_create_detail">Décrivez ce que vous voulez, regardez les titres, puis ajoutez-les à l’accueil.</string>
+    <string name="air_add">Ajouter comme rangée d’accueil</string>
+    <string name="air_on_home">✓ Rangée d’accueil</string>
+    <string name="air_added">%1$s est maintenant sur l’accueil</string>
+    <string name="air_name">Nom de la rangée</string>
+    <string name="air_find_more">Trouver plus</string>
+    <string name="air_refresh">Actualiser</string>
+    <string name="air_refresh_confirm">Redemander à l’IA et remplacer tous les titres de %1$s ?</string>
+    <string name="air_found">Nouveaux titres ajoutés : %1$d</string>
+    <string name="air_full">Une rangée contient jusqu’à %1$d titres. Retirez-en ou actualisez-la.</string>
+    <string name="air_full_all">Les rangées IA contiennent jusqu’à %1$d titres au total. Supprimez d’abord une rangée.</string>
+    <string name="air_rename">Renommer</string>
+    <string name="air_remove">Retirer de cette rangée</string>
+    <string name="air_delete_confirm">Supprimer %1$s de l’accueil ?</string>
+    <string name="air_sort_best">Meilleurs résultats d’abord</string>
+    <string name="air_sub">Titres : %1$d · %2$s</string>
+    <string name="air_empty">Cette rangée est vide. Choisissez Trouver plus.</string>
+</resources>

@@ -10,4 +10,12 @@ internal object MpvHwdec {
     const val COPY_ONLY = "mediacodec-copy"
 
     fun choice(tv: Boolean, sdk: Int): String = if (tv && sdk < 35) DIRECT_FIRST else COPY_ONLY
+
+    /**
+     * The mode once the video's size is known. Some TVs decode a small video into a much larger buffer, and the direct
+     * path draws all of it: a tiny picture on a green screen (an old 480p anime, 2026-12-28). Copying takes only the
+     * picture itself, and up to 1080p it costs little; larger videos keep [choice].
+     */
+    fun forSize(tv: Boolean, sdk: Int, width: Int, height: Int): String =
+        if (width in 1..1920 && height in 1..1088) COPY_ONLY else choice(tv, sdk)
 }

@@ -211,7 +211,7 @@
     <string name="t_cd_video_timeline">Barre de progression de la vidéo</string>
     <string name="t_change">Modifier</string>
     <string name="t_change_login">Modifier l\'identifiant</string>
-    <string name="t_change_ok_save_back_cancel">"▲ ▼  modifier      OK  enregistrer      Retour  annuler"</string>
+    <string name="t_change_ok_save_back_cancel">"◀ ▶  modifier      OK  enregistrer      Retour  annuler"</string>
     <string name="t_change_password">Changer le mot de passe</string>
     <string name="t_change_the_address_to_your_own">Remplacez l\'adresse par celle de votre serveur, puis saisissez sa clé API.</string>
     <string name="t_change_the_streamnzb_admin_password_in">Changez d\'abord le mot de passe admin de StreamNZB dans son tableau de bord, puis connectez-vous ici.</string>
@@ -1274,7 +1274,7 @@
     <string name="t_take_a_screenshot_or_write_it">Faites une capture ou notez-la, et gardez-la en lieu sûr.</string>
     <string name="t_talk">Talk-show</string>
     <string name="t_tap_anywhere">touchez n\'importe où</string>
-    <string name="t_tap_or_to_change">Touchez ▲ ou ▼ pour modifier</string>
+    <string name="t_tap_or_to_change">Faites glisser le curseur ou touchez − et +</string>
     <string name="t_tap_the_address_the_code_is_copied">Touchez l\'adresse : le code est copié pour vous, il suffit de le coller sur la page.</string>
     <string name="t_tap_to_return_hold_for_options">Touchez pour revenir · Appui long pour les options</string>
     <string name="t_tap_turns_x_on_or_off">Touchez pour activer ou désactiver %1$s · Appui long pour Modifier, Tester, Retirer</string>

@@ -19,6 +19,15 @@ class BuiltInSeekPreviewsTest {
         assertEquals(0L, BuiltInSeekPreviews.slotOf(-5))
     }
 
+    @Test fun racingAlongAsksForWhereTheViewerIsHeading() {
+        // Four minutes of film a second: pictures 5 (the most), 10 and 2.5 minutes ahead, on whole minutes.
+        assertEquals(listOf(900_000L, 1_200_000L, 780_000L), BuiltInSeekPreviews.ahead(600_000, 240_000f, 7_200_000))
+        // Slowly, and back past the start.
+        assertEquals(listOf(0L), BuiltInSeekPreviews.ahead(20_000, -10_000f, 7_200_000))
+        assertTrue(BuiltInSeekPreviews.ahead(7_190_000, 240_000f, 7_200_000).isEmpty())
+        assertTrue(SeekFilmStrip.quick(50)); assertFalse(SeekFilmStrip.quick(400))
+    }
+
     @Test fun theColoursOfEachKindOfVideo() {
         val five = VideoKind.of("video/dolby-vision", "dvhe.05.06", null, null, null)
         assertEquals("hevc", five.codec); assertEquals(VideoKind.DOLBY_5, five.light)

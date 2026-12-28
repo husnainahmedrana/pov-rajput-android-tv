@@ -349,6 +349,14 @@ internal class AccountDialogs(
         L10n.tr(R.string.tc_scan_this_with_your_phones_camera_then_paste, "Scan this with your phone's camera, then paste the video or RAR link there. For a RAR in parts, paste all the links. They are encrypted on the phone for this TV only."),
         L10n.tr(R.string.tc_qr_code_for_the_phone_hoster_link_page, "QR code for the phone hoster link page"), "hoster") { json -> filled(json.optString("links")) }
 
+    /**
+     * A Usenet login, indexer key or Torznab address typed on the phone for the form open on the TV. [mode] is the phone
+     * page's form ("news", "indexer", "torznab", "text" for an AI search); [filled] gets only the boxes that were filled in there.
+     */
+    fun phoneForm(mode: String, filled: (Map<String, String>) -> Unit) = phoneDialog(activity.getString(R.string.t_use_your_phone),
+        activity.getString(if (mode == "text") R.string.pf_intro_text else R.string.pf_intro), activity.getString(R.string.pf_qr), mode) { json ->
+        filled(json.keys().asSequence().associateWith { json.optString(it).trim() }.filterValues { it.isNotEmpty() }) }
+
     private fun phoneDialog(title: String, intro: String, description: String, mode: String, received: (org.json.JSONObject) -> Unit) {
         if (!alive()) return
         val link = account.PhoneLink()

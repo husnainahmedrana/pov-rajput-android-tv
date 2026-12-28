@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pf_intro">Inquadralo con la fotocamera del telefono, poi scrivi o incolla lì l’accesso o la chiave. Viene cifrato sul telefono solo per questa TV.</string>
+    <string name="pf_qr">Codice QR della pagina per il telefono</string>
+    <string name="pf_intro_text">Inquadralo con la fotocamera del telefono, poi scrivi o di’ lì cosa vuoi guardare.</string>
+</resources>

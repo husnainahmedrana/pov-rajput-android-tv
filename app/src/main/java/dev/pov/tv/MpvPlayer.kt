@@ -273,11 +273,17 @@ internal class MpvPlayer(
             set("sub-border-style", "background-box")
             set("sub-back-color", color((style.backgroundColor and 0x00FFFFFF) or ((opacity * 255 / 100) shl 24)))
         } else set("sub-border-style", "outline-and-shadow")
-        val position = style.positionPercent
-        if (position >= 0) { set("sub-pos", (100 - position).toString()); set("sub-margin-y", "0") }
-        else { set("sub-pos", "100"); set("sub-margin-y", "22") }
+        placeSubtitles()
         // Styled (ASS) subtitles take the viewer's look too, keeping their own placement, as the main player does.
         set("sub-ass-override", "yes")
+    }
+
+    /** The viewer's subtitle height, or higher while the controls cover it. */
+    fun placeSubtitles() {
+        val position = SubtitlePreferences(app).positionPercent
+        val top = (SubtitlePreferences.limit * 100).toInt()
+        val (place, margin) = if (position >= 0) minOf(100 - position, top) to 0 else if (top < 100) top to 0 else 100 to 22
+        mpv.setPropertyString("sub-pos", place.toString()); mpv.setPropertyString("sub-margin-y", margin.toString())
     }
 
     /** The chosen font's family for mpv; its files are copied once from the app's assets to a folder mpv reads. */
@@ -365,11 +371,20 @@ internal class MpvPlayer(
         mpv.setOptionString("demuxer-max-back-bytes", ((96 - aheadMiB) * 1024 * 1024).toString())
         val uri = item?.localConfiguration?.uri?.toString() ?: return
         val startMs = opening.beginLoad()
+        setHwdec(MpvHwdec.choice(DeviceLayout.tv, android.os.Build.VERSION.SDK_INT))
         mpv.setOptionString("start", if (startMs > 0) String.format(Locale.US, "+%.3f", startMs / 1000.0) else "none")
         playbackSpeed.applyOnLoad()
         mpv.setPropertyBoolean("pause", !playWhenReady)
         mpv.command("loadfile", uri, "replace")
     }
+
+    /** The shared engine keeps it from video to video. Set while a file plays, mpv opens its decoder again. */
+    private fun setHwdec(mode: String) {
+        if (mode == hwdec) return
+        hwdec = mode
+        mpv.setPropertyString("hwdec", mode)
+    }
+    private var hwdec = ""
 
     private fun addSubtitles() {
         val configs = item?.localConfiguration?.subtitleConfigurations ?: return
@@ -449,7 +464,11 @@ internal class MpvPlayer(
         holder?.removeCallback(surfaceCallback)
         holder = next
         next.addCallback(surfaceCallback)
-        next.surface?.takeIf { it.isValid }?.let(::attach)
+        next.surface?.takeIf { it.isValid }?.let { ready ->
+            // A surface already on screen reports no change, and the shared engine would draw at the last video's size.
+            next.surfaceFrame.takeIf { !it.isEmpty }?.let { mpv.setPropertyString("android-surface-size", "${it.width()}x${it.height()}") }
+            attach(ready)
+        }
     }
 
     private fun attach(next: Surface) {
@@ -490,6 +509,12 @@ internal class MpvPlayer(
     private fun refreshTracks() {
         val count = mpv.getPropertyInt("track-list/count") ?: 0
         val groups = ArrayList<Tracks.Group>()
+        // Chapters travel with the first track, as ExoPlayer's do.
+        var chapters = (0 until (mpv.getPropertyInt("chapter-list/count") ?: 0)).mapNotNull { index ->
+            val at = mpv.getPropertyDouble("chapter-list/$index/time") ?: return@mapNotNull null
+            androidx.media3.extractor.metadata.Chapter.Builder().setStartTimeMs((at * 1000).toLong().coerceAtLeast(0))
+                .setTitle(mpv.getPropertyString("chapter-list/$index/title")?.takeIf(String::isNotBlank)?.let { androidx.media3.common.Label(null, it) }).build()
+        }.takeIf { it.isNotEmpty() }?.let { androidx.media3.common.Metadata(it) }
         mpvTracks.clear()
         for (index in 0 until count) {
             val type = mpv.getPropertyString("track-list/$index/type") ?: continue
@@ -503,11 +528,16 @@ internal class MpvPlayer(
                 .apply {
                     if (type == "audio") mpv.getPropertyInt("track-list/$index/demux-channel-count")?.takeIf { it > 0 }?.let(::setChannelCount)
                     if (type == "video") {
-                        mpv.getPropertyInt("track-list/$index/demux-w")?.let(::setWidth)
-                        mpv.getPropertyInt("track-list/$index/demux-h")?.let(::setHeight)
+                        val w = mpv.getPropertyInt("track-list/$index/demux-w") ?: 0
+                        val h = mpv.getPropertyInt("track-list/$index/demux-h") ?: 0
+                        if (w > 0) setWidth(w)
+                        if (h > 0) setHeight(h)
+                        if (loaded && mpv.getPropertyBoolean("track-list/$index/selected") == true)
+                            setHwdec(MpvHwdec.forSize(DeviceLayout.tv, android.os.Build.VERSION.SDK_INT, w, h))
                     }
                     if (mpv.getPropertyBoolean("track-list/$index/default") == true) setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                     if (mpv.getPropertyBoolean("track-list/$index/forced") == true) setSelectionFlags(C.SELECTION_FLAG_FORCED)
+                    chapters?.let(::setMetadata); chapters = null
                 }.build()
             val group = TrackGroup("mpv-$type-$id", format)
             mpvTracks[group] = type to id

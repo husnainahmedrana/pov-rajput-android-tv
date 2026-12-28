@@ -520,7 +520,9 @@ object InAppPlaybackSession {
         PlaybackSpeed.reset()
         // Debrid and direct files keep their opening bytes; Usenet has its own memory budget, and live channels never
         // re-read the same bytes, so nothing is kept for either.
-        StartBytes.reset(if (liveStream || quality > 0 || dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url)
+        StartBytes.reset(if (liveStream || quality > 0 || dev.pov.tv.data.UsenetLinks.isNzb(playing)) "" else routed.url,
+            // A second connection beside the film's own: debrid services take it, some other servers allow only one.
+            parking = !routed.proxied && !easynewsSingle && debridService in dev.pov.tv.data.DebridServices.IDS && PlaybackConnections.count(application!!) > 1)
         // A debrid file's end (its seek index) is fetched while its start opens; other servers may allow one connection only.
         TailAhead.begin(RarSlice.last(routed.url).takeIf { !liveStream && quality == 0 && !routed.proxied && debridService in dev.pov.tv.data.DebridServices.IDS &&
             !dev.pov.tv.data.UsenetLinks.isNzb(playing) && PlaybackConnections.count(application!!) > 1 }, routed.headers)
@@ -834,6 +836,18 @@ object InAppPlaybackSession {
         (player as? MpvPlayer)?.applySubtitleStyle()
     }
 
+    /** Subtitles stay above [limit] (a fraction of the picture's height; 1 = no limit), while the controls cover what is below. */
+    fun keepSubtitlesAbove(limit: Float) {
+        if (SubtitlePreferences.limit == limit) return
+        SubtitlePreferences.limit = limit
+        val exo = player ?: return
+        (exo as? MpvPlayer)?.let { it.placeSubtitles(); return }
+        targetView?.get()?.let { target ->
+            val cues = if (overlay.active != null) overlayShown.orEmpty() else exo.currentCues.cues
+            target.subtitleView?.setCues(SubtitlePreferences(target.context).positionedCues(cues))
+        }
+    }
+
     fun attachPlayerView(view: PlayerView) {
         SubtitlePreferences(view.context).applyTo(view)
         val exo = player ?: run { view.player = null; return }
@@ -957,6 +971,7 @@ object InAppPlaybackSession {
         // mpv's reads end at once when its loopback server closes first (Stop no longer waits on a news server).
         mpvServer?.close(); mpvServer = null
         exo?.release(); player = null
+        StartBytes.letGo()
         usingMpv = false
         UsenetSessions.close()
         // The player closed: the torrent added for the converted video goes (a restart decides for itself).

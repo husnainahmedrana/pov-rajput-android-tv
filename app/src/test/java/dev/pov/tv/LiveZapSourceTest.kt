@@ -121,7 +121,7 @@ class LiveZapSourceTest {
         val link = SourceItem(title = "link", provider = identity.title, directUrl = "", detail = "")
         ReflectionHelpers.callInstanceMethod<Unit>(activity, "resolve",
             from(SourceItem::class.java, link), from(PlaybackIdentity::class.java, identity),
-            from(String::class.java, null), from(Boolean::class.javaPrimitiveType, true), from(Int::class.javaPrimitiveType, 0))
+            from(String::class.java, null), from(Boolean::class.javaPrimitiveType, true), from(Int::class.javaPrimitiveType, 0), from(Boolean::class.javaPrimitiveType, false))
     }
 
     /** Channel Down in the player: the name it shows at once for the channel stepped to. */

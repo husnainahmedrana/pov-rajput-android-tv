@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pf_intro">Escaneie com a câmera do celular e digite ou cole lá o login ou a chave. Tudo é criptografado no celular somente para esta TV.</string>
+    <string name="pf_qr">QR code da página para o celular</string>
+    <string name="pf_intro_text">Escaneie com a câmera do celular e escreva ou diga lá o que você quer assistir.</string>
+</resources>

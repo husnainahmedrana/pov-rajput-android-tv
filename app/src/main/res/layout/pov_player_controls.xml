@@ -123,6 +123,8 @@
                 android:drawableStart="@drawable/pov_ic_screen" android:nextFocusUp="@id/exo_progress" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_browse" style="@style/POVPlayerAction" android:text="@string/t_browse"
                 android:drawableStart="@drawable/pov_ic_browse" android:nextFocusUp="@id/exo_progress" />
+            <dev.pov.tv.PlayerActionButton android:id="@+id/pov_chapters" style="@style/POVPlayerAction" android:text="@string/ch_chapters"
+                android:drawableStart="@drawable/pov_ic_chapters" android:nextFocusUp="@id/exo_progress" android:visibility="gone" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_info" style="@style/POVPlayerAction" android:text="@string/t_info"
                 android:drawableStart="@drawable/pov_ic_info" android:nextFocusUp="@id/exo_progress" android:visibility="gone" />
             <dev.pov.tv.PlayerActionButton android:id="@+id/pov_episodes" style="@style/POVPlayerAction" android:text="@string/t_episodes"

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ch_chapters">Chapitres</string>
+    <string name="ch_chapter_x">Chapitre %1$d</string>
+    <string name="ch_playing">En cours</string>
+</resources>

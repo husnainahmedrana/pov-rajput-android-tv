@@ -13,4 +13,11 @@ class MpvHwdecTest {
         assertEquals(MpvHwdec.DIRECT_FIRST, MpvHwdec.choice(tv = true, sdk = 34))
         assertEquals(MpvHwdec.COPY_ONLY, MpvHwdec.choice(tv = true, sdk = 35))
     }
+
+    @Test fun smallVideosAreCopiedOnTvsToo() {
+        assertEquals(MpvHwdec.COPY_ONLY, MpvHwdec.forSize(tv = true, sdk = 30, width = 640, height = 480))
+        assertEquals(MpvHwdec.COPY_ONLY, MpvHwdec.forSize(tv = true, sdk = 30, width = 1920, height = 1088))
+        assertEquals(MpvHwdec.DIRECT_FIRST, MpvHwdec.forSize(tv = true, sdk = 30, width = 3840, height = 1600))
+        assertEquals(MpvHwdec.DIRECT_FIRST, MpvHwdec.forSize(tv = true, sdk = 30, width = 0, height = 0))
+    }
 }

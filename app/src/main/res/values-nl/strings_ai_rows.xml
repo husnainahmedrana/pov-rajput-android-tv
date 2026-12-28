@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="air_tag">AI</string>
+    <string name="air_group">AI-rijen</string>
+    <string name="air_create">Rij maken met AI</string>
+    <string name="air_create_detail">Beschrijf wat je wilt, bekijk de titels en zet ze op Home.</string>
+    <string name="air_add">Als rij op Home zetten</string>
+    <string name="air_on_home">✓ Rij op Home</string>
+    <string name="air_added">%1$s staat nu op Home</string>
+    <string name="air_name">Naam van de rij</string>
+    <string name="air_find_more">Meer zoeken</string>
+    <string name="air_refresh">Vernieuwen</string>
+    <string name="air_refresh_confirm">De AI opnieuw vragen en alle titels in %1$s vervangen?</string>
+    <string name="air_found">Nieuwe titels toegevoegd: %1$d</string>
+    <string name="air_full">Een rij bevat maximaal %1$d titels. Verwijder er enkele of gebruik Vernieuwen.</string>
+    <string name="air_full_all">AI-rijen bevatten samen maximaal %1$d titels. Wis eerst een rij.</string>
+    <string name="air_rename">Naam wijzigen</string>
+    <string name="air_remove">Uit deze rij verwijderen</string>
+    <string name="air_delete_confirm">%1$s van Home wissen?</string>
+    <string name="air_sort_best">Beste resultaten eerst</string>
+    <string name="air_sub">Titels: %1$d · %2$s</string>
+    <string name="air_empty">Deze rij heeft geen titels. Kies Meer zoeken.</string>
+</resources>

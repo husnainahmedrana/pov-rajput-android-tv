@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ch_chapters">Hoofdstukken</string>
+    <string name="ch_chapter_x">Hoofdstuk %1$d</string>
+    <string name="ch_playing">Speelt nu</string>
+</resources>

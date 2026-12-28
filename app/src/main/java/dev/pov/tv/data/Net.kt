@@ -27,6 +27,7 @@ class ApiException(
 object Net {
     /** [ApiException.errorKey] when the service took too long to answer. */
     const val TIMED_OUT = "TIMED_OUT"
+    private const val READ_WAIT_MS = 25_000
 
     fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
@@ -45,10 +46,10 @@ object Net {
 
     fun json(
         url: String, method: String = "GET", headers: Map<String, String> = emptyMap(),
-        body: JSONObject? = null
+        body: JSONObject? = null, /** How long the service may take before it answers. */ waitMs: Int = READ_WAIT_MS
     ): JSONObject {
         if (method == "GET" && body == null) localAddon?.invoke(url)?.let { return it }
-        return parseObject(raw(url, method, headers, body))
+        return parseObject(request(url, method, headers, body?.toString()?.toByteArray(Charsets.UTF_8), "application/json; charset=utf-8", waitMs = waitMs))
     }
 
     /** Public Cinemeta metadata only: there is no API for supplying headers, tokens, or a body. */
@@ -116,11 +117,11 @@ object Net {
 
     private fun request(
         address: String, method: String, headers: Map<String, String>, bytes: ByteArray?, contentType: String,
-        publicMetadata: Boolean = false, redirectsLeft: Int = 5, relayed: Boolean = false
+        publicMetadata: Boolean = false, redirectsLeft: Int = 5, relayed: Boolean = false, waitMs: Int = READ_WAIT_MS
     ): String {
         paginationNext.set(null)
         val routed = if (publicMetadata || relayed) null else apiRoute?.invoke(address, headers, contentType.takeIf { bytes != null })
-        if (routed != null) return request(routed.first, method, routed.second, bytes, contentType, redirectsLeft = 0, relayed = true)
+        if (routed != null) return request(routed.first, method, routed.second, bytes, contentType, redirectsLeft = 0, relayed = true, waitMs = waitMs)
         val target = try { URL(address) } catch (_: Exception) {
             throw ApiException(0, L10n.tr(R.string.t_the_service_address_is_invalid, "The service address is invalid."))
         }
@@ -138,7 +139,7 @@ object Net {
             connection = target.openConnection() as HttpURLConnection
             cutting.get()?.add(connection)
             connection.connectTimeout = 15_000
-            connection.readTimeout = 25_000
+            connection.readTimeout = waitMs
             // Do not forward authorization or a token query to an unexpected redirect target.
             connection.instanceFollowRedirects = false
             // Account and catalog answers always come fresh; only artwork uses the disk cache.

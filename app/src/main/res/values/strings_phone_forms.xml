@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pf_intro">Scan this with your phone\'s camera, then type or paste the login or key there. It is encrypted on the phone for this TV only.</string>
+    <string name="pf_qr">QR code for the phone page</string>
+    <string name="pf_intro_text">Scan this with your phone\'s camera, then type or say there what you want to watch.</string>
+</resources>

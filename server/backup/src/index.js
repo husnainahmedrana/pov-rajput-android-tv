@@ -376,7 +376,7 @@ async function createLink(request, env) {
   const body = await readBody(request).catch(() => ({}));
   const id = randomToken(16);
   const tvkey = String(body.key || "");
-  const mode = ["", "addon", "vpn", "hoster"].includes(body.mode) ? body.mode : "";
+  const mode = ["", "addon", "vpn", "hoster", "news", "indexer", "torznab", "text"].includes(body.mode) ? body.mode : "";
   if (!/^[A-Za-z0-9_-]{86,88}$/.test(tvkey)) {
     await env.DB.prepare("INSERT INTO links (id, payload, expires) VALUES (?, '', ?)").bind(id, Date.now() + LINK_TTL).run();
     return json({ id, expires_in: LINK_TTL / 1000 });
@@ -652,6 +652,7 @@ button:disabled{opacity:.5}
 <label for="c">Or paste it</label><textarea id="c" rows="9" maxlength="16000" placeholder="[Interface]&#10;PrivateKey = …&#10;&#10;[Peer]&#10;…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
 <div class="hint">Get it from your VPN's website (WireGuard, manual setup). Make a separate config for each device.</div>
 </div>
+<div id="fields" hidden></div>
 <div id="check" hidden class="hint" style="font-size:15px;color:#ddd;margin-top:18px">Your TV should show the check number <b id="cn" style="font-size:20px;letter-spacing:2px"></b>. If it doesn't, don't send: close this page and make a new code on the TV.</div>
 <button id="b" type="submit">Send to TV</button>
 </form>
@@ -698,6 +699,33 @@ if (addonMode) {
   document.getElementById("addon").hidden = false;
   document.getElementById("u").required = true;
 }
+// ?m=news, indexer, torznab or text (what to search for): a login or key for the TV's open form. Boxes left empty keep what the TV shows.
+const FORMS = {
+  news: { title: "Usenet provider for your TV", fields: [
+    ["user", "Username"], ["password", "Password"],
+    ["host", "Server address (optional)", "news.example.com"], ["port", "Port (optional)", "563", "numeric"], ["connections", "Connections (optional)", "20", "numeric"]] },
+  indexer: { title: "Usenet indexer for your TV", fields: [
+    ["key", "API key"], ["url", "API address (optional)", "https://api.example.com", "url"], ["name", "Name (optional)"]] },
+  torznab: { title: "Torznab indexer for your TV", fields: [
+    ["url", "Address", "https://…", "url"], ["key", "API key"], ["name", "Name (optional)"]] },
+  text: { title: "Search on your TV", intro: "Describe what you want to watch. You can use your keyboard's microphone.", fields: [
+    ["text", "What do you want to watch?", "90s heist films like Heat"]] },
+};
+const form = Object.hasOwn(FORMS, mode || "") ? FORMS[mode] : null;
+if (form) {
+  document.title = form.title;
+  document.getElementById("h").textContent = form.title;
+  document.getElementById("i").textContent = form.intro || "Boxes you leave empty stay as they are on the TV. It is encrypted on this phone for your TV only.";
+  document.getElementById("signin").remove();
+  const box = document.getElementById("fields"); box.hidden = false;
+  for (const [name, label, placeholder, keys] of form.fields) {
+    const caption = document.createElement("label"); caption.htmlFor = "x-" + name; caption.textContent = label;
+    const input = document.createElement("input"); input.id = "x-" + name; input.maxLength = 2000; input.placeholder = placeholder || "";
+    if (keys) input.inputMode = keys;
+    for (const [key, value] of [["autocomplete", "off"], ["autocapitalize", "off"], ["autocorrect", "off"], ["spellcheck", "false"]]) input.setAttribute(key, value);
+    box.append(caption, input);
+  }
+}
 // Opened from a typed code (/go): show the check number the TV also shows.
 if (new URLSearchParams(location.search).get("via") === "code" && crypto.subtle && tvKey) {
   crypto.subtle.digest("SHA-256", unb64u(tvKey)).then((h) => {
@@ -730,6 +758,10 @@ document.getElementById("f").addEventListener("submit", async (event) => {
       const link = document.getElementById("u").value.trim();
       if (!/^(https?|stremio):\\/\\/\\S+$/i.test(link)) throw new Error("Paste a link that starts with https:// or stremio://");
       message = { url: link, name: document.getElementById("n").value.trim() };
+    } else if (form) {
+      message = {};
+      for (const [name] of form.fields) { const value = document.getElementById("x-" + name).value.trim(); if (value) message[name] = value; }
+      if (!Object.keys(message).length) throw new Error("Fill in at least one box.");
     } else message = { email: document.getElementById("e").value.trim(), password: document.getElementById("p").value };
     const plain = new TextEncoder().encode(JSON.stringify(message));
     const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(id) }, key, plain);
@@ -738,7 +770,8 @@ document.getElementById("f").addEventListener("submit", async (event) => {
       body: JSON.stringify({ payload: b64u(pub) + "." + b64u(iv) + "." + b64u(sealed) }) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Could not reach the TV.");
-    if (!addonMode && !vpnMode && !hosterMode) document.getElementById("p").value = "";
+    if (form) for (const input of document.querySelectorAll("#fields input")) input.value = "";
+    else if (!addonMode && !vpnMode && !hosterMode) document.getElementById("p").value = "";
     if (vpnMode) document.getElementById("c").value = "";
     say("Sent. Look at your TV.", "ok");
   } catch (error) { say(error.message || String(error), "bad"); button.disabled = false; }

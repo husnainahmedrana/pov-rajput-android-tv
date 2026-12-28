@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="air_tag">IA</string>
+    <string name="air_group">Fileiras com IA</string>
+    <string name="air_create">Criar uma fileira com IA</string>
+    <string name="air_create_detail">Descreva o que você quer, veja os títulos e adicione-os ao Início.</string>
+    <string name="air_add">Adicionar como fileira do Início</string>
+    <string name="air_on_home">✓ Fileira do Início</string>
+    <string name="air_added">%1$s agora está no Início</string>
+    <string name="air_name">Nome da fileira</string>
+    <string name="air_find_more">Encontrar mais</string>
+    <string name="air_refresh">Atualizar</string>
+    <string name="air_refresh_confirm">Perguntar de novo à IA e substituir todos os títulos de %1$s?</string>
+    <string name="air_found">Novos títulos adicionados: %1$d</string>
+    <string name="air_full">Uma fileira comporta até %1$d títulos. Remova alguns ou use Atualizar.</string>
+    <string name="air_full_all">As fileiras com IA comportam até %1$d títulos no total. Exclua uma fileira primeiro.</string>
+    <string name="air_rename">Renomear</string>
+    <string name="air_remove">Remover desta fileira</string>
+    <string name="air_delete_confirm">Excluir %1$s do Início?</string>
+    <string name="air_sort_best">Melhores resultados primeiro</string>
+    <string name="air_sub">Títulos: %1$d · %2$s</string>
+    <string name="air_empty">Esta fileira não tem títulos. Escolha Encontrar mais.</string>
+</resources>

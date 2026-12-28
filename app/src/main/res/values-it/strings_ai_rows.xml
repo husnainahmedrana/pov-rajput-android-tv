@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="air_tag">IA</string>
+    <string name="air_group">Righe IA</string>
+    <string name="air_create">Crea una riga con l’IA</string>
+    <string name="air_create_detail">Descrivi cosa vuoi, guarda i titoli e aggiungili alla Home.</string>
+    <string name="air_add">Aggiungi come riga della Home</string>
+    <string name="air_on_home">✓ Riga della Home</string>
+    <string name="air_added">%1$s è ora nella Home</string>
+    <string name="air_name">Nome della riga</string>
+    <string name="air_find_more">Trova altri</string>
+    <string name="air_refresh">Aggiorna</string>
+    <string name="air_refresh_confirm">Chiedere di nuovo all’IA e sostituire tutti i titoli di %1$s?</string>
+    <string name="air_found">Nuovi titoli aggiunti: %1$d</string>
+    <string name="air_full">Una riga contiene fino a %1$d titoli. Rimuovine alcuni o usa Aggiorna.</string>
+    <string name="air_full_all">Le righe IA contengono in tutto fino a %1$d titoli. Elimina prima una riga.</string>
+    <string name="air_rename">Rinomina</string>
+    <string name="air_remove">Rimuovi da questa riga</string>
+    <string name="air_delete_confirm">Eliminare %1$s dalla Home?</string>
+    <string name="air_sort_best">Più pertinenti prima</string>
+    <string name="air_sub">Titoli: %1$d · %2$s</string>
+    <string name="air_empty">Questa riga non ha titoli. Scegli Trova altri.</string>
+</resources>

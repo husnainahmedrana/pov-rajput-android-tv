@@ -12,8 +12,13 @@ import java.util.Locale
  * pick is matched by title and year against the catalog, and picks that match nothing are dropped.
  */
 class AiSearch(
-    private val post: (String, Map<String, String>, JSONObject) -> JSONObject = { url, headers, body -> Net.json(url, "POST", headers, body) }
+    private val pause: (Long) -> Unit = Thread::sleep,
+    // The whole list is written before the first byte comes: an ordinary answer takes 5–20 s, a slow one far longer.
+    private val post: (String, Map<String, String>, JSONObject) -> JSONObject = { url, headers, body -> Net.json(url, "POST", headers, body, waitMs = 90_000) },
 ) {
+    /** The AI answered, but with nothing usable; asked again it usually does better. */
+    private class Unreadable(message: String) : IllegalStateException(message)
+
     enum class Provider(val id: String, val label: String, val defaultModel: String, val models: List<String>) {
         GEMINI("gemini", "Gemini", "gemini-flash-latest", listOf("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest")),
         CLAUDE("claude", "Claude", "claude-opus-5-5", listOf("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")),
@@ -38,13 +43,38 @@ class AiSearch(
         require(asked.isNotEmpty())
         // "More results": the titles already on screen go along, so the AI names new ones instead of the same list.
         val words = if (shown.isEmpty()) asked else "$asked\n\nAlready shown, do not repeat any of these: " + shown.take(MAX_SHOWN).joinToString("; ")
-        val text = when (setup.provider) {
-            Provider.GEMINI -> gemini(setup, words)
-            Provider.CLAUDE -> claude(setup, words)
-            Provider.OPENAI -> openAi(OPENAI_URL, setup, words)
-            Provider.CUSTOM -> openAi(setup.address, setup, words)
+        val started = System.nanoTime()
+        fun seconds() = (System.nanoTime() - started) / 1_000_000_000
+        var tries = 0
+        while (true) {
+            tries++
+            // The log says what went wrong and how long it took, never the key or the viewer's words.
+            try {
+                val text = when (setup.provider) {
+                    Provider.GEMINI -> gemini(setup, words)
+                    Provider.CLAUDE -> claude(setup, words)
+                    Provider.OPENAI -> openAi(OPENAI_URL, setup, words)
+                    Provider.CUSTOM -> openAi(setup.address, setup, words)
+                }
+                return parse(text).also { android.util.Log.i(TAG, "${setup.provider.id}: ${it.size} titles after ${seconds()} s, try $tries") }
+            } catch (error: Exception) {
+                val wait = retryAfter(error, tries).takeIf { seconds() < GIVE_UP_SECONDS }
+                android.util.Log.w(TAG, "${setup.provider.id}: failed after ${seconds()} s, try $tries: " +
+                    (if (error is ApiException) "HTTP ${error.code} ${error.errorKey}" else error.javaClass.simpleName) + if (wait != null) ", asking again" else "")
+                pause(wait ?: throw error)
+            }
         }
-        return parse(text)
+    }
+
+    /** Milliseconds to wait before asking again; null when that wouldn't help (a wrong key, a declined search, a full wait). */
+    private fun retryAfter(error: Exception, tries: Int): Long? {
+        if (tries >= MAX_TRIES) return null
+        val worthIt = when (error) {
+            is Unreadable -> true
+            is ApiException -> error.code in BUSY && error.retryAfterSeconds <= 10 || error.code == 0 && error.errorKey != Net.TIMED_OUT
+            else -> false
+        }
+        return if (worthIt) maxOf(error.let { (it as? ApiException)?.retryAfterSeconds ?: 0 } * 1000L, tries * 1500L) else null
     }
 
     private fun gemini(setup: Setup, words: String): String {
@@ -55,8 +85,8 @@ class AiSearch(
         val answer = post("https://generativelanguage.googleapis.com/v1beta/models/${Net.encode(setup.model)}:generateContent",
             mapOf("x-goog-api-key" to setup.key), body)
         val parts = answer.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-            ?: throw IllegalStateException(answer.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotBlank() }
-                ?.let { "Gemini declined this search ($it)." } ?: "Gemini sent no answer.")
+            ?: throw answer.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotBlank() }
+                ?.let { IllegalStateException("Gemini declined this search ($it).") } ?: Unreadable("Gemini sent no answer.")
         return (0 until parts.length()).joinToString("") { parts.optJSONObject(it)?.optString("text").orEmpty() }
     }
 
@@ -81,7 +111,7 @@ class AiSearch(
         if (setup.model in FALLBACK_MODELS) { headers["anthropic-beta"] = "server-side-fallback-2026-07-01"; body.put("fallbacks", "default") }
         val answer = post("https://api.anthropic.com/v1/messages", headers, body)
         if (answer.optString("stop_reason") == "refusal") throw IllegalStateException("Claude declined this search. Try other words.")
-        val content = answer.optJSONArray("content") ?: throw IllegalStateException("Claude sent no answer.")
+        val content = answer.optJSONArray("content") ?: throw Unreadable("Claude sent no answer.")
         return (0 until content.length()).mapNotNull { content.optJSONObject(it)?.takeIf { block -> block.optString("type") == "text" }?.optString("text") }
             .joinToString("")
     }
@@ -94,9 +124,10 @@ class AiSearch(
                 .put(JSONObject().put("role", "user").put("content", words)))
             // json_object (not json_schema) because most OpenAI-compatible servers (OpenRouter, Groq, Ollama…) take it.
             .put("response_format", JSONObject().put("type", "json_object"))
-        val answer = post(chatAddress(address), if (setup.key.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer ${setup.key}"), body)
+        val headers = if (setup.key.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer ${setup.key}")
+        val answer = post(chatAddress(address), headers, body)
         return answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-            ?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("The AI sent no answer.")
+            ?.takeIf { it.isNotBlank() } ?: throw Unreadable("The AI sent no answer.")
     }
 
     companion object {
@@ -105,6 +136,11 @@ class AiSearch(
         const val MODEL_KEY = "ai.model"
         const val ADDRESS_KEY = "ai.address"
         const val MAX_QUERY = 300
+        private const val TAG = "PovAi"
+        private const val MAX_TRIES = 3
+        /** Past this the viewer has waited long enough: no new try. */
+        private const val GIVE_UP_SECONDS = 60
+        private val BUSY = setOf(429, 500, 502, 503, 504, 529)
         const val MAX_PICKS = 40
         const val MAX_SHOWN = 200
         const val OPENAI_URL = "https://api.openai.com/v1"
@@ -140,7 +176,7 @@ class AiSearch(
                 ?: cleaned.indexOf('{').takeIf { it >= 0 }?.let { start ->
                     runCatching { JSONObject(cleaned.substring(start, cleaned.lastIndexOf('}') + 1)).optJSONArray("titles") }.getOrNull()
                 }
-                ?: throw IllegalStateException("The AI's answer could not be read. Try again.")
+                ?: throw Unreadable("The AI's answer could not be read. Try again.")
             return (0 until array.length()).mapNotNull { index ->
                 val entry = array.optJSONObject(index) ?: return@mapNotNull null
                 val title = entry.optString("title").trim().takeIf { it.isNotEmpty() && it.length <= 200 } ?: return@mapNotNull null

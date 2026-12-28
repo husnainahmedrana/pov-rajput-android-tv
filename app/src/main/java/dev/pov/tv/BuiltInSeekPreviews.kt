@@ -42,6 +42,8 @@ internal object BuiltInSeekPreviews {
     internal const val SLOT_MS = 5_000L
     /** After this long without a wish the extra connections and the decoder are let go. */
     private const val IDLE_MS = 10_000L
+    /** A picture still not here after this long is fetched over another connection too; the first to arrive is used. */
+    private const val STUCK_MS = 4_000L
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private var job: Job? = null
@@ -78,9 +80,20 @@ internal object BuiltInSeekPreviews {
     /** The picture for [positionMs], or null when it isn't made yet. */
     fun picture(address: String, positionMs: Long): Bitmap? = job?.takeIf { it.address == address }?.picture(slotOf(positionMs))
 
-    /** The closest picture made so far within half a minute of [positionMs]. */
-    fun nearest(address: String, positionMs: Long): Bitmap? =
-        (0..6).firstNotNullOfOrNull { step -> picture(address, positionMs + step * SLOT_MS) ?: picture(address, positionMs - step * SLOT_MS) }
+    /**
+     * What to make while the viewer races along at [pace] (film milliseconds per second, negative going back): spots they
+     * will be at when the pictures are ready, on whole minutes so the same ones serve again.
+     */
+    internal fun ahead(positionMs: Long, pace: Float, lengthMs: Long): List<Long> {
+        val lead = reach(pace) * if (pace < 0) -1 else 1
+        return listOf(lead, lead * 2, lead / 2).map { (positionMs + it + 30_000).coerceAtLeast(0) / 60_000 * 60_000 }.filter { it < lengthMs }.distinct()
+    }
+    /** How far off a picture may be at that speed: about a second and a half of moving, one to five minutes. */
+    internal fun reach(pace: Float): Long = (kotlin.math.abs(pace) * 1.5f).toLong().coerceIn(60_000L, 300_000L)
+
+    /** The closest picture made so far within [rangeMs] (half a minute) of [positionMs]. */
+    fun nearest(address: String, positionMs: Long, rangeMs: Long = 30_000L): Bitmap? =
+        (0..(rangeMs / SLOT_MS).toInt()).firstNotNullOfOrNull { step -> picture(address, positionMs + step * SLOT_MS) ?: picture(address, positionMs - step * SLOT_MS) }
 
     /** Forgets everything (another video, or the player closed for good). */
     @Synchronized fun clear() { job?.stop(); job = null }
@@ -96,6 +109,9 @@ internal object BuiltInSeekPreviews {
         private var wantedAt = 0L
         private val busy = HashSet<Long>()
         private val failed = HashSet<Long>()
+        /** The spots being fetched and since when; those asked for twice. */
+        private val since = HashMap<Long, Long>()
+        private val twice = HashSet<Long>()
         private var readers = 0
         private var decoding = false
         private val fetched = ArrayDeque<Keyframe>()
@@ -142,9 +158,13 @@ internal object BuiltInSeekPreviews {
         private fun next(first: Boolean): Long? = synchronized(lock) {
             while (!stopped) {
                 // Never far ahead of the decoder: the viewer may have moved on by then.
-                if (fetched.size < 2) wanted.firstOrNull(::open)?.let { busy += it; return it }
+                if (fetched.size < 2) wanted.firstOrNull(::open)?.let { busy += it; since[it] = SystemClock.elapsedRealtime(); return it }
+                val now = SystemClock.elapsedRealtime()
+                wanted.firstOrNull { slot -> slot !in twice && since[slot]?.let { now - it > STUCK_MS } == true }?.let { slot ->
+                    twice += slot; DiagLog.i(TAG) { "$slot ms: slow, asked again" }; return slot
+                }
                 if (!first && resting()) return null
-                lock.wait(if (first) 0L else 1_000L)
+                lock.wait(if (first && since.isEmpty()) 0L else 1_000L)
             }
             null
         }
@@ -174,10 +194,14 @@ internal object BuiltInSeekPreviews {
                         val frame = try { file!!.keyframe(slot) } catch (error: Exception) {
                             if (stopped || ++broken >= 3) throw error
                             // The connection may have died of old age between two looks: one fresh start.
+                            DiagLog.i(TAG) { "$slot ms: opened again after ${SystemClock.elapsedRealtime() - at} ms (${error.javaClass.simpleName})" }
                             file?.release(); file = KeyframeVideo.open(sources, address); file!!.keyframe(slot)
                         }
                         synchronized(lock) {
-                            if (frame == null) { busy -= slot; failed += slot }
+                            // Asked for twice and already here: this one came second.
+                            val late = since.remove(slot) == null
+                            if (late) broken = 0
+                            else if (frame == null) { busy -= slot; failed += slot }
                             else { broken = 0; fetched.addLast(Keyframe(slot, frame.first, frame.first.size)) }
                             lock.notifyAll()
                         }
@@ -191,7 +215,7 @@ internal object BuiltInSeekPreviews {
                     if (first) { usable = false; settled = true }
                 } finally {
                     file?.release()
-                    synchronized(lock) { readers--; if (slot >= 0) { busy -= slot; failed += slot }; lock.notifyAll() }
+                    synchronized(lock) { readers--; if (slot >= 0 && since.remove(slot) != null) { busy -= slot; failed += slot }; lock.notifyAll() }
                 }
             }
         }

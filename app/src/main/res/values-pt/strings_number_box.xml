@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nb_priority">Prioridade</string>
+    <string name="nb_pipeline">Pipeline</string>
+    <string name="nb_suggested">Sugerido: %1$d.</string>
+    <string name="nb_pipeline_hint">Pedidos enviados com antecedência em cada conexão. Mais ajuda quando o servidor está longe.</string>
+</resources>

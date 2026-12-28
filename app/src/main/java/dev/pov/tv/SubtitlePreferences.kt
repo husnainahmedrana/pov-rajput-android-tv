@@ -94,12 +94,12 @@ internal class SubtitlePreferences(private val context: Context) {
 
     fun positionedCues(cues: List<Cue>): List<Cue> {
         val selected = positionPercent
-        if (selected < 0) return cues
-        return cues.map { cue ->
+        if (selected < 0) return lifted(cues, limit)
+        return lifted(cues.map { cue ->
             if (cue.text == null || cue.verticalType != Cue.TYPE_UNSET) cue else cue.buildUpon()
                 .setLine(1f - selected / 100f, Cue.LINE_TYPE_FRACTION)
                 .setLineAnchor(Cue.ANCHOR_TYPE_END).build()
-        }
+        }, limit)
     }
 
     var language: String
@@ -182,6 +182,39 @@ internal class SubtitlePreferences(private val context: Context) {
     }
 
     companion object {
+        /** Subtitles stay above this fraction of the picture's height (the controls are below it); 1 when there is no limit. */
+        var limit = 1f
+        /** Where text without a place of its own ends (Media3 leaves 8% below it). */
+        private const val DEFAULT_BOTTOM = 0.92f
+
+        /** Where [cue] ends, as a fraction of the height; null when it can't be told or isn't moved (vertical text). */
+        private fun bottom(cue: Cue): Float? {
+            if (cue.verticalType != Cue.TYPE_UNSET) return null
+            if (cue.line == Cue.DIMEN_UNSET) return DEFAULT_BOTTOM
+            if (cue.lineType == Cue.LINE_TYPE_NUMBER) return if (cue.line < 0) DEFAULT_BOTTOM else null
+            val height = if (cue.bitmap != null) cue.bitmapHeight.takeIf { it != Cue.DIMEN_UNSET } ?: 0.1f else 0.1f
+            return when (cue.lineAnchor) {
+                Cue.ANCHOR_TYPE_END -> cue.line
+                Cue.ANCHOR_TYPE_MIDDLE -> cue.line + height / 2
+                else -> cue.line + height
+            }
+        }
+
+        /** The lines in the lower half that end below [limit], moved up together by as much as the lowest needs; the rest stay. */
+        internal fun lifted(cues: List<Cue>, limit: Float): List<Cue> {
+            if (limit >= 1f) return cues
+            val by = (cues.mapNotNull(::bottom).filter { it > 0.5f }.maxOrNull() ?: return cues) - limit
+            if (by <= 0f) return cues
+            return cues.map { cue ->
+                val end = bottom(cue)
+                if (end == null || end <= 0.5f) cue
+                else if (cue.line == Cue.DIMEN_UNSET || cue.lineType == Cue.LINE_TYPE_NUMBER)
+                    cue.buildUpon().setLine(end - by, Cue.LINE_TYPE_FRACTION).setLineAnchor(Cue.ANCHOR_TYPE_END).build()
+                // A picture as tall as the screen holds lines at the top too: they mustn't leave it.
+                else cue.buildUpon().setLine(if (cue.bitmap != null) maxOf(minOf(0f, cue.line), cue.line - by) else cue.line - by, Cue.LINE_TYPE_FRACTION).build()
+            }
+        }
+
         @Volatile private var languages: Pair<Locale, List<Pair<String, String>>>? = null
         /** Every language by code, named in the app's language (rebuilt when it changes). */
         val LANGUAGES: List<Pair<String, String>> get() {

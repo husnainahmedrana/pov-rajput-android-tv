@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pf_intro">Scan dit met de camera van je telefoon en typ of plak daar de inloggegevens of sleutel. Alles wordt op de telefoon versleuteld, alleen voor deze tv.</string>
+    <string name="pf_qr">QR-code voor de telefoonpagina</string>
+    <string name="pf_intro_text">Scan dit met de camera van je telefoon en typ of zeg daar wat je wilt kijken.</string>
+</resources>

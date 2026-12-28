@@ -211,7 +211,7 @@
     <string name="t_cd_video_timeline">Línea de tiempo del vídeo</string>
     <string name="t_change">Cambiar</string>
     <string name="t_change_login">Cambiar inicio de sesión</string>
-    <string name="t_change_ok_save_back_cancel">"▲ ▼  cambiar      OK  guardar      Atrás  cancelar"</string>
+    <string name="t_change_ok_save_back_cancel">"◀ ▶  cambiar      OK  guardar      Atrás  cancelar"</string>
     <string name="t_change_password">Cambiar contraseña</string>
     <string name="t_change_the_address_to_your_own">Cambia la dirección por la de tu propio servidor y luego introduce su clave de API.</string>
     <string name="t_change_the_streamnzb_admin_password_in">Cambia antes la contraseña de administrador de StreamNZB en su panel y luego inicia sesión aquí.</string>
@@ -1274,7 +1274,7 @@
     <string name="t_take_a_screenshot_or_write_it">Haz una captura o anótala, y guárdala en un lugar seguro.</string>
     <string name="t_talk">Entrevistas</string>
     <string name="t_tap_anywhere">toca en cualquier sitio</string>
-    <string name="t_tap_or_to_change">Toca ▲ o ▼ para cambiar</string>
+    <string name="t_tap_or_to_change">Arrastra el control o toca − y +</string>
     <string name="t_tap_the_address_the_code_is_copied">Toca la dirección: el código se copia solo, así que solo tienes que pegarlo en la página.</string>
     <string name="t_tap_to_return_hold_for_options">Toca para volver · Mantén para opciones</string>
     <string name="t_tap_turns_x_on_or_off">Un toque activa o desactiva %1$s · Mantén pulsado para Editar, Probar, Quitar</string>
