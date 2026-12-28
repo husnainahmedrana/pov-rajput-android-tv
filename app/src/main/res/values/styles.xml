@@ -47,8 +47,9 @@
     </style>
 
     <style name="PovDialogButtonBar" parent="android:Widget.Material.ButtonBar.AlertDialog">
-        <item name="android:paddingStart">20dp</item>
-        <item name="android:paddingEnd">20dp</item>
+        <!-- The buttons start and end on the title's line, 24dp from the dialog's edges (see dimens_dialog.xml). -->
+        <item name="android:paddingStart">@dimen/pov_dialog_bar_start</item>
+        <item name="android:paddingEnd">@dimen/pov_dialog_bar_end</item>
         <item name="android:paddingTop">10dp</item>
         <item name="android:paddingBottom">18dp</item>
     </style>

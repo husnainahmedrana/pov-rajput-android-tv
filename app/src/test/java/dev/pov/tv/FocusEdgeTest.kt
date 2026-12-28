@@ -126,7 +126,7 @@ class FocusEdgeTest {
     }
 
     private fun leftmostRankInk(tile: ViewGroup): Int {
-        val number = tile.getChildAt(0) as RankNumberView
+        val number = (0 until tile.childCount).firstNotNullOf { tile.getChildAt(it) as? RankNumberView }
         val padding = number.height / 4
         val width = number.width + 2 * padding
         val height = number.height + 2 * padding

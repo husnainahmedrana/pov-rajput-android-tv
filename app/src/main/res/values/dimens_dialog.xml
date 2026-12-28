@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Together with each button's 10dp start margin the row lines up with the title and the boxes, at 24dp.
+     Android's phone dialogs add 12dp of their own on both sides. -->
+<resources>
+    <dimen name="pov_dialog_bar_start">2dp</dimen>
+    <dimen name="pov_dialog_bar_end">12dp</dimen>
+</resources>

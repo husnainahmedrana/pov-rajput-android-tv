@@ -19,7 +19,7 @@ import java.util.Locale
 class LinkDebrids internal constructor(
     private val keyFor: (String) -> String,
     private val saveKey: (String, String) -> Unit,
-    private val transport: LinkTransport = LinkTransport.NET,
+    internal val transport: LinkTransport = LinkTransport.NET,
     private val now: () -> Long = System::nanoTime,
     private val pause: (Long) -> Unit = Thread::sleep
 ) {
@@ -193,7 +193,7 @@ class LinkDebrids internal constructor(
         runCatching { dev.pov.tv.DiagLog.i(LOG_TAG, "${hash.take(8)} ${outcome}: ${(torrent.ifBlank { source.torrentName.ifBlank { source.title } }).take(120)}") }
     }
 
-    private fun unrestrict(key: String, link: String): String = unrestricted(key, link).optString("download")
+    internal fun unrestrict(key: String, link: String): String = unrestricted(key, link).optString("download")
 
     /** Real-Debrid unlock answers from preparing a source, by hoster link, with when they were got (see UNLOCK_KEEP_NS). */
     private val unlocked: MutableMap<String, Pair<Long, JSONObject>> get() = UNLOCKED
@@ -223,7 +223,7 @@ class LinkDebrids internal constructor(
         return allDebridFiles(key, id)
     }
 
-    private fun allDebridFiles(key: String, id: Long): List<DebridFile>? {
+    internal fun allDebridFiles(key: String, id: Long): List<DebridFile>? {
         val auth = bearer(key)
         val entries = allDebridData(transport.form("POST", "$ALL_DEBRID/v4/magnet/files?agent=$AGENT", auth, listOf("id[]" to id.toString())))
             .optJSONArray("magnets")?.optJSONObject(0)?.optJSONArray("files") ?: return null
@@ -671,15 +671,15 @@ class LinkDebrids internal constructor(
         }
     }
 
-    private fun credential(service: String) = keyFor(service).also { check(it.isNotBlank()) { L10n.tr(R.string.t_connect_x_in_settings_first, "Connect %1\$s in Settings first.", DebridServices.name(service)) } }
+    internal fun credential(service: String) = keyFor(service).also { check(it.isNotBlank()) { L10n.tr(R.string.t_connect_x_in_settings_first, "Connect %1\$s in Settings first.", DebridServices.name(service)) } }
     private fun premiumizeUrl(path: String, key: String) = "$PREMIUMIZE/$path${if ('?' in path) "&" else "?"}apikey=${Net.encode(key)}"
-    private fun bearer(key: String) = mapOf("Authorization" to "Bearer $key")
-    private fun json(text: String): JSONObject = try { JSONObject(text) } catch (_: Exception) { throw IllegalStateException(L10n.tr(R.string.t_the_debrid_service_returned_an_unreadable, "The debrid service returned an unreadable response.")) }
+    internal fun bearer(key: String) = mapOf("Authorization" to "Bearer $key")
+    internal fun json(text: String): JSONObject = try { JSONObject(text) } catch (_: Exception) { throw IllegalStateException(L10n.tr(R.string.t_the_debrid_service_returned_an_unreadable, "The debrid service returned an unreadable response.")) }
 
     private fun premiumizeOk(response: JSONObject) =
         check(response.optString("status") == "success") { L10n.tr(R.string.t_premiumize_could_not_complete_the_request, "Premiumize could not complete the request. Check your API key and plan.") }
 
-    private fun allDebridData(text: String): JSONObject {
+    internal fun allDebridData(text: String): JSONObject {
         val response = json(text)
         check(response.optString("status") == "success") {
             when (response.optJSONObject("error")?.optString("code")) {
@@ -713,14 +713,14 @@ class LinkDebrids internal constructor(
          */
         const val CHECK_LIMIT = 3
         const val LOG_TAG = "PovDebrid"
-        private const val REAL_DEBRID = "https://api.real-debrid.com/rest/1.0"
-        private const val ALL_DEBRID = "https://api.alldebrid.com"
+        internal const val REAL_DEBRID = "https://api.real-debrid.com/rest/1.0"
+        internal const val ALL_DEBRID = "https://api.alldebrid.com"
         private const val PREMIUMIZE = "https://www.premiumize.me/api"
-        private const val DEBRID_LINK = "https://debrid-link.com/api/v2"
+        internal const val DEBRID_LINK = "https://debrid-link.com/api/v2"
         /** Deepbrid's REST API (key from deepbrid.com/devices, sent as a Bearer token). */
-        private const val DEEPBRID = "https://www.deepbrid.com/api/v1"
+        internal const val DEEPBRID = "https://www.deepbrid.com/api/v1"
         /** Torrin's own API (key "tr_…" from torrin.app/app/settings, sent as a Bearer token). */
-        private const val TORRIN = "https://api.torrin.app"
+        internal const val TORRIN = "https://api.torrin.app"
         /** A cached torrent shows as downloaded within a few seconds of the add. */
         private const val DEEPBRID_WAIT_MS = 6_000L
         /** How long a download started from the hold menu waits for Real-Debrid to read the torrent. */
@@ -737,12 +737,12 @@ class LinkDebrids internal constructor(
         internal fun isDeepbridHost(link: String) = try {
             java.net.URI(link).host?.lowercase()?.let { it == "deepbrid.com" || it.endsWith(".deepbrid.com") } == true
         } catch (_: Exception) { false }
-        private const val AGENT = "povrajput"
+        internal const val AGENT = "povrajput"
         private val HASH = Regex("[a-f0-9]{40}")
         private val TORRENT_ID = Regex("[A-Za-z0-9_-]{1,64}")
         private fun magnet(hash: String) = "magnet:?xt=urn:btih:$hash"
         private fun tag(key: String) = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-        private fun isHttps(value: String) = try {
+        internal fun isHttps(value: String) = try {
             val uri = URI(value); uri.scheme.equals("https", true) && !uri.host.isNullOrBlank() && uri.userInfo == null
         } catch (_: Exception) { false }
     }

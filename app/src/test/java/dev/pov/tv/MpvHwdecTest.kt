@@ -16,7 +16,8 @@ class MpvHwdecTest {
 
     @Test fun smallVideosAreCopiedOnTvsToo() {
         assertEquals(MpvHwdec.COPY_ONLY, MpvHwdec.forSize(tv = true, sdk = 30, width = 640, height = 480))
-        assertEquals(MpvHwdec.COPY_ONLY, MpvHwdec.forSize(tv = true, sdk = 30, width = 1920, height = 1088))
+        assertEquals(MpvHwdec.DIRECT_FIRST, MpvHwdec.forSize(tv = true, sdk = 30, width = 1280, height = 640))
+        assertEquals("a weak box can't copy 1080p in time", MpvHwdec.DIRECT_FIRST, MpvHwdec.forSize(tv = true, sdk = 30, width = 1920, height = 1080))
         assertEquals(MpvHwdec.DIRECT_FIRST, MpvHwdec.forSize(tv = true, sdk = 30, width = 3840, height = 1600))
         assertEquals(MpvHwdec.DIRECT_FIRST, MpvHwdec.forSize(tv = true, sdk = 30, width = 0, height = 0))
     }

@@ -43,6 +43,13 @@ class NativeTrailerSourceTest {
         assertNull(selected.audio)
     }
 
+    @Test fun `the small start file gives the key and visitor id, and anything else is refused`() {
+        val device = (0..12).joinToString(",") { "null" } + ",\"guest\""
+        assertEquals("the-key" to "guest", NativeTrailerSource.parseSession(")]}'\n[[[],null,[[[$device]],\"the-key\"]]]"))
+        assertNull(NativeTrailerSource.parseSession("<html>Before you continue</html>"))
+        assertNull(NativeTrailerSource.parseSession(")]}'\n[[[],null,[[[1,2]],\"the-key\"]]]"))
+    }
+
     @Test fun `visionOS is asked first, Android second, and the chosen client's user agent rides with the stream`() {
         assertEquals(listOf("101", "3"), NativeTrailerSource.CLIENTS.map { it.id })
         assertEquals("VISIONOS", NativeTrailerSource.CLIENTS[0].context().getString("clientName"))

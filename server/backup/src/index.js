@@ -376,7 +376,7 @@ async function createLink(request, env) {
   const body = await readBody(request).catch(() => ({}));
   const id = randomToken(16);
   const tvkey = String(body.key || "");
-  const mode = ["", "addon", "vpn", "hoster", "news", "indexer", "torznab", "text"].includes(body.mode) ? body.mode : "";
+  const mode = ["", "addon", "vpn", "hoster", "news", "indexer", "torznab", "text", "key", "login"].includes(body.mode) ? body.mode : "";
   if (!/^[A-Za-z0-9_-]{86,88}$/.test(tvkey)) {
     await env.DB.prepare("INSERT INTO links (id, payload, expires) VALUES (?, '', ?)").bind(id, Date.now() + LINK_TTL).run();
     return json({ id, expires_in: LINK_TTL / 1000 });
@@ -699,7 +699,7 @@ if (addonMode) {
   document.getElementById("addon").hidden = false;
   document.getElementById("u").required = true;
 }
-// ?m=news, indexer, torznab or text (what to search for): a login or key for the TV's open form. Boxes left empty keep what the TV shows.
+// ?m=news, indexer, torznab, key, login or text (what to search for): a login or key for the TV's open form. Boxes left empty keep what the TV shows.
 const FORMS = {
   news: { title: "Usenet provider for your TV", fields: [
     ["user", "Username"], ["password", "Password"],
@@ -708,6 +708,9 @@ const FORMS = {
     ["key", "API key"], ["url", "API address (optional)", "https://api.example.com", "url"], ["name", "Name (optional)"]] },
   torznab: { title: "Torznab indexer for your TV", fields: [
     ["url", "Address", "https://…", "url"], ["key", "API key"], ["name", "Name (optional)"]] },
+  key: { title: "Key for your TV", intro: "Paste the key your TV is asking for. It is encrypted on this phone for your TV only.", fields: [
+    ["key", "Key or password"]] },
+  login: { title: "Login for your TV", fields: [["user", "Username"], ["password", "Password"]] },
   text: { title: "Search on your TV", intro: "Describe what you want to watch. You can use your keyboard's microphone.", fields: [
     ["text", "What do you want to watch?", "90s heist films like Heat"]] },
 };

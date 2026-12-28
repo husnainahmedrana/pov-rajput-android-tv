@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Together with each button's 10dp start margin the row lines up with the title and the boxes, at 24dp.
+     Android's TV dialogs add nothing of their own. -->
+<resources>
+    <dimen name="pov_dialog_bar_start">14dp</dimen>
+    <dimen name="pov_dialog_bar_end">24dp</dimen>
+</resources>

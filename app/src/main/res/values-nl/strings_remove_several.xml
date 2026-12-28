@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rm_remove">Verwijderen…</string>
+    <string name="rm_title">Indexers verwijderen</string>
+    <string name="rm_from_prowlarr">Alle %1$s van Prowlarr</string>
+    <string name="rm_all">Alle %1$s indexers</string>
+    <string name="rm_choose">Kies welke…</string>
+    <string name="rm_confirm">%1$s indexers van dit apparaat verwijderen? In Prowlarr of Jackett verandert er niets.</string>
+    <string name="rm_confirm_short">%1$s indexers van dit apparaat verwijderen?</string>
+</resources>

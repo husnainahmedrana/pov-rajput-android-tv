@@ -628,9 +628,16 @@ object ProwlarrSync {
     fun rememberRemoved(store: SecureStore, indexer: TorznabIndexer) =
         rememberRemoved({ store.get(it) }, store::put, indexer)
 
-    internal fun rememberRemoved(get: (String) -> String, put: (String, String) -> Unit, indexer: TorznabIndexer) {
-        val server = serverOf(indexer) ?: return
-        synchronized(this) { saveRemoved(put, removedKeys(get) + removedId(server, indexer.url, indexer.apiKey)) }
+    internal fun rememberRemoved(get: (String) -> String, put: (String, String) -> Unit, indexer: TorznabIndexer) =
+        rememberRemoved(get, put, listOf(indexer))
+
+    /** The same for several at once, written in one go. */
+    fun rememberRemoved(store: SecureStore, indexers: List<TorznabIndexer>) = rememberRemoved({ store.get(it) }, store::put, indexers)
+
+    internal fun rememberRemoved(get: (String) -> String, put: (String, String) -> Unit, indexers: List<TorznabIndexer>) {
+        val gone = indexers.mapNotNull { indexer -> serverOf(indexer)?.let { removedId(it, indexer.url, indexer.apiKey) } }
+        if (gone.isEmpty()) return
+        synchronized(this) { saveRemoved(put, removedKeys(get) + gone) }
     }
 
     /** Forgets earlier local removals of [indexers] (the viewer added them again). */

@@ -28,6 +28,7 @@ import dev.pov.tv.data.*
 import kotlin.math.roundToInt
 import java.util.Calendar
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * The category the TV Guide actually shows for [requested]: a hidden (or unknown) category is never shown.
@@ -967,6 +968,12 @@ class MainActivity : Activity() {
                 KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
                 KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
                 else -> null
+            }
+            waitingDown = null
+            if (direction == View.FOCUS_DOWN && rowsComing == generation && event.repeatCount == 0 && DeviceLayout.tv && body.hasFocus() &&
+                focusController.next(direction) == null) {
+                currentFocus?.let { waitingDown = it to android.os.SystemClock.uptimeMillis() }
+                return true
             }
             if (direction != null && miniFocus?.route(direction, currentFocus) == true) return true
             if (flix && (direction == View.FOCUS_UP || direction == View.FOCUS_DOWN)) {
@@ -5541,7 +5548,7 @@ class MainActivity : Activity() {
             adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_START; visibility = View.GONE; maxWidth = dp(240); maxHeight = dp(64)
         }, margin(-2, -2))
         // Home's banner keeps its logo a little shorter, so three synopsis lines stay clear of Play / More Info / My List.
-        else copy.addView(FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START; visibility = View.GONE }, margin(350, if (compact) 64 else 88))
+        else copy.addView(FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START; visibility = View.GONE }, margin(350, if (compact) 50 else if (showAction) 84 else 88))
         copy.addView(text("", layout.titleSizeSp, ink, true).apply {
             tag = "feature-title"; typeface = Typeface.create(layout.titleTypeface, Typeface.BOLD); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
             setShadowLayer(dp(8).toFloat(), 0f, dp(1).toFloat(), 0xB0000000.toInt())
@@ -5552,27 +5559,25 @@ class MainActivity : Activity() {
         val ratingsLine = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; tag = "feature-ratings" }
         hideBadgesThatDontFit(ratingsLine)
         // A fixed height, kept while empty, so badges arriving never push the synopsis down.
-        metaRow.addView(ratingsLine, LinearLayout.LayoutParams(-1, dp(20)).apply { bottomMargin = dp(6) })
-        val metaText = text("", 12, Color.WHITE, true).apply { tag = "feature-meta"; maxLines = 1 }
-        // The shorter feature (Movies, Shows, Anime) has no room for a second line: year · genres · runtime follow
-        // the badges on theirs, and are left out whole when the badges fill it.
-        if (compact && showAction && DeviceLayout.tv) ratingsLine.addView(metaText, LinearLayout.LayoutParams(-2, -2))
-        else metaRow.addView(metaText, LinearLayout.LayoutParams(-2, -2))
-        copy.addView(metaRow, margin(-1, -2, top = 10))
+        metaRow.addView(ratingsLine, LinearLayout.LayoutParams(-1, dp(20)).apply { bottomMargin = dp(if (DeviceLayout.phone) 6 else 10) })
+        val metaText = text("", 12, Color.WHITE, true).apply { tag = "feature-meta"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        // The shorter feature (Movies, Shows, Anime, Home with something half-watched) has it too: its logo is a little lower for it.
+        metaRow.addView(metaText, LinearLayout.LayoutParams(-2, -2))
+        copy.addView(metaRow, margin(-1, -2, top = if (compact) 8 else 10))
         copy.addView(text("", 13, 0xFFE6E6E6.toInt()).apply {
             tag = "feature-description"; setLineSpacing(dp(2).toFloat(), 1f)
             // Three lines on every TV banner (Home's compact one too: the space below the ratings holds a third).
             if (showAction) { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
             else if (synopsisLines > 0) { maxLines = synopsisLines; ellipsize = TextUtils.TruncateAt.END }
             setShadowLayer(dp(4).toFloat(), 0f, 0f, 0xB0000000.toInt())
-        }, margin(-1, -2, top = 8))
+        }, margin(-1, -2, top = if (DeviceLayout.phone) 8 else if (compact) 9 else 12))
         // A shortened synopsis keeps the rest one press away.
         if (!showAction && synopsisLines > 0 && item.description.length > SYNOPSIS_MORE_CHARS) copy.addView(button(getString(R.string.t_more)) {
             // Whatever the header shows now: the show's synopsis, or the focused episode's.
             synopsisDialog(item.title, copy.findViewWithTag<TextView>("feature-description")?.text?.toString()?.ifBlank { null } ?: item.description)
         }.apply { gravity = Gravity.CENTER; tag = TvFocusController.SKIP_FIRST }, margin(90, 34, top = 10))
         if (DeviceLayout.phone) frame.addView(copy, FrameLayout.LayoutParams(if (DeviceLayout.wide) dp(DeviceLayout.PHONE_SHORT_SIDE) else -1, -2).apply { topMargin = dp(if (DeviceLayout.wide) PHONE_WIDE_COPY_TOP else PHONE_COPY_TOP) })
-        else frame.addView(copy, FrameLayout.LayoutParams(dp(if (showAction) 420 else 560), -2).apply { topMargin = dp(if (!showAction) 12 else if (compact) 16 else 30) })
+        else frame.addView(copy, FrameLayout.LayoutParams(dp(if (showAction) 420 else 560), -2).apply { topMargin = dp(if (!showAction) 12 else if (compact) 16 else 26) })
         if (showAction) {
             val actions = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; tag = "feature-actions"; clipChildren = false }
             // Actions follow whichever title the rotating feature currently shows.
@@ -5608,11 +5613,23 @@ class MainActivity : Activity() {
         body.addView(frame, at, margin(-1, if (showAction && DeviceLayout.tv) height else -2).apply { if (!showAction || DeviceLayout.phone) bottomMargin = dp(14) })
         renderFeature(frame, item)
         if (!showAction) {
-            // Details: the chips (with their own live IMDb score and votes), then the MDBList badges beneath them.
+            // Details: every score on one line, IMDb (live, with votes) then MDBList's; genres, day, length and age rating beneath.
+            // The phone is too narrow for that: its details come first, then IMDb, then the others.
             val meta = frame.findViewWithTag<View>("feature-meta-row")
             frame.findViewWithTag<View>("feature-meta").visibility = View.GONE
-            copy.addView(metaChips(item), copy.indexOfChild(meta), margin(-1, -2, top = 12))
-            frame.findViewWithTag<LinearLayout>("feature-ratings")?.let { line -> line.setTag(R.id.pov_details_ratings, true); heroRatings(line, item) }
+            val details = metaChips(item)
+            copy.addView(details, copy.indexOfChild(meta), margin(-1, -2, top = 12))
+            frame.findViewWithTag<LinearLayout>("feature-ratings")?.let { line ->
+                line.setTag(R.id.pov_details_ratings, true)
+                if (DeviceLayout.tv) {
+                    (line.parent as ViewGroup).removeView(line)
+                    val scores = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; tag = "details-scores" }
+                    copy.findViewWithTag<View>("imdb-chip")?.let { chip -> (chip.parent as ViewGroup).removeView(chip); scores.addView(chip, margin(-2, -2, right = 12)) }
+                    scores.addView(line, LinearLayout.LayoutParams(0, dp(20), 1f))
+                    copy.addView(scores, copy.indexOfChild(details), margin(-1, -2, top = 12))
+                }
+                heroRatings(line, item)
+            }
         }
         if (showAction && rotation.size > 1) rotateFeature(frame, rotation)
         frame.post { if (body.findViewWithTag<View>("featured-hero") === frame) refreshHeroTrailer() }
@@ -5671,21 +5688,20 @@ class MainActivity : Activity() {
         rotationHandler.postDelayed(step, FEATURE_INTERVAL_MS)
     }
 
-    /** Details badges: the IMDb score (live from IMDb when it answers), year, runtime and type chips, then genre pills. */
+    /** Details: the IMDb score (live from IMDb when it answers), then genres | release day | length | age rating, on their own line (TV moves the IMDb score to the line with the other scores). */
     private fun metaChips(item: MediaItemData): View {
-        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        fun chip(label: String, fill: Int, ink: Int, outline: Int = Color.TRANSPARENT) = text(label, 11, ink, true).apply {
-            gravity = Gravity.CENTER; setPadding(dp(10), dp(4), dp(10), dp(4)); background = rounded(fill, CHIP_RADIUS, outline)
-        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val imdb = imdbChip()
-        row.addView(imdb, margin(-2, -2, right = 8))
+        val line = text("", 13, ink, true).apply {
+            tag = "details-line"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setShadowLayer(dp(4).toFloat(), 0f, 0f, 0xB0000000.toInt())
+        }
+        fun paint() { line.text = TitleLine.of(item, titleFacts.get(item.imdbId), if (DeviceLayout.phone) 2 else 3) }
+        paint()
+        if (titleFacts.get(item.imdbId) == null) requestFacts(listOf(item.imdbId)) { paint() }
+        row.addView(line, margin(-1, -2, bottom = if (DeviceLayout.phone) 8 else 0)); row.addView(imdb, margin(-2, -2))
         item.rating.takeIf { it.isNotBlank() && it != "0" }?.let { setImdbBase(imdb, it, "") }
         // A show's live score arrives with its season's episode scores (seasonPicker).
         if (item.type == "movie") loadTitleImdb(item)
-        listOf(item.year, item.runtime, if (item.type == "series") getString(R.string.t_series) else getString(R.string.t_movie)).filter(String::isNotBlank).forEach {
-            row.addView(chip(it, Color.TRANSPARENT, ink, withAlpha(Color.WHITE, 90)), margin(-2, -2, right = 8))
-        }
-        item.genres.take(if (DeviceLayout.phone) 1 else 3).forEach { row.addView(chip(UiText.of(it), withAlpha(Color.WHITE, 30), ink), margin(-2, -2, right = 8)) }
         return row
     }
 
@@ -5818,7 +5834,11 @@ class MainActivity : Activity() {
         val logo = copy.getChildAt(0) as ImageView
         val title = frame.findViewWithTag<TextView>("feature-title")
         title.text = item.title
+        // The shorter banner has no room for a large title on two lines above the synopsis and the buttons.
+        val short = DeviceLayout.tv && title.maxLines == 2 && logo.layoutParams.height == dp(50)
         title.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(when {
+            short && item.title.length > 30 -> 23
+            short && item.title.length > 16 -> 26
             item.title.length > 30 -> if (DeviceLayout.phone) 21 else 28
             item.title.length > 16 -> if (DeviceLayout.phone) 25 else 36
             else -> theme.layout.titleSizeSp }).toFloat())
@@ -5836,9 +5856,14 @@ class MainActivity : Activity() {
         }
         if (logo.visibility != View.VISIBLE && title.visibility != View.VISIBLE) logo.postDelayed(fallback, 1_500)
         frame.findViewWithTag<LinearLayout>("feature-ratings")?.let { heroRatings(it, item) }
+        var painted = item
+        fun paintMeta() {
+            val line = frame.findViewWithTag<TextView>("feature-meta") ?: return
+            // Beside the badges (the list pages' panel) there is room for one genre only.
+            line.text = TitleLine.of(painted, titleFacts.get(item.imdbId), if ((line.parent as? View)?.tag == "feature-ratings") 1 else 2)
+        }
         fun paintCopy(source: MediaItemData) {
-            frame.findViewWithTag<TextView>("feature-meta").text = listOf(source.year, source.genres.take(2).joinToString(" · "), source.runtime)
-                .filter(String::isNotBlank).joinToString("   ")
+            painted = source; paintMeta()
             frame.findViewWithTag<TextView>("feature-description").apply {
                 val synopsis = HomeBannerStyle.cleanSynopsis(source.description)
                 text = synopsis
@@ -5852,6 +5877,7 @@ class MainActivity : Activity() {
         // the details the details page loads (synopsis, year, genres) are looked up here too, once, and cached.
         val known = if (item.description.isBlank()) cachedDetails(item) else null
         paintCopy(known ?: item)
+        if (titleFacts.get(item.imdbId) == null) requestFacts(listOf(item.imdbId)) { if (logo.getTag(R.id.pov_feature_item) == item) paintMeta() }
         if (item.description.isBlank() && known == null && item.imdbId.isNotBlank()) nearWarmer.execute {
             val found = lookUpDetails(item)?.takeIf { it.description.isNotBlank() } ?: return@execute
             runOnUiThread { if (!isDestroyed && logo.getTag(R.id.pov_feature_item) == item) paintCopy(found) }
@@ -5913,7 +5939,7 @@ class MainActivity : Activity() {
             }, margin(-1, 50))
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; tag = "feature-ratings" }
             hideBadgesThatDontFit(line)
-            line.addView(text("", 12, Color.WHITE, true).apply { tag = "feature-meta"; maxLines = 1 }, LinearLayout.LayoutParams(-2, -2))
+            line.addView(text("", 12, Color.WHITE, true).apply { tag = "feature-meta"; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-2, -2))
             copy.addView(line, margin(-1, 20, top = 9))
             copy.addView(text("", 13, 0xFFE6E6E6.toInt()).apply {
                 tag = "feature-description"; setLineSpacing(dp(2).toFloat(), 1f); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
@@ -6127,7 +6153,7 @@ class MainActivity : Activity() {
     }
     private fun scheduleHeroTrailer(item: MediaItemData) {
         if (!trailerPermitted()) { heroTrailer?.stop(); return }
-        if (heroTrailer == null) heroTrailer = HeroTrailerPreview(this, heroBackdrop, worker, ::heroTrailerVideos, ::trailerArea, ::trailerPermitted, bg, ::heroTrailerSoundEnabled, ::onHeroTrailerPlaying, ::heroTrailerFillEnabled, ::heroTrailerHighQuality,
+        if (heroTrailer == null) heroTrailer = HeroTrailerPreview(this, heroBackdrop, ::heroTrailerVideos, ::trailerArea, ::trailerPermitted, bg, ::heroTrailerSoundEnabled, ::onHeroTrailerPlaying, ::heroTrailerFillEnabled, ::heroTrailerHighQuality,
             { item -> TrailerLanguage.get(this).takeIf { it.isNotEmpty() }?.let { TrailerLanguage.searched(item, it) }.orEmpty() },
             { TrailerLanguage.get(this) },
             ::youtubeTrailers,
@@ -6678,33 +6704,29 @@ class MainActivity : Activity() {
         if (items.isEmpty()) return
         body.addView(text(title, theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
         val row = horizontalRow()
-        fillRow(row, items.take(10).withIndex().toList(), topTenPosterWidth() + 74) { (index, item) -> row.addView(rankTile(item, index + 1)) }
+        fillRow(row, items.take(10).withIndex().toList(), topTenPosterWidth() * 7 / 5) { (index, item) -> row.addView(rankTile(item, index + 1)) }
     }
 
     private fun rankTile(item: MediaItemData, rank: Int): View {
         val posterDp = topTenPosterWidth()
         val posterWidth = dp(posterDp)
         val height = dp(posterDp * 3 / 2)
-        val narrow = posterDp + if (DeviceLayout.phone) 62 else 74
-        val extra = if (rank == 10) (if (DeviceLayout.phone) 24 else 30) else 0
-        val usualWidth = dp(narrow + extra)
-        val number = RankNumberView(this, rank.toString(), height, bg, 0xFF8C8C8C.toInt()).apply {
-            posterInset = (posterWidth - dp(16)).toFloat()
-        }
+        val number = RankNumberView(this, rank.toString(), height, before = dp(7))
         val posterSize = ThemeSpec.posterSize
         val measureRankWidth = posterSize == "large" || posterSize == "medium"
-        val width = if (measureRankWidth) maxOf(usualWidth, number.minimumWidthForOutline()) else usualWidth
+        val width = posterWidth + number.slot
         val frame = FrameLayout(this).apply {
             isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true; clipChildren = false
             tag = "top10:${item.type}:${item.imdbId}"; contentDescription = getString(R.string.t_number_x_x, rank, item.title)
-            layoutParams = LinearLayout.LayoutParams(width, height).apply { rightMargin = dp(4) }
-            setTag(R.id.pov_expand_base, if (measureRankWidth) width else dp(narrow))
+            layoutParams = LinearLayout.LayoutParams(width, height).apply { rightMargin = dp(6) }
+            setTag(R.id.pov_expand_base, width)
         }
-        frame.addView(number, FrameLayout.LayoutParams(-1, -1))
         val poster = FrameLayout(this).apply { background = rounded(Color.TRANSPARENT, 4); clipToOutline = true }
         val art = FixedSizeImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; emptyColor = panel }
         poster.addView(art, FrameLayout.LayoutParams(-1, -1))
         posterImage(art, item.imdbId, item.type, thumbnail(item.poster.ifBlank { if (item.imdbId.matches(Regex("tt\\d+"))) "https://images.metahub.space/poster/medium/${item.imdbId}/img" else "" }, wide = false))
+        // The number first: its edge goes under the poster.
+        frame.addView(number, FrameLayout.LayoutParams(number.span, -1))
         frame.addView(poster, FrameLayout.LayoutParams(posterWidth, -1, Gravity.END))
         watchedBadge(if (item.type == "movie") "movie" else "series", item.imdbId)?.let {
             poster.addView(it, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply { topMargin = dp(5); rightMargin = dp(5) })
@@ -6715,6 +6737,7 @@ class MainActivity : Activity() {
             frame.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
                 poster.pivotX = view.width / 2f - poster.left
                 poster.pivotY = view.height / 2f - poster.top
+                number.pivotX = view.width / 2f; number.pivotY = view.height / 2f
             }
         }
         if (flix && ThemeSpec.expandedFocus) frame.setTag(R.id.pov_expands, true)
@@ -6727,12 +6750,14 @@ class MainActivity : Activity() {
                 if (focused) scheduleFeature(item, view)
                 return@setOnFocusChangeListener
             }
-            // One outline glides along the Top 10 row, around the poster only (not the rank number).
+            // One outline glides along the Top 10 row, around the poster.
             val glide = if (flix) posterGlide(view, radius = 4, scale = 1.05f) { card -> card.findViewWithTag("rank-poster") } else null
             if (glide != null) glide.focusChanged(view, focused)
             else poster.foreground = if (focused) FocusRingDrawable(Color.WHITE, dp(4).toFloat(), true, dp(1).toFloat()) else null
             val zoomed = if (measureRankWidth) poster else view
             zoomCard(zoomed, if (focused) 1.05f else 1f, 140)
+            // The number grows with its poster, around the same centre.
+            if (zoomed === poster) zoomCard(number, if (focused) 1.05f else 1f, 140)
             if (focused) scheduleFeature(item, view)
         }
         frame.setOnClickListener { phoneTrailerPick(frame, item) { navigate { details(item) } } }
@@ -8195,6 +8220,7 @@ class MainActivity : Activity() {
         const val HOME_KEEP_MS = 15 * 60_000L
         const val HOME_BACKDROP_SCALE = 0.72f
         const val HERO_ART_KEPT = 2
+        const val REVIEWS_WAIT_MS = 1_000L; const val WAITING_DOWN_MS = 5_000L; const val REVIEW_PHOTOS_AFTER_MS = 900L
         const val COMPACT_HERO_HEIGHT = 236
         val EASE_OUT = android.view.animation.DecelerateInterpolator(1.6f)
         const val DETAILS_KEEP_MS = 10 * 60_000L
@@ -8513,6 +8539,7 @@ class MainActivity : Activity() {
         // A title only its add-on knows opens the add-on's own page (its details, episodes and links).
         if (AddonContent.isItem(item.imdbId)) { if (!openIptvTitle(item)) addonTitlePage(item); return }
         current = { detailsFor(item, episode) }
+        askReviews(item)
         dev.pov.tv.data.AddonWarmup.run({ dev.pov.tv.data.SourceProviders(store).load() })
         PerfLog.mark("title"); PerfLog.mark("title-art")
         fun render(id: Int, result: MediaItemData) {
@@ -8529,7 +8556,7 @@ class MainActivity : Activity() {
             mediaActions(result, episode)
             // Shows: on TV the cast sits under the episode row and season tabs; the phone's episodes are a long
             // vertical list, so there the cast comes first.
-            // The cast loads first; the keywords and About request (it also carries the credits) waits for it, so the
+            // The cast loads first; the crew and About request (it also carries the credits) waits for it, so the
             // two never download the same credits side by side.
             var startDiscovery: (() -> Unit)? = null
             var castDone = false
@@ -8656,7 +8683,7 @@ class MainActivity : Activity() {
 
     /** The key (and the few extras some services take) for a poster service; RPDB can use its free key instead. */
     private fun editPosterService(service: PosterServices.Service) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val plain = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         val custom = service.id == PosterServices.CUSTOM
         val main = if (custom) usenetField(getString(R.string.ps_custom_hint), store.get(PosterServices.CUSTOM_URL), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -8908,6 +8935,24 @@ class MainActivity : Activity() {
 
     private val castCache = LruCache<String, List<TmdbCatalog.CastMember>>(60)
 
+    private val titleStore by lazy { dev.pov.tv.data.TitleStore(java.io.File(cacheDir, "titles")) }
+    private fun storeKey(of: String) = "$of:${tmdbRegion()}:${TmdbCatalog.language}:${store.get(TMDB_KEY).isBlank()}"
+
+    /**
+     * [kind] of a title as saved on the device, else from [ask] (null: nothing to show; never saved). A copy older than a day
+     * is still used at once, and a new one is fetched behind it for the next visit. Not on the main thread.
+     */
+    private fun <T : Any> savedOr(kind: String, of: String, read: (org.json.JSONObject) -> T, write: (T) -> org.json.JSONObject, worthKeeping: (T) -> Boolean, ask: () -> T?): T? {
+        val key = storeKey(of)
+        fun asked() = runCatching(ask).getOrNull()?.also { if (worthKeeping(it)) titleStore.save(kind, key, write(it)) }
+        val saved = titleStore.load(kind, key)
+        val value = saved?.let { runCatching { read(it.json) }.getOrNull() } ?: return asked()
+        if (!saved.fresh) runCatching { detailsWarmer.execute { asked() } }
+        return value
+    }
+    private fun savedCollection(of: String, ask: () -> TmdbCatalog.MovieCollection?) = savedOr("series", of,
+        dev.pov.tv.data.TitleStore::collection, dev.pov.tv.data.TitleStore::collection, { true }, ask)
+
     /**
      * Up to 7 actors under a title's details, from TMDB (needs the viewer's TMDB key; hidden without one). Loaded after
      * the page shows so it never slows it down. Its room is kept from the start, so it shows on the first screen under
@@ -8937,7 +8982,9 @@ class MainActivity : Activity() {
         castCache.get(cacheKey)?.let { show(it); then(); return }
         val region = tmdbRegion()
         worker.execute {
-            val cast = runCatching { if (key.isBlank()) FreeCast().cast(result.imdbId, result.type) else TmdbCatalog(this, key, region).cast(result.imdbId, result.type) }.getOrNull()
+            val cast = savedOr("cast", cacheKey, dev.pov.tv.data.TitleStore::cast, dev.pov.tv.data.TitleStore::cast, { it.isNotEmpty() }) {
+                if (key.isBlank()) FreeCast().cast(result.imdbId, result.type) else TmdbCatalog(this, key, region).cast(result.imdbId, result.type)
+            }
             runOnUiThread { if (isFinishing || isDestroyed) return@runOnUiThread; if (cast != null) castCache.put(cacheKey, cast); show(cast.orEmpty()); then() }
         }
     }
@@ -8998,7 +9045,24 @@ class MainActivity : Activity() {
     private val discoveryCache = LruCache<String, TimedDetails<TmdbCatalog.DetailExtras>>(40)
 
     /** Optional TMDB discovery alongside the title's existing genres and cast. */
-    /** Lays out the genres now; returns the keywords and About fetch for the caller to start once the cast is in. */
+    /** ▼ pressed on the details page's last row while the rows below still load: from where, and when. */
+    private var waitingDown: Pair<View, Long>? = null
+    /** The page (its [generation]) whose lower rows are still loading. */
+    private var rowsComing = -1
+
+    /** Takes the ▼ that found no row yet, now that there is one (unless the viewer has moved on). */
+    private fun takeWaitingDown() {
+        val (from, at) = waitingDown ?: return
+        if (android.os.SystemClock.uptimeMillis() - at > WAITING_DOWN_MS || !from.isFocused) { waitingDown = null; return }
+        if (focusController.next(View.FOCUS_DOWN) == null) return
+        waitingDown = null
+        focusController.move(View.FOCUS_DOWN)
+    }
+
+    /**
+     * Below the cast: the film series, reviews, crew, genres, About and where it streams. Returns the fetch for
+     * the caller to start once the cast is in; the rows appear together, so none pushes another down while it is read.
+     */
     private fun detailsDiscovery(id: Int, item: MediaItemData): () -> Unit {
         val key = if (publicPreview) "" else store.get(TMDB_KEY)
         val host = column().apply { tag = "details-discovery"; clipChildren = false }
@@ -9016,19 +9080,14 @@ class MainActivity : Activity() {
         }
         val series = column().apply { tag = "details-collection"; clipChildren = false }
         host.addView(series)
-        if (genres.isNotEmpty()) {
-            host.addView(text(getString(R.string.t_genres), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 8))
-            topicChips(host, genres, "genre")
-        }
         val topics = column()
         host.addView(topics)
-        fun renderExtra(extra: TmdbCatalog.DetailExtras) {
+        /** [reviews] null: not in yet; the answer takes them when they are. */
+        fun renderExtra(extra: TmdbCatalog.DetailExtras, reviews: List<Reviews.Review>?): (List<Reviews.Review>) -> Unit {
             topics.removeAllViews()
-            if (extra.keywords.isNotEmpty()) {
-                topics.addView(text(getString(R.string.t_keywords), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 8))
-                topicChips(topics, extra.keywords.map { topic -> topic.name to { navigate { keywordPage(item.type, topic) } } }, "keyword")
-            }
-            if (extra.crew.isNotEmpty()) {
+            val late = reviewsRow(id, topics, item.title, reviews.orEmpty())
+            val rows = mutableListOf<() -> Unit>()
+            if (extra.crew.isNotEmpty()) rows += {
                 topics.addView(text(getString(R.string.t_crew), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 18, bottom = 6))
                 val row = horizontalRow(topics).apply { tag = "details-crew" }
                 // Crew portraits wait until the row nears the screen, so they never slow the cast photos above.
@@ -9037,12 +9096,16 @@ class MainActivity : Activity() {
                 val round = roundCast()
                 val width = if (round) (if (DeviceLayout.phone) ROUND_CAST_WIDTH_PHONE else ROUND_CAST_WIDTH)
                     else if (DeviceLayout.phone) CAST_CARD_WIDTH_PHONE else CAST_CARD_WIDTH
-                extra.crew.forEach { member -> row.addView(castCard(member, round, photoLoads = loads), margin(width, -2, right = if (DeviceLayout.phone) 8 else 12)) }
-                loadWhenNear(row, loads)
+                inSteps(id, topics, extra.crew.map { member -> { row.addView(castCard(member, round, photoLoads = loads), margin(width, -2, right = if (DeviceLayout.phone) 8 else 12)) } } +
+                    { loadWhenNear(row, loads) })
             }
-            if (extra.facts.isNotEmpty()) aboutSection(topics, extra.facts)
+            if (genres.isNotEmpty()) rows += {
+                topics.addView(text(getString(R.string.t_genres), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 18, bottom = 8))
+                topicChips(topics, genres, "genre")
+            }
+            if (extra.facts.isNotEmpty()) rows += { aboutSection(topics, extra.facts) }
             // Where it streams in the viewer's country: the services' own logos (loaded from TMDB), stream only.
-            if (extra.streaming.isNotEmpty()) {
+            if (extra.streaming.isNotEmpty()) rows += {
                 topics.addView(text(getString(R.string.t_streaming_in_x, countryName(tmdbRegion())), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 18, bottom = 8))
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; tag = "details-streaming" }
                 extra.streaming.forEach { (name, logo) ->
@@ -9055,41 +9118,189 @@ class MainActivity : Activity() {
                 topics.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; addView(row) }, margin(-1, -2))
                 topics.addView(text(getString(R.string.t_via_justwatch), 11, muted), margin(-1, -2, top = 6))
             }
+            rowsComing = -1
+            topics.post { if (id == generation) takeWaitingDown() }
+            rows += { topics.post { if (id == generation) { takeWaitingDown(); waitingDown = null } } }
+            inSteps(id, topics, rows, now = 0)
+            return late
         }
-        if (!item.imdbId.matches(Regex("tt\\d{5,12}"))) return {}
-        // Without a TMDB key a film's series still shows, from Wikidata (as the cast does).
-        if (key.isBlank()) return { if (!publicPreview) collectionRow(id, item, 0, series) }
+        val none = TmdbCatalog.DetailExtras(emptyList(), emptyList())
+        if (publicPreview || !item.imdbId.matches(Regex("tt\\d{5,12}"))) { renderExtra(none, emptyList()); return {} }
         var started = false
         return start@{
             if (started) return@start
-            started = true
+            started = true; rowsComing = id
             val region = tmdbRegion(); val fullKey = "${key.hashCode()}:$region:${detailsKey(item)}"; val cacheKey = "keywords:$fullKey"
-            // A full result cached by the Similar titles page already holds the keywords.
-            val cached = (discoveryCache.get(fullKey) ?: discoveryCache.get(cacheKey))
-                ?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 6 * 60 * 60_000L }
-            if (cached != null) { renderExtra(cached.value); collectionRow(id, item, cached.value.collectionId, series) } else worker.execute {
-                val extra = runCatching { TmdbCatalog(this, key, region).detailExtras(item.imdbId, item.type, withSimilar = false) }.getOrNull()
-                runOnUiThread {
-                    if (!isDestroyed && id == generation && host.isAttachedToWindow && extra != null) {
-                        discoveryCache.put(cacheKey, TimedDetails(extra)); renderExtra(extra)
-                        collectionRow(id, item, extra.collectionId, series)
+            // A full result cached by the Similar titles page already holds all of it.
+            val cached = if (key.isBlank()) none else (discoveryCache.get(fullKey) ?: discoveryCache.get(cacheKey))
+                ?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 6 * 60 * 60_000L }?.value
+            val asked = askReviews(item)
+            val known = if (asked == null) emptyList() else asked.all.getNow(null)
+            // Without a TMDB key a film's series comes from Wikidata, which only tells there is one by answering.
+            val unnamed = getString(R.string.t_film_series)
+            val free = if (key.isNotBlank() || item.type != "movie" || collectionCache.get(item.imdbId) != null) null
+                else java.util.concurrent.FutureTask { savedCollection(item.imdbId) { dev.pov.tv.data.FreeCollections().of(item.imdbId, unnamed) } }
+            if (cached != null && known != null && free == null) { renderExtra(cached, known); collectionRow(id, item, cached, series) }
+            else worker.execute {
+                free?.let(nearWarmer::execute)
+                val extra = cached ?: savedOr("page", detailsKey(item), dev.pov.tv.data.TitleStore::extras, dev.pov.tv.data.TitleStore::extras, { it.crew.isNotEmpty() || it.facts.isNotEmpty() }) {
+                    TmdbCatalog(this, key, region).detailExtras(item.imdbId, item.type, withSimilar = false)
+                }
+                // A saved series shows with the rest, without its empty cards first.
+                extra?.collectionId?.takeIf { it > 0 && item.type == "movie" && collectionCache.get("tmdb:$it") == null }?.let { series ->
+                    titleStore.load("series", storeKey("tmdb:$series"))?.takeIf { it.fresh }?.let { saved ->
+                        runCatching { dev.pov.tv.data.TitleStore.collection(saved.json) }.getOrNull()?.let { collectionCache.put("tmdb:$series", it) }
                     }
                 }
+                // The rows below the cast wait this long for what stands above them, then show without.
+                val until = android.os.SystemClock.uptimeMillis() + REVIEWS_WAIT_MS
+                fun <T> soon(future: java.util.concurrent.Future<T>): T? =
+                    runCatching { future.get((until - android.os.SystemClock.uptimeMillis()).coerceAtLeast(1), TimeUnit.MILLISECONDS) }.getOrNull()
+                val early = if (asked == null) emptyList() else soon(asked.first)
+                free?.let { soon(it)?.let { found -> collectionCache.put(item.imdbId, found) } }
+                var late: ((List<Reviews.Review>) -> Unit)? = null
+                runOnUiThread {
+                    if (!isDestroyed && id == generation && host.isAttachedToWindow) {
+                        if (extra != null && key.isNotBlank()) discoveryCache.put(cacheKey, TimedDetails(extra))
+                        collectionRow(id, item, extra ?: none, series, free)
+                        late = renderExtra(extra ?: none, early)
+                    }
+                }
+                if (asked == null) return@execute
+                // Then the first site's when they were late, and what the other one adds.
+                for (part in if (early == null) listOf(asked.first, asked.all) else listOf(asked.all))
+                    runCatching { part.get(20, TimeUnit.SECONDS) }.getOrNull()?.let { found -> runOnUiThread { late?.invoke(found) } }
             }
         }
     }
 
+    private val reviewLoader by lazy { dev.pov.tv.data.ReviewLoader(java.io.File(cacheDir, "reviews")) }
+
+    /** Starts looking for [item]'s reviews, or joins the search already on; null for a title no site knows by its id. */
+    private fun askReviews(item: MediaItemData): dev.pov.tv.data.ReviewLoader.Ask? {
+        if (publicPreview || !item.imdbId.matches(Regex("tt\\d{5,12}")) || item.type !in setOf("movie", "series")) return null
+        val key = store.get(TMDB_KEY); val region = tmdbRegion(); val language = TmdbCatalog.language
+        fun ask(site: String, load: () -> List<Reviews.Review>) = runCatching(load)
+            .onFailure { DiagLog.i("PovReviews", "$site ${item.imdbId}: ${it.javaClass.simpleName}") }.getOrThrow()
+        return reviewLoader.ask("${detailsKey(item)}:$language:${key.isBlank()}",
+            tmdb = { if (key.isBlank()) emptyList() else ask("TMDB") { TmdbCatalog(this, key, region).reviews(item.imdbId, item.type) } },
+            trakt = { ask("Trakt") { Reviews.trakt(item.imdbId, item.type, setOf("en", language.substringBefore('-'))) } })
+    }
+
+    /** Runs [steps] in order: the first [now] at once, then one a frame while page [id] shows, so none holds the screen up. */
+    private fun inSteps(id: Int, view: View, steps: List<() -> Unit>, now: Int = 1) {
+        steps.take(now).forEach { it() }
+        val rest = ArrayDeque(steps.drop(now))
+        if (rest.isEmpty()) return
+        view.postOnAnimation(object : Runnable {
+            override fun run() {
+                if (isDestroyed || id != generation) return
+                rest.removeFirst()()
+                if (rest.isNotEmpty()) view.postOnAnimation(this)
+            }
+        })
+    }
+
+    /** The reviews' place on the details page, with [now] in it; the answer puts later ones there, after those shown. Without any it takes no room. */
+    private fun reviewsRow(id: Int, host: LinearLayout, title: String, now: List<Reviews.Review>): (List<Reviews.Review>) -> Unit {
+        val slot = column().apply { tag = "details-reviews"; clipChildren = false }
+        host.addView(slot, margin(-1, -2))
+        var shown = emptyList<Reviews.Review>()
+        var row: LinearLayout? = null
+        fun add(more: List<Reviews.Review>) {
+            val first = shown.size; shown = shown + more
+            val line = row ?: run {
+                slot.addView(text(getString(R.string.t_reviews), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
+                horizontalRow(slot).also { row = it }
+            }
+            val photos = mutableListOf<() -> Unit>()
+            inSteps(id, slot, more.mapIndexed { index, review -> {
+                line.addView(reviewCard(review, photos) { ReviewWindow(this, title, shown, first + index, ::reviewFacts) { read -> if (DeviceLayout.tv) line.getChildAt(read)?.requestFocus() }.show() },
+                    margin(if (DeviceLayout.phone) 270 else 340, if (DeviceLayout.phone) 154 else 168, right = 12))
+            } } + {
+                // Their small photos come after the cast's.
+                slot.postDelayed({ if (id == generation) loadWhenNear(line, photos) }, REVIEW_PHOTOS_AFTER_MS); Unit
+            }, now = if (first == 0) 3 else 0)
+        }
+        if (now.isNotEmpty()) add(now)
+        return late@{ reviews ->
+            if (isDestroyed || id != generation || !slot.isAttachedToWindow) return@late
+            val more = Reviews.added(shown, reviews).drop(shown.size)
+            if (more.isEmpty()) return@late
+            if (shown.isNotEmpty()) { add(more); return@late }
+            add(more)
+            slot.alpha = 0f; slot.animate().alpha(1f).setDuration(300).start()
+            // Focus already below: the page moves with it instead of jumping.
+            val focused = currentFocus ?: return@late
+            val here = IntArray(2); val there = IntArray(2); slot.getLocationOnScreen(here); focused.getLocationOnScreen(there)
+            if (DeviceLayout.tv && there[1] >= here[1]) slot.post { if (id == generation) scroller.scrollBy(0, slot.height) }
+        }
+    }
+
+    private fun reviewScore(review: Reviews.Review) =
+        if (review.rating > 0) "\u2605 " + String.format(java.util.Locale.ENGLISH, "%.1f", review.rating).removeSuffix(".0") + "/10" else ""
+    private fun reviewPlace(review: Reviews.Review): String {
+        val date = runCatching { java.time.LocalDate.parse(review.date).format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.getDefault())) }.getOrDefault("")
+        return listOf(review.source, date).filter(String::isNotBlank).joinToString(" \u00b7 ")
+    }
+    private fun reviewFacts(review: Reviews.Review) = listOf(reviewScore(review), reviewPlace(review)).filter(String::isNotBlank).joinToString(" \u00b7 ")
+
+    /** One review: who, their score, where and when, and its first lines. OK ([open]) shows all of it. */
+    private fun reviewCard(review: Reviews.Review, photos: MutableList<() -> Unit>?, open: () -> Unit): View {
+        val card = column().apply {
+            tag = "review:${review.source}:${review.author}"; setPadding(dp(14), dp(12), dp(14), dp(12))
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
+            background = rounded(panel, 12)
+            setOnFocusChangeListener { view, focused -> view.background = if (focused) rounded(withAlpha(Color.WHITE, 46), 12, Color.WHITE) else rounded(panel, 12) }
+        }
+        val score = reviewScore(review); val where = reviewPlace(review); val facts = reviewFacts(review)
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val photo = FrameLayout(this).apply { background = oval(withAlpha(Color.WHITE, 36)) }
+        photo.addView(text(review.author.take(1).uppercase(), 14, muted, true).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
+        if (review.avatar.isNotBlank()) photo.addView(FixedSizeImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP; background = oval(Color.TRANSPARENT)
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND; clipToOutline = true
+            if (photos != null) photos += { image(this, review.avatar) } else image(this, review.avatar)
+        }, FrameLayout.LayoutParams(-1, -1))
+        head.addView(photo, margin(34, 34, right = 10))
+        val who = column()
+        who.addView(text(review.author, 13, ink, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        who.addView(text(where, 11, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, margin(-1, -2, top = 3))
+        head.addView(who, LinearLayout.LayoutParams(0, -2, 1f))
+        // Their score at the card's right edge, where every card has it.
+        if (score.isNotEmpty()) head.addView(text(score, 13, IMDB_YELLOW, true).apply { maxLines = 1 }, margin(-2, -2).apply { leftMargin = dp(10) })
+        card.addView(head, margin(-1, -2))
+        // Only what five lines can hold: a long review is slow to lay out whole.
+        card.addView(text(review.text.take(600).replace(Regex("\\s+"), " "), if (DeviceLayout.phone) 12 else 13, 0xFFE6E6E6.toInt()).apply {
+            maxLines = 5; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.15f)
+        }, margin(-1, -2, top = 10))
+        card.contentDescription = "${review.author}, $facts. ${review.text.take(300)}"
+        card.setOnClickListener { open() }
+        return card
+    }
+
     private val collectionCache = LruCache<String, TmdbCatalog.MovieCollection>(20)
 
-    /** Under the cast: the film series [item] belongs to, in release order, starting at this film. Added once it is known. */
-    private fun collectionRow(id: Int, item: MediaItemData, collectionId: Long, host: LinearLayout) {
-        val key = store.get(TMDB_KEY)
+    /**
+     * Under the cast: the film series [item] belongs to, in release order, starting at this film. TMDB names the series with
+     * the details, so its heading and room are there from the start and the films fill them; nothing below moves.
+     */
+    private fun collectionRow(id: Int, item: MediaItemData, extra: TmdbCatalog.DetailExtras, host: LinearLayout,
+                              free: java.util.concurrent.Future<TmdbCatalog.MovieCollection?>? = null) {
+        val key = store.get(TMDB_KEY); val collectionId = extra.collectionId
         if (item.type != "movie" || (key.isNotBlank() && collectionId <= 0)) return
         val cacheKey = if (key.isBlank()) item.imdbId else "tmdb:$collectionId"
+        var held: LinearLayout? = null
+        fun heading(name: String): LinearLayout {
+            host.addView(text(name, theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
+            return horizontalRow(host)
+        }
         fun show(found: TmdbCatalog.MovieCollection) {
-            if (isDestroyed || id != generation || !host.isAttachedToWindow || host.childCount > 0) return
-            host.addView(text(found.name, theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 14, bottom = 6))
-            val row = horizontalRow(host)
+            if (isDestroyed || id != generation || !host.isAttachedToWindow || (host.childCount > 0 && held == null)) return
+            val waited = held != null
+            val row = held ?: heading(found.name)
+            val empty = (0 until row.childCount).map(row::getChildAt)
+            held = null
             var here: View? = null
             found.items.forEach { film ->
                 val own = film.imdbId == item.imdbId
@@ -9106,8 +9317,11 @@ class MainActivity : Activity() {
                 if (own) here = card
                 row.addView(card, margin(cardWidth(), theme.layout.cardHeightDp, right = theme.layout.cardGapDp))
             }
+            // The viewer waits on an empty card: this film's takes over before those go, so focus never leaves the row.
+            if (empty.any { it.isFocused }) (here ?: row.getChildAt(empty.size))?.requestFocus()
+            empty.forEach(row::removeView)
             // Focus already further down the page (genres, crew): the page moves with it instead of jumping.
-            val below = (host.parent as? View)?.hasFocus() == true
+            val below = !waited && (host.parent as? View)?.hasFocus() == true
             host.post {
                 if (id != generation) return@post
                 if (below) scroller.scrollBy(0, host.height)
@@ -9115,11 +9329,54 @@ class MainActivity : Activity() {
             }
         }
         collectionCache.get(cacheKey)?.let { show(it); return }
-        val region = tmdbRegion(); val unnamed = getString(R.string.t_film_series)
+        if (extra.collectionName.isNotBlank()) held = heading(extra.collectionName).also { row ->
+            repeat(if (DeviceLayout.phone) 3 else 6) {
+                row.addView(View(this).apply {
+                    background = rounded(panel, theme.layout.cornerRadiusDp)
+                    // ▼ from the cast stops here too, instead of passing a row that is still loading.
+                    if (DeviceLayout.tv) {
+                        isFocusable = true
+                        setOnFocusChangeListener { _, focused -> background = rounded(panel, theme.layout.cornerRadiusDp).apply { if (focused) setStroke(dp(2), Color.WHITE) } }
+                    }
+                }, margin(cardWidth(), theme.layout.cardHeightDp, right = theme.layout.cardGapDp))
+            }
+        }
+        val region = tmdbRegion()
         worker.execute {
-            val found = runCatching { if (key.isBlank()) dev.pov.tv.data.FreeCollections().of(item.imdbId, unnamed) else TmdbCatalog(this, key, region).collection(collectionId) }
-                .onFailure { dev.pov.tv.DiagLog.i("PovCollection", "${item.imdbId}: ${it.javaClass.simpleName}: ${it.message?.take(120)}") }.getOrNull() ?: return@execute
-            runOnUiThread { collectionCache.put(cacheKey, found); show(found) }
+            val found = runCatching { if (key.isBlank()) free?.get(20, TimeUnit.SECONDS) else savedCollection("tmdb:$collectionId") { TmdbCatalog(this, key, region).collection(collectionId) } }
+                .onFailure { dev.pov.tv.DiagLog.i("PovCollection", "${item.imdbId}: ${it.javaClass.simpleName}: ${it.message?.take(120)}") }.getOrNull()
+            runOnUiThread {
+                if (found != null) { collectionCache.put(cacheKey, found); show(found) }
+                // A series of one film, or no answer: its room goes.
+                else if (id == generation && held != null) {
+                    if (held?.hasFocus() == true && focusController.next(View.FOCUS_DOWN) != null) focusController.move(View.FOCUS_DOWN)
+                    else if (held?.hasFocus() == true) detailsPlayButton?.requestFocus()
+                    held = null; host.removeAllViews()
+                }
+            }
+        }
+    }
+
+    private val titleFacts = LruCache<String, ImdbRatings.Facts>(300)
+    private val factsAsked = mutableSetOf<String>()
+    private val factsWaiters = mutableMapOf<String, () -> Unit>()
+
+    /** Age rating, release day, length and genres of [ids] (one small IMDb request, kept while the app runs); [then] once the first is known. */
+    private fun requestFacts(ids: List<String>, then: (() -> Unit)? = null) {
+        if (publicPreview) return
+        val wanted = ids.filter { it.matches(imdbIdPattern) }.distinct()
+        if (then != null) wanted.firstOrNull()?.let { factsWaiters[it] = then }
+        val missing = wanted.filter { titleFacts.get(it) == null && it !in factsAsked }.take(8)
+        if (missing.isEmpty()) return
+        factsAsked += missing
+        nearWarmer.execute {
+            val found = runCatching { ImdbRatings().facts(missing) }.getOrDefault(emptyMap())
+            runOnUiThread {
+                factsAsked -= missing.toSet()
+                if (isDestroyed) return@runOnUiThread
+                found.forEach { (id, facts) -> titleFacts.put(id, facts) }
+                missing.mapNotNull(factsWaiters::remove).forEach { it() }
+            }
         }
     }
 
@@ -9133,8 +9390,15 @@ class MainActivity : Activity() {
     private fun imdbRatingSettled(id: String) = imdbTitleScores.get(id).fresh() != null ||
         (unratedUntil.get(id) ?: 0L) > android.os.SystemClock.elapsedRealtime()
     private fun rememberUnrated(id: String) { unratedUntil.put(id, android.os.SystemClock.elapsedRealtime() + 60_000) }
+    private var factsWarm: Runnable? = null
     private fun warmRowScores(row: ViewGroup, card: View) {
         if (publicPreview || !::store.isInitialized) return
+        factsWarm?.let(row::removeCallbacks)
+        factsWarm = Runnable {
+            if (!card.hasFocus()) return@Runnable
+            val index = row.indexOfChild(card)
+            requestFacts(listOf(index, index + 1, index + 2, index + 3, index - 1).mapNotNull { (row.getChildAt(it)?.getTag(R.id.pov_tile_item) as? MediaItemData)?.imdbId })
+        }.also { row.postDelayed(it, 200) }
         val mdbKey = store.get(dev.pov.tv.data.MdbListRatings.KEY)
         if (mdbKey.isNotBlank()) {
             // MDBList: once focus rests a moment, the next two titles and the previous one are asked for ahead.
@@ -9289,7 +9553,7 @@ class MainActivity : Activity() {
     /**
      * The page's closing facts (director or creators, dates, runtime, studio, money) in a label-over-value grid,
      * three across on TV and two on the phone. On TV the block takes focus as one quiet target, so Down from the
-     * keywords scrolls it into view.
+     * genres scrolls it into view.
      */
     private fun aboutSection(host: LinearLayout, facts: List<Pair<String, String>>) {
         host.addView(text(getString(R.string.t_about), theme.layout.sectionTitleSizeSp, ink, true), margin(-1, -2, top = 18, bottom = 6))
@@ -9420,26 +9684,6 @@ class MainActivity : Activity() {
             row.addView(chip, LinearLayout.LayoutParams(chipWidth, dp(44)).apply { rightMargin = dp(8) })
             used += chipWidth + dp(8)
         }
-    }
-
-    private fun keywordPage(type: String, topic: TmdbCatalog.Topic, number: Int = 1) {
-        current = { keywordPage(type, topic, number) }
-        val id = page(topic.name, getString(R.string.t_x_with_this_keyword_tmdb, if (type == "movie") L10n.tr(R.string.t_movies, "Movies") else L10n.tr(R.string.t_tv_shows, "TV shows")))
-        val key = store.get(TMDB_KEY)
-        if (key.isBlank()) { body.addView(text(getString(R.string.t_connect_tmdb_in_settings_to_browse), 14, muted)); return }
-        val region = tmdbRegion()
-        val seen = mutableSetOf<String>()
-        // Later pages load below as the grid is scrolled (see autoMore).
-        fun load(page: Int, pressed: Boolean = false): Unit = read(id, { TmdbCatalog(this, key, region).keywordTitles(type, topic.id, page) }, retrySameLoad = page != number) { loaded ->
-            val items = loaded.filter { seen.add(it.type + it.imdbId) }
-            if (page == number && items.isEmpty()) body.addView(text(if (number == 1) getString(R.string.t_no_titles_found_for_this_keyword) else getString(R.string.t_no_more_titles_found_for_this), 14, muted), margin(-1, -2, top = 16))
-            val before = body.childCount
-            if (items.isNotEmpty()) mediaGrid(items)
-            if (pressed) (body.getChildAt(before) as? ViewGroup)?.getChildAt(0)?.takeIf { DeviceLayout.tv }?.requestFocus()
-            if (page == number && number > 1) body.addView(button(getString(R.string.t_previous_page)) { keywordPage(type, topic, number - 1) }, margin(180, 44, top = 12))
-            if (items.isNotEmpty() && page < 500) catalogMore(page + 1, ::load)
-        }
-        load(number)
     }
 
     /** An actor's page: their portrait and name, then a row of their films and a row of their shows. */
@@ -12591,6 +12835,7 @@ class MainActivity : Activity() {
                     altLibraries.isNotEmpty() -> openAltMountLibrary(altLibraries.first(), replace = true)
                     services.first() == "offcloud" -> offcloudCloud()
                     services.first() == "premiumize" -> premiumizeCloud(null, DebridServices.name("premiumize"))
+                    services.first() in dev.pov.tv.data.DebridLibrary.SERVICES -> debridLibrary(services.first())
                     else -> cloud("torrents")
                 }
                 return@read
@@ -12598,7 +12843,7 @@ class MainActivity : Activity() {
             if (services.isEmpty() && libraries.isEmpty() && nzbLibraries.isEmpty() && altLibraries.isEmpty() && iptvLibraries.isEmpty()) body.addView(button(getString(R.string.t_connect_a_debrid_service_in_settings)) { navigate { debridServicesPage() } }, margin(-1, 44))
             services.forEach { service ->
                 body.addView(button(getString(R.string.t_x_cloud, DebridServices.name(service))) {
-                    navigate { when (service) { "offcloud" -> offcloudCloud(); "premiumize" -> premiumizeCloud(null, DebridServices.name(service)); else -> cloud("torrents") } }
+                    navigate { when (service) { "offcloud" -> offcloudCloud(); "premiumize" -> premiumizeCloud(null, DebridServices.name(service)); in dev.pov.tv.data.DebridLibrary.SERVICES -> debridLibrary(service); else -> cloud("torrents") } }
                 }, margin(-1, 44, bottom = 8))
             }
             libraries.forEach { library ->
@@ -12651,7 +12896,7 @@ class MainActivity : Activity() {
      * viewer signs in once; only the token StreamNZB returns is saved, encrypted, never the password.
      */
     private fun signInStreamNzb(library: StreamNzbSource, then: () -> Unit = {}) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         content.addView(text(L10n.tr(R.string.t_sign_in_with_your_streamnzb_dashboard, "Sign in with your StreamNZB dashboard login (%1\$s). Only the sign-in token is kept on this device.", library.origin.removePrefix("https://")), 13, muted), margin(-1, -2, bottom = 8))
         val user = TvEditText(this).apply {
             hint = L10n.tr(R.string.t_streamnzb_username, "StreamNZB username"); setSingleLine()
@@ -12786,7 +13031,7 @@ class MainActivity : Activity() {
 
     /** AltMount's library is its WebDAV folders: the viewer enters the WebDAV login once (it is needed to play files). */
     private fun signInAltMount(library: AltMountSource, then: () -> Unit = {}) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         content.addView(text(L10n.tr(R.string.t_enter_altmount_s_webdav_login_x, "Enter AltMount's WebDAV login (%1\$s%2\$s). It is kept encrypted on this device and used to play library files.", library.origin.removePrefix("https://"), AltMountLibrary.ROOT), 13, muted), margin(-1, -2, bottom = 8))
         val user = TvEditText(this).apply {
             hint = L10n.tr(R.string.t_webdav_username, "WebDAV username"); setSingleLine()
@@ -12952,6 +13197,78 @@ class MainActivity : Activity() {
             focusAfterRender(id)
         }
     }
+
+    private val videoName = Regex("\\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mpg|mpeg|wmv)$", RegexOption.IGNORE_CASE)
+
+    /** What the viewer has on [service] (Real-Debrid, AllDebrid, Debrid-Link, Deepbrid, Torrin): its torrents, and the [links] it unlocked. */
+    private fun debridLibrary(service: String, links: Boolean = false) {
+        current = { debridLibrary(service, links) }; destination = "library"; refreshNavigation()
+        val id = page(DebridServices.name(service), getString(if (links) R.string.dlib_links_hint else R.string.dlib_torrents_hint, DebridServices.name(service)))
+        val tabs = listOf(getString(R.string.t_torrents) to { debridLibrary(service) }, getString(R.string.dlib_links) to { debridLibrary(service, true) })
+        if (DeviceLayout.phone) phoneTabs(tabs)
+        else horizontalRow().let { row -> tabs.forEach { (title, open) -> row.addView(button(title) { open() }.apply { gravity = Gravity.CENTER }, margin(190, 44, right = 10)) } }
+        val library = dev.pov.tv.data.DebridLibrary(store)
+        var choices: TvChoiceList? = null
+        /** The new cards of one page; the first of them. */
+        fun add(entries: List<LibraryEntry>): View? {
+            if (entries.isEmpty()) return null
+            if (flix) { val before = body.childCount; libraryGrid(entries); return (body.getChildAt(before) as? ViewGroup)?.getChildAt(0) }
+            val list = choices ?: TvChoiceList(this).also { choices = it; body.addView(it, margin(-1, -2)) }
+            val at = list.childCount
+            entries.forEach { entry -> list.addChoice(cloudRow(entry.key, entry.name, entry.caption, entry.action)) }
+            return list.getChildAt(at)
+        }
+        fun torrent(entry: dev.pov.tv.data.DebridLibrary.Torrent): LibraryEntry {
+            val waiting = getString(R.string.t_not_ready_yet) + (if (entry.percent in 1..99) " \u00b7 ${entry.percent}%" else "")
+            return LibraryEntry("$service:${entry.id}", entry.name, if (entry.ready) getString(R.string.t_ready) else waiting) {
+                if (entry.ready) navigate { debridLibraryFiles(service, entry) } else toast(waiting)
+            }
+        }
+        fun load(from: String?): dev.pov.tv.data.DebridLibrary.Page<LibraryEntry> = when {
+            !links -> library.torrents(service, from).let { found -> dev.pov.tv.data.DebridLibrary.Page(found.items.map(::torrent), found.next) }
+            service == "torrin" -> library.others(from).let { found -> dev.pov.tv.data.DebridLibrary.Page(found.items.map(::torrent), found.next) }
+            else -> library.links(service, from).let { found -> dev.pov.tv.data.DebridLibrary.Page(found.items.filter { videoName.containsMatchIn(it.name) }.map { file ->
+                LibraryEntry("$service:link:${file.id}", file.name, if (file.size > 0) fileSize(CloudFile(file.id, file.name, file.size)) else DebridServices.name(service)) { playDebridFile(service, file, unlocked = true) }
+            }, found.next) }
+        }
+        fun showMore(next: String) {
+            lateinit var more: TextView
+            more = button(getString(R.string.t_show_more)) {
+                read(id, { load(next) }) { found ->
+                    val focused = more.isFocused
+                    // The button stays until the new cards are there: focus goes from it to the first of them.
+                    val first = add(found.items)
+                    if (focused && DeviceLayout.tv) (first ?: body.getChildAt(body.indexOfChild(more) - 1))?.requestFocus()
+                    body.removeView(more); found.next?.let(::showMore)
+                }
+            }.apply { gravity = Gravity.CENTER }
+            body.addView(more, margin(200, 44, top = 12))
+        }
+        read(id, { load(null) }) { found ->
+            if (found.items.isEmpty() && found.next == null) body.addView(text(getString(R.string.dlib_empty, DebridServices.name(service)), 15, muted))
+            add(found.items); found.next?.let(::showMore)
+            focusAfterRender(id)
+        }
+    }
+
+    private fun debridLibraryFiles(service: String, torrent: dev.pov.tv.data.DebridLibrary.Torrent) {
+        current = { debridLibraryFiles(service, torrent) }
+        val id = page(torrent.name, getString(R.string.t_choose_a_video_file))
+        read(id, { dev.pov.tv.data.DebridLibrary(store).files(service, torrent).filter { videoName.containsMatchIn(it.name) }.sortedBy { it.name.lowercase() } }) { files ->
+            if (files.isEmpty()) body.addView(text(getString(R.string.t_no_playable_video_files_are_available), 15, muted))
+            val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
+            files.forEach { file -> choices.addChoice(cloudRow("$service:${torrent.id}:${file.id}", file.name,
+                if (file.size > 0) fileSize(CloudFile(file.id, file.name, file.size)) else DebridServices.name(service)) { playDebridFile(service, file) }) }
+            focusAfterRender(id)
+        }
+    }
+
+    private fun playDebridFile(service: String, file: dev.pov.tv.data.DebridFile, unlocked: Boolean = false) =
+        load(generation, { dev.pov.tv.data.DebridLibrary(store).url(service, file, unlocked) }) { url ->
+            playingSourceText = ""; mediaFile(file.name, file.size)
+            // The name and size, not the link: that one changes, and the resume point must not.
+            play(url, file.name, null, "$service:${file.name}:${file.size}", service)
+        }
 
     /** A Premiumize cloud folder ([folderId] null: the top one): folders open, video files play. */
     private fun premiumizeCloud(folderId: String?, title: String) {
@@ -13766,7 +14083,8 @@ class MainActivity : Activity() {
                     onConnected = {
                         toast("$name connected")
                         if (destination == "settings") refreshSettings()
-                    }).also { it.show() }
+                    },
+                    phone = { dialog, input, status -> addKeyPhone(dialog, status, "key" to input) }).also { it.show() }
             }
         }
         // Real-Debrid: play its converted stream instead of the original file (for files this device can't play, or always).
@@ -14039,6 +14357,7 @@ class MainActivity : Activity() {
         // Adding comes first in each card: "Add news provider" / "Add indexer" were the last rows, under the settings.
         val providerCard = settingsGroup("", null, heading = false)
         settingsRow(providerCard, "+  " + getString(R.string.t_add_news_provider), "", getString(R.string.t_pick_yours_from_the_list_or)) { chooseNewsProviderPreset() }
+        if (DeviceLayout.tv) { usenetProviderButtons(providerCard, providers); return }
         if (providers.isNotEmpty()) holdHint(providerCard, getString(R.string.t_a_provider))
         fun providerValue(provider: dev.pov.tv.data.NewsProvider) = listOfNotNull(if (provider.backup) getString(R.string.t_backup) else getString(R.string.t_main),
             providerPingLabel(provider)).joinToString(" · ")
@@ -14070,15 +14389,65 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * TV: each news provider with its own buttons (main or backup, on or off, Manage, Move), like the debrid services.
+     * Holding OK on any of them lifts the row; it used to open the menu, with Move inside.
+     */
+    private fun usenetProviderButtons(card: LinearLayout, providers: List<NewsProvider>) {
+        val rows = ArrayList<View>()
+        val ids = providers.map { it.id }
+        fun changed(provider: NewsProvider, tagName: String, change: (NewsProvider) -> NewsProvider) =
+            saveNewsProviders(providers.map { if (it.id == provider.id) change(it) else it }, "$tagName:${provider.name}")
+        // Order says which provider is asked first: saved when put down.
+        val drop: (List<String>, String) -> Unit = { order, moved ->
+            saveNewsProviders(order.mapNotNull { id -> providers.firstOrNull { it.id == id } }, "provider-manage:${providers.first { it.id == moved }.name}")
+        }
+        if (providers.size > 1) moveHint(card, top = 8)
+        val pageGeneration = generation
+        providers.forEachIndexed { index, provider ->
+            settingsDivider(card)
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)); clipToPadding = false; clipChildren = false }
+            val copy = column()
+            copy.addView(text(provider.name, 14, if (provider.enabled) ink else muted, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            fun status() = listOfNotNull(providerPingLabel(provider), getString(R.string.t_x_x_x_x_connections_pipeline, provider.host, provider.port,
+                if (provider.tls) "SSL" else L10n.tr(R.string.t_no_ssl, "No SSL"), provider.connections, provider.pipelineDepth)).filter { it.isNotBlank() }.joinToString(" \u00b7 ")
+            val statusText = text(status(), 11, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+            colorPings(statusText)
+            if (provider.enabled) measurePing(provider.host, provider.port, pageGeneration) { statusText.text = status(); colorPings(statusText) }
+            copy.addView(statusText, margin(-1, -2, top = 2))
+            line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            fun control(label: String, tagName: String, description: String, width: Int, action: () -> Unit) =
+                line.addView(button(label) { action() }.apply {
+                    gravity = Gravity.CENTER; tag = "$tagName:${provider.name}"; contentDescription = "${provider.name} \u00b7 $description"
+                }, margin(width, 38).apply { leftMargin = dp(6) })
+            val role = getString(if (provider.backup) R.string.t_backup else R.string.t_main)
+            control(role, "provider-role", role, 84) { changed(provider, "provider-role") { it.copy(backup = !provider.backup) } }
+            val state = getString(if (provider.enabled) R.string.t_on else R.string.t_off)
+            control(state, "provider-switch", state, 56) { changed(provider, "provider-switch") { it.copy(enabled = !provider.enabled) } }
+            control(getString(R.string.t_manage_2), "provider-manage", getString(R.string.t_manage_2), 84) { newsProviderActions(provider) }
+            if (providers.size > 1) control("⇅  " + getString(R.string.htm_move), "provider-move", getString(R.string.htm_move), 84) { HoldToMove.start(rows, ids, index, drop) }
+            card.addView(line, margin(-1, -2)); rows += line
+        }
+        HoldToMove.attach(rows, ids, drop)
+    }
+
     private fun usenetIndexerRows(providers: List<NewsProvider>, indexerConfig: NewznabIndexers, indexers: List<NewznabIndexer>, nextTier: Int) {
-        fun addIndexerRow(card: LinearLayout) = settingsRow(card, "+  " + getString(R.string.t_add_indexer), "",
-            if (providers.none { it.enabled }) getString(R.string.t_add_a_news_provider_first_indexer) else getString(R.string.t_pick_a_known_indexer_and_enter)) { chooseIndexerPreset() }
+        fun addIndexerRow(card: LinearLayout) {
+            settingsRow(card, "+  " + getString(R.string.t_add_indexer), "",
+                if (providers.none { it.enabled }) getString(R.string.t_add_a_news_provider_first_indexer) else getString(R.string.t_pick_a_known_indexer_and_enter)) { chooseIndexerPreset() }
+            if (indexers.size > 1) allOnOff(card, indexers.count { it.enabled }, indexers.size, "indexer-all", remove = {
+                removeSeveral(indexers.sortedWith(compareBy({ it.backupOnly }, { it.priority })), { it.name }, { false }, R.string.rm_confirm_short) { chosen ->
+                    val gone = chosen.map { it.id }.toSet()
+                    saveIndexers(runCatching { indexerConfig.load() }.getOrDefault(indexers).filter { it.id !in gone }, "setting:+  " + getString(R.string.t_add_indexer))
+                }
+            }) { on -> saveIndexers(indexers.map { it.copy(enabled = on) }, "indexer-all-" + if (on) "on" else "off") }
+        }
         val indexerPings = mutableListOf<Triple<String, String, () -> String>>()
         // One card per priority, saying when it is searched; without priorities, one card as before.
         val prioritized = indexers.map { it.priority }.distinct().size > 1 || indexers.any { it.backupOnly }
         val levels = indexers.sortedWith(compareBy({ it.backupOnly }, { it.priority })).groupBy { if (it.backupOnly) -1 else it.priority }
         // With priorities the indexers are several cards: adding gets its own card above them, not inside Priority 1.
-        if (prioritized) settingsGroup(getString(R.string.t_indexers), "library").let { addIndexerRow(it); holdHint(it, getString(R.string.t_an_indexer)) }
+        if (prioritized) settingsGroup(getString(R.string.t_indexers), "library").let { addIndexerRow(it); if (!DeviceLayout.tv) holdHint(it, getString(R.string.t_an_indexer)) }
         linkColumns(levels.entries.flatMapIndexed { index, (level, group) ->
             val title = when {
                 !prioritized -> getString(R.string.t_indexers)
@@ -14087,7 +14456,7 @@ class MainActivity : Activity() {
                 else -> L10n.tr(R.string.t_indexers_next_heading, "Priority %1\$s · together, only if the ones above find %2\$s", level, nextTierShortfall(nextTier))
             }
             val card = settingsGroup(title, "library")
-            if (index == 0 && !prioritized) { addIndexerRow(card); holdHint(card, getString(R.string.t_an_indexer)) }
+            if (index == 0 && !prioritized) { addIndexerRow(card); if (!DeviceLayout.tv) holdHint(card, getString(R.string.t_an_indexer)) }
             group.map { indexer ->
                 val host = if (EasynewsIndexer.isEasynews(indexer)) getString(R.string.eni_row_detail) else runCatching { java.net.URI(indexer.url).host }.getOrNull().orEmpty()
                 val today = indexerConfig.searchesToday(indexer.id)
@@ -14099,8 +14468,12 @@ class MainActivity : Activity() {
                 val pingable = !EasynewsIndexer.isEasynews(indexer) && indexer.enabled
                 fun value() = listOfNotNull(host, hostPort(indexer.url)?.takeIf { pingable }?.let { (h, port) -> pingLabel(h, port) }).joinToString(" · ")
                 val rest = listOf(speed, limit, grabs, usage).filter { it.isNotBlank() }.joinToString(" · ")
-                if (pingable) indexerPings += Triple("indexer-switch:${indexer.name}", indexer.url) { listOf(value(), rest).filter(String::isNotBlank).joinToString(" \u00b7 ") }
-                switchSettingsRow(card, indexer.name, value(), listOf(speed, limit, grabs, usage).filter { it.isNotBlank() }.joinToString(" · "),
+                if (pingable) indexerPings += Triple((if (DeviceLayout.tv) "indexer-row:" else "indexer-switch:") + indexer.name, indexer.url) { listOf(value(), rest).filter(String::isNotBlank).joinToString(" \u00b7 ") }
+                if (DeviceLayout.tv) indexerButtons(card, indexer.name, listOf(value(), rest).filter(String::isNotBlank).joinToString(" \u00b7 "), indexer.enabled, indexer.backupOnly, "indexer",
+                    role = { saveIndexers(indexers.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, "indexer-role:${indexer.name}") },
+                    toggle = { saveIndexers(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "indexer-switch:${indexer.name}") },
+                    manage = { indexerActions(indexer) })
+                else switchSettingsRow(card, indexer.name, value(), listOf(speed, limit, grabs, usage).filter { it.isNotBlank() }.joinToString(" · "),
                     indexer.enabled, "indexer-switch",
                     toggle = { saveIndexers(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "indexer-switch:${indexer.name}") },
                     menu = { indexerActions(indexer) })
@@ -14653,8 +15026,9 @@ class MainActivity : Activity() {
     private fun newsProviderActions(provider: NewsProvider, move: (() -> Unit)? = null) {
         val all = runCatching { NewsProviders(store).load() }.getOrDefault(emptyList())
         val index = all.indexOfFirst { it.id == provider.id }
-        val focus = "setting:${provider.name}"
+        val focus = (if (DeviceLayout.tv) "provider-manage:" else "provider-switch:") + provider.name
         val actions = mutableListOf<Pair<String, () -> Unit>>(
+            (if (provider.backup) getString(R.string.t_use_as_a_main_provider) else getString(R.string.t_use_as_a_backup_only)) to { saveNewsProviders(all.map { if (it.id == provider.id) it.copy(backup = !provider.backup) else it }, focus) },
             getString(R.string.t_edit) to { editNewsProvider(provider, null) },
             getString(R.string.t_test_the_login) to { testNewsProvider(provider) },
             getString(R.string.t_auto_tune_menu) to { chooseAutoTune(provider) },
@@ -14665,8 +15039,7 @@ class MainActivity : Activity() {
                     .setPositiveButton(getString(R.string.t_allow)) { _, _ -> saveNewsProviders(all.map { if (it.id == provider.id) it.copy(allowPlain = true) else it }, focus) }
                     .setNegativeButton(getString(R.string.t_cancel), null).show()
             },
-            (if (provider.enabled) getString(R.string.t_turn_off) else getString(R.string.t_turn_on)) to { saveNewsProviders(all.map { if (it.id == provider.id) it.copy(enabled = !provider.enabled) else it }, focus) },
-            (if (provider.backup) getString(R.string.t_use_as_a_main_provider) else getString(R.string.t_use_as_a_backup_only)) to { saveNewsProviders(all.map { if (it.id == provider.id) it.copy(backup = !provider.backup) else it }, focus) })
+            (if (provider.enabled) getString(R.string.t_turn_off) else getString(R.string.t_turn_on)) to { saveNewsProviders(all.map { if (it.id == provider.id) it.copy(enabled = !provider.enabled) else it }, focus) })
         if (move != null) actions += getString(R.string.htm_move) to move
         actions += getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, provider.name)) { saveNewsProviders(all.filter { it.id != provider.id }) } }
         PovAlertBuilder(this).setTitle(provider.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
@@ -14888,7 +15261,7 @@ class MainActivity : Activity() {
         // which cut off the box being typed in and the buttons.
         addView(CappedScroll(this@MainActivity, resources.displayMetrics.heightPixels * 58 / 100, reserve = dp(64), measured = !DeviceLayout.phone)
             .apply { addView(form) }, margin(-1, -2))
-        addView(status, margin(-1, -2).apply { setMargins(dp(18), dp(4), dp(18), dp(4)) })
+        addView(status, margin(-1, -2).apply { setMargins(dp(24), dp(4), dp(24), dp(4)) })
     }
 
     /** The window stays above the keyboard; the form in it shrinks to fit ([CappedScroll]). */
@@ -14900,7 +15273,7 @@ class MainActivity : Activity() {
         // The usual dialog box keeps 24 dp clear on each side (meant for full-width fields); in a captioned form the
         // box fills its column so the text has room and every box lines up with its caption.
         if (field is android.widget.EditText) field.background = getDrawable(R.drawable.pov_dialog_field_tight)
-        addView(text(caption ?: " ", 12, muted), margin(-1, -2).apply { leftMargin = dp(4) })
+        addView(text(caption ?: " ", 12, muted), margin(-1, -2))
         addView(field, margin(-1, -2))
     }
 
@@ -14942,24 +15315,36 @@ class MainActivity : Activity() {
     private fun addPhoneButton(dialog: AlertDialog, mode: String, status: TextView?, fields: Map<String, TextView>, filled: () -> Unit = {}) {
         if (!DeviceLayout.tv || publicPreview) return
         val test = dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL) ?: return
+        val ask = View.OnClickListener {
+            accountDialogs.phoneForm(mode) { sent ->
+                if (!dialog.isShowing) return@phoneForm
+                sent.forEach { (name, value) -> fields[name]?.text = value }
+                status?.text = getString(R.string.t_check_it_then_save); filled()
+            }
+        }
+        // The dialog has only two buttons: its third place is free.
+        if (test.visibility != View.VISIBLE) {
+            test.text = getString(R.string.t_use_phone); test.visibility = View.VISIBLE; test.setOnClickListener(ask); return
+        }
         val row = test.parent as? LinearLayout ?: return
         val at = row.indexOfChild(test)
         row.addView(android.widget.Button(test.context, null, android.R.attr.buttonBarButtonStyle).apply {
             text = getString(R.string.t_use_phone)
-            setOnClickListener {
-                accountDialogs.phoneForm(mode) { sent ->
-                    if (!dialog.isShowing) return@phoneForm
-                    sent.forEach { (name, value) -> fields[name]?.text = value }
-                    status?.text = getString(R.string.t_check_it_then_save); filled()
-                }
-            }
+            setOnClickListener(ask)
         // On the inner side of Test, whichever end of the row this Android version puts it.
         }, if (at == 0) 1 else at, LinearLayout.LayoutParams(test.layoutParams as LinearLayout.LayoutParams))
     }
 
+    /** "Use phone" in a box for one key, or for a login ("user" and "password"); Save is selected once it has arrived. */
+    private fun addKeyPhone(dialog: AlertDialog, status: TextView?, vararg fields: Pair<String, TextView>) =
+        addPhoneButton(dialog, if (fields.size == 1) "key" else "login", status, fields.toMap()) {
+            status?.visibility = View.VISIBLE
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.requestFocus()
+        }
+
     /** Add or edit a news provider: any server, port, SSL on or off, and how many connections to use. */
     private fun editNewsProvider(provider: NewsProvider?, preset: NewsProviders.Preset?, knownUser: String = "") {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val plain = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         // Easynews members already gave this app their login: offer it for the Easynews news server.
         val easynews = if (provider == null && preset?.name == "Easynews") Easynews.credentials(store) else null
@@ -15001,7 +15386,8 @@ class MainActivity : Activity() {
             cell(port, 1, 0); cell(user, 1, 1); cell(password, 1, 2)
             cell(connections, 2, 0); cell(pipeline, 2, 1); cell(tls, 2, 2)
             tls.gravity = Gravity.CENTER_VERTICAL
-            content.addView(grid, margin(-1, -2))
+            // The cells' own side margins, taken back at the edges: the outer boxes line up with the title and buttons.
+            content.addView(grid, margin(-1, -2).apply { leftMargin = -dp(4); rightMargin = -dp(4) })
         } else {
             content.addView(name, margin(-1, -2))
             content.addView(row(host to 3f, port to 1f), margin(-1, -2, top = 4))
@@ -15053,8 +15439,10 @@ class MainActivity : Activity() {
 
     private fun indexerActions(indexer: NewznabIndexer) {
         val all = runCatching { NewznabIndexers(store).load() }.getOrDefault(emptyList())
-        val focus = "setting:${indexer.name}"
+        val focus = (if (DeviceLayout.tv) "indexer-manage:" else "indexer-switch:") + indexer.name
         val actions = listOf<Pair<String, () -> Unit>>(
+            (if (indexer.backupOnly) L10n.tr(R.string.t_use_as_a_main_indexer, "Use as a main indexer") else L10n.tr(R.string.t_use_only_as_backup_free_tier, "Use only as backup (free tier)")) to {
+                saveIndexers(all.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, focus) },
             getString(R.string.t_edit) to { if (EasynewsIndexer.isEasynews(indexer)) editEasynewsIndexer(indexer) else editIndexer(indexer, null) },
             getString(R.string.t_test) to {
                 toast(getString(R.string.t_asking_x, indexer.name))
@@ -15089,8 +15477,6 @@ class MainActivity : Activity() {
                     saveIndexers(all.map { if (it.id == indexer.id) it.copy(dailyGrabLimit = limit) else it }, focus)
                 }
             },
-            (if (indexer.backupOnly) L10n.tr(R.string.t_use_as_a_main_indexer, "Use as a main indexer") else L10n.tr(R.string.t_use_only_as_backup_free_tier, "Use only as backup (free tier)")) to {
-                saveIndexers(all.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, focus) },
             getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, indexer.name)) { saveIndexers(all.filter { it.id != indexer.id }) } })
         PovAlertBuilder(this).setTitle(indexer.name).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
             .setNegativeButton(getString(R.string.t_cancel), null).show()
@@ -15171,7 +15557,7 @@ class MainActivity : Activity() {
      * any indexer, with the videos downloaded by the news providers.
      */
     private fun editEasynewsIndexer(indexer: NewznabIndexer?) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val plain = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         val saved = indexer?.let(EasynewsIndexer::credentials) ?: Easynews.credentials(store)
         val name = usenetField(getString(R.string.t_name), indexer?.name ?: "Easynews", plain)
@@ -15211,7 +15597,7 @@ class MainActivity : Activity() {
 
     /** Add or edit an indexer: a known one with its API key, or any Newznab address. */
     private fun editIndexer(indexer: NewznabIndexer?, preset: NewznabIndexers.Preset?) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val plain = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         val name = usenetField(getString(R.string.t_name), indexer?.name ?: preset?.name?.substringBefore(" (").orEmpty(), plain)
         val address = usenetField(getString(R.string.t_api_address_https_api_example_com), indexer?.url ?: preset?.url.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -15276,7 +15662,8 @@ class MainActivity : Activity() {
         val hasProwlarr = indexers.any { dev.pov.tv.data.ProwlarrSync.serverOf(it) != null }
         fun topRows(card: LinearLayout) {
             settingsRow(card, "+  " + getString(R.string.tz_add), "", getString(R.string.tz_add_desc)) { chooseTorznabKind() }
-            if (indexers.size > 1) allOnOff(card, indexers.count { it.enabled }, indexers.size, "torznab-all") { on -> saveTorznab(indexers.map { it.copy(enabled = on) }, "torznab-all-" + if (on) "on" else "off") }
+            if (indexers.size > 1) allOnOff(card, indexers.count { it.enabled }, indexers.size, "torznab-all", remove = { removeTorznabs(indexers) }) { on ->
+                saveTorznab(indexers.map { it.copy(enabled = on) }, "torznab-all-" + if (on) "on" else "off") }
         }
         if (list) {
             // With priorities the list is several cards: adding and all on / off get their own card above them.
@@ -15289,13 +15676,17 @@ class MainActivity : Activity() {
                     else -> L10n.tr(R.string.t_indexers_next_heading, "Priority %1\$s · together, only if the ones above find %2\$s", level, nextTierShortfall(nextTier))
                 }
                 val card = settingsGroup(title, "library")
-                if (index == 0) { if (!prioritized) topRows(card); holdHint(card, getString(R.string.t_an_indexer)) }
+                if (index == 0) { if (!prioritized) topRows(card); if (!DeviceLayout.tv) holdHint(card, getString(R.string.t_an_indexer)) }
                 group.map { indexer ->
                     val host = runCatching { java.net.URI(indexer.url).host }.getOrNull().orEmpty()
                     fun value() = listOfNotNull(host, hostPort(indexer.url)?.takeIf { indexer.enabled }?.let { (h, port) -> pingLabel(h, port) }).joinToString(" · ")
                     val more = listOf(torznabKindName(indexer.kind), SourceSearchPreferences(this).speedLabel("torznab:${indexer.id}")).filter(String::isNotBlank).joinToString(" · ")
-                    if (indexer.enabled) pinged += Triple("torznab-switch:${indexer.name}", indexer.url) { listOf(value(), more).filter(String::isNotBlank).joinToString(" \u00b7 ") }
-                    switchSettingsRow(card, indexer.name, value(), more, indexer.enabled, "torznab-switch",
+                    if (indexer.enabled) pinged += Triple((if (DeviceLayout.tv) "torznab-row:" else "torznab-switch:") + indexer.name, indexer.url) { listOf(value(), more).filter(String::isNotBlank).joinToString(" \u00b7 ") }
+                    if (DeviceLayout.tv) indexerButtons(card, indexer.name, listOf(value(), more).filter(String::isNotBlank).joinToString(" \u00b7 "), indexer.enabled, indexer.backupOnly, "torznab",
+                        role = { saveTorznab(indexers.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, "torznab-role:${indexer.name}") },
+                        toggle = { saveTorznab(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "torznab-switch:${indexer.name}") },
+                        manage = { torznabActions(indexer) })
+                    else switchSettingsRow(card, indexer.name, value(), more, indexer.enabled, "torznab-switch",
                         toggle = { saveTorznab(indexers.map { if (it.id == indexer.id) it.copy(enabled = !indexer.enabled) else it }, "torznab-switch:${indexer.name}") },
                         menu = { torznabActions(indexer) })
                 }
@@ -15361,10 +15752,44 @@ class MainActivity : Activity() {
         try { TorznabIndexers(store).save(indexers); dev.pov.tv.data.Torznab.results.clear(); torznabPage(focus, list = true) } catch (error: Exception) { toast(uiErrorMessage(error)) }
     }
 
+    /** Remove… above the Torznab list. */
+    private fun removeTorznabs(indexers: List<TorznabIndexer>) =
+        removeSeveral(indexers.sortedWith(compareBy({ it.backupOnly }, { it.priority })), { it.name }, { it.kind == TorznabIndexers.PROWLARR }, R.string.rm_confirm) { chosen ->
+            // Remembered first, so a Prowlarr sync already running cannot add them straight back.
+            dev.pov.tv.data.ProwlarrSync.rememberRemoved(store, chosen)
+            val gone = chosen.map { it.id }.toSet()
+            // The list as it is saved now, not as it was when the page opened.
+            saveTorznab(runCatching { TorznabIndexers(store).load() }.getOrDefault(indexers).filter { it.id !in gone }, "setting:+  " + getString(R.string.tz_add))
+        }
+
+    /** Asks which of [all] to remove: the ones from Prowlarr, all of them, or the ones ticked; then once more to be sure. */
+    private fun <T> removeSeveral(all: List<T>, name: (T) -> String, fromProwlarr: (T) -> Boolean, question: Int, remove: (List<T>) -> Unit) {
+        fun ask(chosen: List<T>) = confirm(getString(question, chosen.size)) { remove(chosen) }
+        fun choose() {
+            val ticked = BooleanArray(all.size)
+            val dialog = PovAlertBuilder(this).setTitle(getString(R.string.rm_choose))
+                .setMultiChoiceItems(all.map(name).toTypedArray(), ticked) { dialog, index, on ->
+                    ticked[index] = on; (dialog as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = ticked.any { it }
+                }
+                .setPositiveButton(getString(R.string.t_remove)) { _, _ -> ask(all.filterIndexed { index, _ -> ticked[index] }) }
+                .setNegativeButton(getString(R.string.t_cancel), null).show()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+        }
+        val prowlarr = all.filter(fromProwlarr)
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (prowlarr.isNotEmpty() && prowlarr.size < all.size) actions += getString(R.string.rm_from_prowlarr, prowlarr.size) to { ask(prowlarr) }
+        actions += getString(R.string.rm_all, all.size) to { ask(all) }
+        actions += getString(R.string.rm_choose) to { choose() }
+        PovAlertBuilder(this).setTitle(getString(R.string.rm_title)).setItems(actions.map { it.first }.toTypedArray()) { _, picked -> actions[picked].second() }
+            .setNegativeButton(getString(R.string.t_cancel), null).show()
+    }
+
     private fun torznabActions(indexer: TorznabIndexer) {
         val all = runCatching { TorznabIndexers(store).load() }.getOrDefault(emptyList())
-        val focus = "torznab-switch:${indexer.name}"
+        val focus = (if (DeviceLayout.tv) "torznab-manage:" else "torznab-switch:") + indexer.name
         val actions = listOf<Pair<String, () -> Unit>>(
+            (if (indexer.backupOnly) L10n.tr(R.string.t_use_as_a_main_indexer, "Use as a main indexer") else getString(R.string.tz_use_as_backup)) to {
+                saveTorznab(all.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, focus) },
             getString(R.string.t_edit) to { editTorznab(indexer, indexer.kind) },
             getString(R.string.t_test) to {
                 toast(getString(R.string.t_asking_x, indexer.name))
@@ -15381,8 +15806,6 @@ class MainActivity : Activity() {
                     saveTorznab(all.map { if (it.id == indexer.id) it.copy(priority = level, backupOnly = false) else it }, focus)
                 }
             },
-            (if (indexer.backupOnly) L10n.tr(R.string.t_use_as_a_main_indexer, "Use as a main indexer") else getString(R.string.tz_use_as_backup)) to {
-                saveTorznab(all.map { if (it.id == indexer.id) it.copy(backupOnly = !indexer.backupOnly) else it }, focus) },
             getString(R.string.t_remove) to { confirm(getString(R.string.t_remove_x_from_this_device, indexer.name)) {
                 // Remembered first, so a Prowlarr sync already running cannot add it straight back.
                 dev.pov.tv.data.ProwlarrSync.rememberRemoved(store, indexer)
@@ -15404,7 +15827,7 @@ class MainActivity : Activity() {
      * from its API and each is added. [prefill] is an address pasted elsewhere (the Source add-ons box).
      */
     private fun editTorznab(indexer: TorznabIndexer?, kind: String, prefill: String? = null) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val plain = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         val prowlarrServer = indexer == null && kind == TorznabIndexers.PROWLARR
         val name = usenetField(getString(R.string.t_name), indexer?.name ?: if (kind == TorznabIndexers.JACKETT) "Jackett" else "", plain)
@@ -15486,7 +15909,7 @@ class MainActivity : Activity() {
     }
 
     private fun editUsenetHeader(label: String, key: String, default: String) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val field = usenetField(default, store.get(key).ifBlank { default }, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
         content.addView(field, margin(-1, -2))
         content.addView(text(getString(R.string.t_a_tool_name_and_version_like, default), 13, muted), margin(-1, -2, top = 8))
@@ -15543,7 +15966,7 @@ class MainActivity : Activity() {
 
     /** Easynews username and password, checked against the members site before they are saved. */
     private fun connectEasynews() {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val user = TvEditText(this).apply {
             hint = getString(R.string.t_easynews_username); setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -15558,7 +15981,7 @@ class MainActivity : Activity() {
         val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_easynews_account)).setView(content)
             .setPositiveButton(getString(R.string.t_connect), null).setNegativeButton(getString(R.string.t_cancel), null).create()
         dialog.setOnDismissListener { cancelled.set(true); password.setText("") }
-        dialog.show(); dialog.submitOnEnter(password)
+        dialog.show(); addKeyPhone(dialog, status, "user" to user, "password" to password); dialog.submitOnEnter(password)
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val name = user.text.toString().trim(); val secret = password.text.toString()
             if (name.isBlank()) { user.error = getString(R.string.t_enter_your_easynews_username); return@setOnClickListener }
@@ -17499,6 +17922,32 @@ class MainActivity : Activity() {
         return listOf(row)
     }
 
+    /**
+     * TV: an indexer with its own buttons (main or backup, on or off, Manage), where a phone has [switchSettingsRow].
+     * Holding OK on any of them opens [manage] too: the order comes from the priority, so there is nothing to move.
+     */
+    private fun indexerButtons(card: LinearLayout, name: String, detail: String, on: Boolean, backup: Boolean, tagPrefix: String,
+                               role: () -> Unit, toggle: () -> Unit, manage: () -> Unit): List<View> {
+        settingsDivider(card)
+        // The tag is for the ping that arrives later; the buttons have the ones focus comes back to.
+        val line = LinearLayout(this).apply { tag = "$tagPrefix-row:$name"; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)); clipToPadding = false; clipChildren = false }
+        val copy = column()
+        copy.addView(text(name, 14, if (on) ink else muted, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(text(detail, 11, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; colorPings(this) }, margin(-1, -2, top = 2))
+        line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        val width = indexerColumn()
+        fun control(label: String, kind: String, action: () -> Unit) = button(label) { action() }.apply {
+            gravity = Gravity.CENTER; tag = "$tagPrefix-$kind:$name"; contentDescription = "$name \u00b7 $label"
+            setOnLongClickListener { manage(); true }
+            line.addView(this, margin(width, 38).apply { leftMargin = dp(6) })
+        }
+        val buttons = listOf(control(getString(if (backup) R.string.t_backup else R.string.t_main), "role", role),
+            control(getString(if (on) R.string.t_on else R.string.t_off), "switch", toggle),
+            control(getString(R.string.t_manage_2), "manage", manage))
+        card.addView(line, margin(-1, -2))
+        return buttons
+    }
+
     /** The one line that tells a list of [switchSettingsRow]s how they work. */
     private fun holdHint(card: LinearLayout, what: String) {
         card.addView(text(if (DeviceLayout.tv) getString(R.string.t_ok_turns_x_on_or_off, what)
@@ -17507,17 +17956,29 @@ class MainActivity : Activity() {
     }
 
     /** "x of y on" with Turn all on / Turn all off buttons (tags [tagPrefix]-on / -off), for a card of switchable rows. */
-    private fun allOnOff(card: LinearLayout, onCount: Int, total: Int, tagPrefix: String, setAll: (Boolean) -> Unit) {
+    private fun allOnOff(card: LinearLayout, onCount: Int, total: Int, tagPrefix: String, remove: (() -> Unit)? = null, setAll: (Boolean) -> Unit) {
         val all = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(8), dp(8)); clipToPadding = false; clipChildren = false }
+        // On TV the rows below have three buttons as wide, so they stand under these.
+        val width = if (DeviceLayout.tv && remove != null) indexerColumn() else -2
         all.addView(text(getString(R.string.t_x_of_x_on, onCount, total), 13, muted, true), LinearLayout.LayoutParams(0, -2, 1f))
         all.addView(button(getString(R.string.t_turn_all_on)) { setAll(true) }.apply {
             gravity = Gravity.CENTER; tag = "$tagPrefix-on"; alpha = if (onCount == total) 0.4f else 1f
-        }, margin(-2, 38).apply { leftMargin = dp(6) })
+        }, margin(width, 38).apply { leftMargin = dp(6) })
         all.addView(button(getString(R.string.t_turn_all_off)) { setAll(false) }.apply {
             gravity = Gravity.CENTER; tag = "$tagPrefix-off"; alpha = if (onCount == 0) 0.4f else 1f
-        }, margin(-2, 38).apply { leftMargin = dp(6) })
+        }, margin(width, 38).apply { leftMargin = dp(6) })
+        if (remove != null && DeviceLayout.tv) all.addView(button(getString(R.string.rm_remove)) { remove() }.apply { gravity = Gravity.CENTER; tag = "$tagPrefix-remove" },
+            margin(width, 38).apply { leftMargin = dp(6) })
         card.addView(all, margin(-1, -2))
+        // A phone's line has no room for a third button.
+        if (remove != null && !DeviceLayout.tv) settingsRow(card, getString(R.string.rm_remove)) { remove() }
     }
+
+    /** The width (dp) every button of an indexer list has on TV: room for the longest of the three at the top. */
+    private fun indexerColumn(): Int = listOf(R.string.t_turn_all_on, R.string.t_turn_all_off, R.string.rm_remove).maxOf { label ->
+        val view = button(getString(label)) {}.apply { measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED) }
+        (view.measuredWidth * DeviceLayout.canvasWidth / resources.displayMetrics.widthPixels.toFloat()).toInt() + 2
+    }.coerceIn(84, 150)
 
     /**
      * Link sorting as its own page (from Settings): every rule with room for its whole description, held to move,
@@ -17551,9 +18012,9 @@ class MainActivity : Activity() {
     }
 
     /** The one line under a list's title saying its rows can be held and moved. */
-    private fun moveHint(card: LinearLayout) {
+    private fun moveHint(card: LinearLayout, top: Int = 0) {
         card.addView(text(getString(if (DeviceLayout.tv) R.string.htm_hint_tv else R.string.htm_hint_phone), 11, muted),
-            margin(-1, -2, bottom = 6).apply { leftMargin = dp(14); rightMargin = dp(14) })
+            margin(-1, -2, top = top, bottom = 6).apply { leftMargin = dp(14); rightMargin = dp(14) })
     }
 
     /** Search goal and Max search time: how long a title's link search goes on (Sources tab, above Scrapers). */
@@ -17897,7 +18358,7 @@ class MainActivity : Activity() {
 
     /** Mega-Debrid signs in with a login and password; one try per press, as it blocks after four wrong ones. */
     private fun megaDebridDialog() {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val login = TvEditText(this).apply { hint = "Login"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setText(MegaDebrid.login(store)) }
         val password = TvEditText(this).apply { hint = "Password"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
@@ -17905,7 +18366,7 @@ class MainActivity : Activity() {
         content.addView(login, margin(-1, -2)); content.addView(password, margin(-1, -2, top = 8)); content.addView(status, margin(-1, -2, top = 8))
         val builder = PovAlertBuilder(this).setTitle("Mega-Debrid").setView(content).setPositiveButton("Connect", null).setNegativeButton(getString(R.string.t_cancel), null)
         if (MegaDebrid.connected(store)) builder.setNeutralButton("Disconnect") { _, _ -> MegaDebrid.disconnect(store); refreshSettings() }
-        val dialog = builder.create(); dialog.show()
+        val dialog = builder.create(); dialog.show(); addKeyPhone(dialog, status, "user" to login, "password" to password); if (MegaDebrid.connected(store)) widen(dialog)
         val connect = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
         connect.setOnClickListener {
             val name = login.text.toString(); val secret = password.text.toString()
@@ -17924,7 +18385,7 @@ class MainActivity : Activity() {
 
     /** Play one file-hoster link. Nothing is unlocked until the viewer presses Play. */
     private fun hosterLinkDialog(prefill: String?) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val address = TvEditText(this).apply {
             hint = "https://…"; setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -17964,7 +18425,7 @@ class MainActivity : Activity() {
     }
 
     private fun editSourceProvider(provider: SourceProvider?, prefill: String? = null) {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val name = TvEditText(this).apply { hint = getString(R.string.t_provider_name); setSingleLine(); setText(provider?.name.orEmpty()) }
         val address = TvEditText(this).apply {
             hint = getString(R.string.t_https_stremio_compatible_add_on_url); setSingleLine()
@@ -18036,7 +18497,7 @@ class MainActivity : Activity() {
     }
 
     private fun connectOffcloud() {
-        val content = column().apply { setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        val content = column().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val input = TvEditText(this).apply {
             hint = getString(R.string.t_paste_your_own_offcloud_api_key); setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -18047,7 +18508,7 @@ class MainActivity : Activity() {
         val dialog = PovAlertBuilder(this).setTitle(getString(R.string.t_offcloud_api_key)).setView(content)
             .setPositiveButton(getString(R.string.t_connect), null).setNegativeButton(getString(R.string.t_cancel), null).create()
         dialog.setOnDismissListener { cancelled.set(true); input.setText("") }
-        dialog.show(); dialog.submitOnEnter(input)
+        dialog.show(); dialog.submitOnEnter(input); addKeyPhone(dialog, status, "key" to input)
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val key = input.text.toString().trim()
             if (key.isBlank()) { input.error = getString(R.string.t_enter_your_offcloud_api_key); return@setOnClickListener }
@@ -18447,6 +18908,7 @@ class MainActivity : Activity() {
     ) {
         val input = TvEditText(this, openKeyboardOnCenter).apply { hint = hintText; setText(initial); setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
         PovAlertBuilder(this).setTitle(title).setView(input).setPositiveButton(getString(R.string.t_save)) { _, _ -> val value = input.text.toString().trim(); if (value.isNotBlank()) done(value) }.setNegativeButton(getString(R.string.t_cancel), null).show().submitOnEnter(input)
+            .let { dialog -> if (secret) addKeyPhone(dialog, null, "key" to input) }
     }
 
     private fun keyboardShown(field: View): Boolean =
@@ -18919,10 +19381,6 @@ class MainActivity : Activity() {
         params.width = base + (if (open) wide - poster else 0); tile.layoutParams = params
         if (host !== tile) {
             host.layoutParams = host.layoutParams.apply { width = if (open) wide else poster }
-            // Top 10: the rank number is drawn up to the poster's left edge, so it moves out with the wide card.
-            (0 until tile.childCount).map(tile::getChildAt).filterIsInstance<RankNumberView>().forEach {
-                it.posterInset = (if (open) wide else poster) - dp(16).toFloat(); it.invalidate()
-            }
         }
         if (move == null) shown.alpha = if (open) 1f else 0f
     }
@@ -18977,7 +19435,8 @@ class MainActivity : Activity() {
             ratings.forEachIndexed { index, rating -> container.addView(ratingBadge(rating), index, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) }) }
             val other = container.childCount > ratings.size
             container.visibility = if (ratings.isNotEmpty() || other) View.VISIBLE else if (details && !hasKey) View.GONE else View.INVISIBLE
-            if (details) (container.parent as? View)?.visibility = container.visibility
+            // TV: IMDb's score is on the same line and stays when there are no others.
+            if (details && DeviceLayout.phone) (container.parent as? View)?.visibility = container.visibility
         }
         fun imdbOnly() = ((imdbTitleScores.get(item.imdbId).fresh()?.rating) ?: item.rating.trim().toDoubleOrNull())
             ?.takeIf { it > 0 }?.let { listOf(dev.pov.tv.data.MdbListRatings.Rating("imdb", it)) }.orEmpty()

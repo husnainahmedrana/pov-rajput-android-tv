@@ -47,6 +47,20 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
         }
     }
 
+    /** What stands beside a title: its age rating (PG-13, TV-MA), release day, length in minutes and genres. */
+    data class Facts(val certificate: String, val released: LocalDate?, val minutes: Int, val genres: List<String>)
+
+    /** [Facts] of up to eight titles in one request; a title IMDb doesn't answer for is left out. */
+    fun facts(ids: List<String>): Map<String, Facts> {
+        require(ids.size in 1..8 && ids.all(ID::matches))
+        val variables = JSONObject()
+        ids.forEachIndexed { i, id -> variables.put("id$i", id) }
+        val params = ids.indices.joinToString(", ") { "\$id$it: ID!" }
+        val fields = ids.indices.joinToString(" ") { "t$it: title(id: \$id$it) { $FACTS }" }
+        val data = JSONObject(post(query("query($params) { $fields }", variables))).optJSONObject("data") ?: return emptyMap()
+        return buildMap { ids.forEachIndexed { index, id -> data.optJSONObject("t$index")?.let { put(id, parseFacts(it)) } } }
+    }
+
     fun season(imdbId: String, season: Int): SeasonScores? {
         require(imdbId.matches(ID) && season > 0)
         return runCatching {
@@ -77,6 +91,7 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
         private val ID = Regex("tt\\d{5,12}")
         private const val SCORE = "ratingsSummary { aggregateRating voteCount }"
         private const val TITLE_QUERY = "query(\$id: ID!) { title(id: \$id) { $SCORE } }"
+        private const val FACTS = "certificate { rating } releaseDate { day month year } runtime { seconds } genres { genres { text } }"
         private const val PAGE_SIZE = 250
         private const val MAX_PAGES = 20
         private const val SEASON_QUERY = "query(\$id: ID!, \$season: String!, \$after: String) { title(id: \$id) { $SCORE " +
@@ -96,6 +111,14 @@ class ImdbRatings internal constructor(private val post: (JSONObject) -> String)
         /** Only a real answer declaring no rating settles a missing score. Network and GraphQL errors retry. */
         private fun unrated(json: JSONObject, summary: JSONObject?) =
             !json.has("errors") && summary?.has("aggregateRating") == true && summary.isNull("aggregateRating")
+
+        internal fun parseFacts(title: JSONObject): Facts {
+            val certificate = title.optJSONObject("certificate")?.let { if (it.isNull("rating")) "" else it.optString("rating").trim() }.orEmpty()
+            val genres = title.optJSONObject("genres")?.optJSONArray("genres")
+            return Facts(certificate.takeIf { it.length <= 12 && !it.equals("Not Rated", true) && !it.equals("Unrated", true) }.orEmpty(), date(title.optJSONObject("releaseDate")),
+                (title.optJSONObject("runtime")?.optInt("seconds") ?: 0) / 60,
+                (0 until (genres?.length() ?: 0)).mapNotNull { genres?.optJSONObject(it)?.optString("text")?.takeIf(String::isNotBlank) })
+        }
 
         internal fun parseTitle(json: JSONObject): Score? =
             score(json.optJSONObject("data")?.optJSONObject("title")?.optJSONObject("ratingsSummary"))

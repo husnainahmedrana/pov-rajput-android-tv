@@ -146,14 +146,14 @@ class TmdbCatalog internal constructor(
                             /** Where it streams in the viewer's country (subscription or free; no rent or buy): name and logo. */
                             val streaming: List<Pair<String, String>> = emptyList(),
                             /** TMDB's id of the film series this movie belongs to; 0 when it is in none. */
-                            val collectionId: Long = 0)
+                            val collectionId: Long = 0, val collectionName: String = "")
     /** A film series in release order; [dates] are the release dates (yyyy-MM-dd) by IMDb id, blank ones left out. */
     data class MovieCollection(val name: String, val items: List<MediaItemData>, val dates: Map<String, String>)
     data class RelatedPage(val items: List<MediaItemData>, val nextPage: Int?)
 
     /**
-     * Keywords and similar titles share one details request. Missing IMDb mappings are omitted.
-     * [withSimilar] false (the details page) stops after the keywords, skipping the discover call and
+     * Crew, facts and similar titles share one details request. Missing IMDb mappings are omitted.
+     * [withSimilar] false (the details page) leaves out the keywords that similar titles are found by, the discover call and
      * the per-title IMDb lookups that only the Similar titles page needs.
      */
     fun detailExtras(imdbId: String, type: String, withSimilar: Boolean = true): DetailExtras {
@@ -163,7 +163,7 @@ class TmdbCatalog internal constructor(
         val id = found?.optJSONObject(0)?.optLong("id", -1)?.takeIf { it > 0 }
             ?: return DetailExtras(emptyList(), emptyList())
         ids.put(mapOf("$kind:$id" to imdbId))
-        val data = json("/$kind/$id?append_to_response=" + (if (withSimilar) "keywords,recommendations,similar" else "keywords,watch/providers") +
+        val data = json("/$kind/$id?append_to_response=" + (if (withSimilar) "keywords,recommendations,similar" else "watch/providers") +
             if (type == "movie" && MetadataLanguage.isEnglish(language)) ",credits" else "")
         // Crew names in English: with another metadata language the movie's credits come in a request of their own.
         if (type == "movie" && !MetadataLanguage.isEnglish(language)) runCatching { json("/movie/$id/credits", english = true) }.getOrNull()?.let { data.put("credits", it) }
@@ -178,8 +178,10 @@ class TmdbCatalog internal constructor(
         }.distinctBy { it.id }.take(20)
         val facts = runCatching { DetailFacts.from(data, type) }.getOrDefault(emptyList())
         val crew = DetailCrew.from(data, type)
-        val collectionId = data.optJSONObject("belongs_to_collection")?.optLong("id")?.coerceAtLeast(0) ?: 0
-        if (!withSimilar) return DetailExtras(topics, emptyList(), id, facts = facts, crew = crew, streaming = streaming(data), collectionId = collectionId)
+        val collection = data.optJSONObject("belongs_to_collection")
+        val collectionId = collection?.optLong("id")?.coerceAtLeast(0) ?: 0
+        val collectionName = collection?.optString("name").orEmpty()
+        if (!withSimilar) return DetailExtras(topics, emptyList(), id, facts = facts, crew = crew, streaming = streaming(data), collectionId = collectionId, collectionName = collectionName)
         val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
         val genres = data.optJSONArray("genres")?.let { list ->
             (0 until list.length()).mapNotNull { list.optJSONObject(it)?.optLong("id")?.takeIf { it > 0 } }.take(3)
@@ -202,7 +204,7 @@ class TmdbCatalog internal constructor(
         val more = sources.any { source -> source.optInt("total_pages", 1) > 1 || source.optJSONArray("results")?.let { list ->
             (0 until list.length()).any { list.optJSONObject(it)?.optLong("id")?.let { candidate -> candidate > 0 && candidate != id && candidate !in selectedIds } == true }
         } == true }
-        return DetailExtras(topics, similar, id, more, facts, crew, collectionId = collectionId)
+        return DetailExtras(topics, similar, id, more, facts, crew, collectionId = collectionId, collectionName = collectionName)
     }
 
     /** The films of a series, oldest first; ones without a date (announced, not out) come last. Null with fewer than two. */
@@ -229,14 +231,6 @@ class TmdbCatalog internal constructor(
         val items = resolveEntries(entries, type, limit = 40).filterNot { it.imdbId in excluded }.distinctBy { it.imdbId }
         val total = maxOf(recommendations.optInt("total_pages", 1), similar.optInt("total_pages", 1)).coerceIn(1, 500)
         return RelatedPage(items, (page + 1).takeIf { it <= total })
-    }
-
-    /** A keyword is a structured discover filter, not a title-text search. */
-    fun keywordTitles(type: String, keywordId: Long, page: Int = 1): List<MediaItemData> {
-        require(type in listOf("movie", "series") && keywordId > 0 && page in 1..500)
-        val kind = if (type == "movie") "movie" else "tv"
-        return resolveEntries(json("/discover/$kind?include_adult=false&with_keywords=$keywordId&sort_by=popularity.desc&page=$page")
-            .optJSONArray("results"), type)
     }
 
     private fun resolveEntries(list: org.json.JSONArray?, type: String, limit: Int = 20): List<MediaItemData> {
@@ -410,6 +404,19 @@ class TmdbCatalog internal constructor(
         val found = json("/find/$imdbId?external_source=imdb_id", languageOverride = language)
             .optJSONArray(if (tv) "tv_results" else "movie_results")?.optJSONObject(0) ?: return null
         return found.optString(if (tv) "name" else "title").takeIf { it.isNotBlank() }
+    }
+
+    /** Reviews by TMDB's id: in English, and first in the metadata language when that is another one. */
+    internal fun reviews(tmdbId: Long, type: String): List<Reviews.Review> {
+        val path = "/${if (type == "movie") "movie" else "tv"}/$tmdbId/reviews"
+        val own = if (MetadataLanguage.isEnglish(language)) emptyList() else runCatching { Reviews.fromTmdb(json(path)) }.getOrDefault(emptyList())
+        return own + Reviews.fromTmdb(json(path, english = true))
+    }
+
+    /** [reviews] by IMDb id; none when TMDB doesn't know the title. */
+    internal fun reviews(imdbId: String, type: String): List<Reviews.Review> {
+        val found = json("/find/$imdbId?external_source=imdb_id").optJSONArray(if (type == "movie") "movie_results" else "tv_results")
+        return found?.optJSONObject(0)?.optLong("id", -1)?.takeIf { it > 0 }?.let { reviews(it, type) }.orEmpty()
     }
 
     fun trailers(imdbId: String, type: String, videoLanguage: String): List<Video> {

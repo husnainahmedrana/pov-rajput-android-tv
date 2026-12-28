@@ -293,7 +293,6 @@
     <string name="t_connect_offcloud_torbox_real_debrid_and">Conecta Offcloud, TorBox, Real-Debrid y más, activa o desactiva cada uno y elige cuál se reproduce primero.</string>
     <string name="t_connect_the_altmount_library">"Conectar la biblioteca de AltMount  ›"</string>
     <string name="t_connect_the_altmount_library_2">Conectar la biblioteca de AltMount</string>
-    <string name="t_connect_tmdb_in_settings_to_browse">Conecta TMDB en Ajustes para explorar palabras clave.</string>
     <string name="t_connect_tmdb_in_settings_to_find">Conecta TMDB en Ajustes para encontrar títulos similares.</string>
     <string name="t_connect_torbox">Conectar TorBox</string>
     <string name="t_connect_torbox_and_select_the_source">Conecta TorBox y vuelve a elegir la fuente</string>
@@ -597,7 +596,6 @@
     <string name="t_keep_the_pattern_under_x_characters">Mantén el patrón por debajo de %1$s caracteres.</string>
     <string name="t_keep_this_window_open_this_can">Mantén esta ventana abierta. Puede tardar unos segundos.</string>
     <string name="t_keep_your_setup_safe">Protege tu configuración</string>
-    <string name="t_keywords">Palabras clave</string>
     <string name="t_kids">Infantil</string>
     <string name="t_kitsu">Kitsu</string>
     <string name="t_language">Idioma</string>
@@ -741,7 +739,6 @@
     <string name="t_no_link_can_auto_play_pick">Ningún enlace puede reproducirse automáticamente · elige uno</string>
     <string name="t_no_link_under_your_auto_play">Ningún enlace por debajo de tu límite automático · elige uno</string>
     <string name="t_no_match_found_try_the_english">Sin coincidencias. Prueba con el título en inglés u original.</string>
-    <string name="t_no_more_titles_found_for_this">No hay más títulos para esta palabra clave.</string>
     <string name="t_no_offcloud_downloads_yet_choose_a">Aún no hay descargas de Offcloud. Elige una fuente desde una película o un episodio.</string>
     <string name="t_no_other_links_were_found_for">No se encontraron otros enlaces para este título.</string>
     <string name="t_no_personal_lists_yet">Aún no hay listas personales.</string>
@@ -755,7 +752,6 @@
     <string name="t_no_sources_were_returned_try_again">No se devolvieron fuentes. Inténtalo más tarde o revisa el proveedor de fuentes en Ajustes.</string>
     <string name="t_no_ssl">Sin SSL</string>
     <string name="t_no_titles_found">No se encontraron títulos</string>
-    <string name="t_no_titles_found_for_this_keyword">No se encontraron títulos para esta palabra clave.</string>
     <string name="t_no_titles_found_try_a_different">No se encontraron títulos. Prueba otra búsqueda.</string>
     <string name="t_no_titles_returned_for_this_catalog">Este catálogo no devolvió títulos.</string>
     <string name="t_no_unwatched_available_episodes_in_x">No hay episodios disponibles sin ver en %1$s</string>
@@ -1710,7 +1706,6 @@
     <string name="t_x_usenet_news_provider">%1$s · Proveedor de noticias Usenet</string>
     <string name="t_x_votes">, %1$s votos</string>
     <string name="t_x_watched">%1$s%% visto</string>
-    <string name="t_x_with_this_keyword_tmdb">%1$s con esta palabra clave · TMDB</string>
     <string name="t_x_x_android_x">%1$s %2$s · Android %3$s</string>
     <string name="t_x_x_episodes">"%1$s · %2$s episodios  ▾"</string>
     <string name="t_x_x_episodes_2">%1$s · %2$s episodios</string>
@@ -1739,7 +1734,7 @@
     <string name="t_your_news_providers_are_missing_parts">A tus proveedores de noticias les faltan partes de este lanzamiento (%1$s de %2$s comprobadas). Elige otro enlace.</string>
     <string name="t_your_offcloud_account_does_not_currently">Tu cuenta de Offcloud no permite ahora esta descarga. Revisa tu plan o tus límites de uso.</string>
     <string name="t_your_offcloud_downloads_open_a_completed">Tus descargas de Offcloud. Abre una descarga completada para elegir un vídeo.</string>
-    <string name="t_your_own_free_tmdb_key_adds">Tu propia clave gratuita de TMDB añade catálogos, reparto, palabras clave y títulos similares.</string>
+    <string name="t_your_own_free_tmdb_key_adds">Tu propia clave gratuita de TMDB añade catálogos, reparto, equipo y títulos similares.</string>
     <string name="t_your_own_keywords_ranked_first_in">Tus propias palabras clave, ordenadas primero según su orden, p. ej. PSA, FLUX.</string>
     <string name="t_your_own_tvdb_key_gives_shows">Tu propia clave de TVDB da a las series las temporadas y episodios de TVDB: suelen estar más completos, con especiales, imágenes y sinopsis.</string>
     <string name="t_your_recovery_key">Tu clave de recuperación</string>
@@ -2005,4 +2000,8 @@
     <string name="t_copy_my_list_no">Ahora no</string>
     <string name="t_copied_to_x">Copiado a tu lista de %1$s</string>
     <string name="t_copy_my_list_partial">Copiados %1$s de %2$s títulos. El resto sigue en Mi lista.</string>
+    <string name="dlib_links">Enlaces desbloqueados</string>
+    <string name="dlib_torrents_hint">Tus torrents en %1$s. Abre uno para elegir un vídeo.</string>
+    <string name="dlib_links_hint">Enlaces que desbloqueaste en %1$s. Elige uno para reproducirlo.</string>
+    <string name="dlib_empty">Aún no hay nada. Lo que añadas a %1$s aparecerá aquí.</string>
 </resources>

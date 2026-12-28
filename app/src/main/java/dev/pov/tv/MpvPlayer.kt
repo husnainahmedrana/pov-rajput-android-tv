@@ -69,6 +69,9 @@ internal class MpvPlayer(
     @Volatile private var height = 0
     private var firstFrame = false
     private var reportedFirstFrame = false
+    /** Moved to another view, which keeps its own black shutter until it hears of a first picture too. */
+    private var movedView = false
+    private var movedAt = 0L
     private var tracks = Tracks.EMPTY
     /** Each offered track group's mpv track: its type ("video", "audio", "sub") and id. */
     private val mpvTracks = HashMap<TrackGroup, Pair<String, Int>>()
@@ -123,6 +126,11 @@ internal class MpvPlayer(
                 MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> main.post {
                     waiting = false
                     if (!firstFrame) firstFrame = true
+                    else if (movedView && surface != null) {
+                        reportedFirstFrame = false
+                        PerfLog.i { "mpv: picture on the new view ${android.os.SystemClock.elapsedRealtime() - movedAt} ms after the move" }
+                    }
+                    if (surface != null) movedView = false
                     invalidateState()
                 }
                 MPV.mpvEvent.MPV_EVENT_END_FILE -> main.post {
@@ -454,7 +462,12 @@ internal class MpvPlayer(
         return Futures.immediateVoidFuture()
     }
 
+    /**
+     * Going between the full player and the small one, the new view is set first and the old one cleared after it: only the
+     * output in use may be cleared, or the new view loses the picture while the sound goes on.
+     */
     override fun handleClearVideoOutput(videoOutput: Any?): ListenableFuture<*> {
+        if (!MpvOutput.inUse(videoOutput, holder, surface)) return Futures.immediateVoidFuture()
         holder?.removeCallback(surfaceCallback); holder = null
         detach()
         return Futures.immediateVoidFuture()
@@ -473,7 +486,11 @@ internal class MpvPlayer(
 
     private fun attach(next: Surface) {
         if (surface === next) return
+        // mpv keeps drawing on the surface it opened: moving to another one closes its video output first.
+        detach()
         surface = next
+        // mpv opens its output again and seeks to where it was: its restart event says the picture is there.
+        movedView = firstFrame; movedAt = android.os.SystemClock.elapsedRealtime()
         mpv.attachSurface(next)
         mpv.setOptionString("force-window", "yes")
         mpv.setPropertyString("vo", "gpu")
@@ -617,5 +634,15 @@ internal class MpvOpeningPosition {
         val sent = sentMs ?: return null
         sentMs = null
         return targetMs.takeIf { it != sent }
+    }
+}
+
+internal object MpvOutput {
+    /** Whether [cleared] (null: any) is what mpv draws on now. */
+    fun inUse(cleared: Any?, holder: SurfaceHolder?, surface: Surface?): Boolean = when (cleared) {
+        null -> true
+        is SurfaceView -> cleared.holder === holder
+        is SurfaceHolder -> cleared === holder
+        else -> cleared === surface
     }
 }

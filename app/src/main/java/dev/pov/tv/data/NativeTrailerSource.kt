@@ -20,7 +20,7 @@ internal class NativeTrailerSource {
         /** The same trailer as a playlist of short pieces, when YouTube offers one: it keeps playing where the file is cut off. */
         val playlist: String? = null, val vp9: Boolean = false)
     private val http = OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
-        .readTimeout(12,TimeUnit.SECONDS).callTimeout(15,TimeUnit.SECONDS).build()
+        .readTimeout(8,TimeUnit.SECONDS).callTimeout(10,TimeUnit.SECONDS).build()
     private var key: String? = null
     private var visitor: String? = null
     private var keyAt = 0L
@@ -36,7 +36,7 @@ internal class NativeTrailerSource {
         val cacheKey = "$id:$useVp9:$language"
         cache[cacheKey]?.takeIf { now - it.first in 0..10_800_000L }?.let { return it.second }
         if (now < blockedUntil) return null
-        if (key == null || now - keyAt !in 0..10_800_000L) {
+        if (!sessionFresh(now) && !openSession(now)) {
             val html = request(Request.Builder().url("https://www.youtube.com/watch?v=$id&hl=en").build()) ?: return null
             key = Regex("\"INNERTUBE_API_KEY\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)
             visitor = Regex("\"VISITOR_DATA\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)
@@ -51,6 +51,16 @@ internal class NativeTrailerSource {
         while (cache.size > 40) cache.remove(cache.keys.first())
         return source
     }
+    private fun sessionFresh(now: Long) = key != null && now - keyAt in 0..10_800_000L
+    /** The logged-out key and visitor id from YouTube's own 1 KB start file, instead of a whole video page (0.4 s, not 1.2). */
+    private fun openSession(now: Long): Boolean {
+        val answer = runCatching { request(Request.Builder().url("https://www.youtube.com/sw.js_data?hl=en").header("Referer", "https://www.youtube.com/sw.js").build()) }.getOrNull()
+        val (found, guest) = answer?.let(::parseSession) ?: return false
+        key = found; visitor = guest; keyAt = now
+        return true
+    }
+    /** Gets the session ready while the trailer is still being looked up. */
+    @Synchronized fun warm() { val now = System.currentTimeMillis(); if (now >= blockedUntil && !sessionFresh(now)) runCatching { openSession(now) } }
     private fun player(apiKey: String, id: String, client: Client): JSONObject? {
         val body = JSONObject().put("videoId",id).put("contentCheckOk",true).put("racyCheckOk",true)
             .put("context",JSONObject().put("client",client.context()))
@@ -84,6 +94,12 @@ internal class NativeTrailerSource {
             Client("3", "20.10.35", "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip",
                 mapOf("clientName" to "ANDROID", "osName" to "Android", "osVersion" to "14", "androidSdkVersion" to 34, "platform" to "MOBILE")))
         private const val UA = "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip"
+        /** The start file: )]}' and then nested lists, the key at [0][2][1] and the visitor id at [0][2][0][0][13]. */
+        internal fun parseSession(answer: String): Pair<String, String>? = runCatching {
+            val config = org.json.JSONArray(answer.trimStart().removePrefix(")]}'")).getJSONArray(0).getJSONArray(2)
+            val key = config.get(1) as String; val visitor = config.getJSONArray(0).getJSONArray(0).get(13) as String
+            (key to visitor).takeIf { key.isNotBlank() && visitor.isNotBlank() }
+        }.getOrNull()
         internal fun botCheck(answer: JSONObject): Boolean = answer.optJSONObject("playabilityStatus")
             ?.let { it.optString("status") == "LOGIN_REQUIRED" && it.optString("reason").contains("bot", ignoreCase = true) } == true
         private const val VP9 = "video/x-vnd.on2.vp9"

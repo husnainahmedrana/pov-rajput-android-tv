@@ -28,7 +28,7 @@ import java.util.concurrent.Executor
 /** Native trailer video and optional audio; navigation and copy remain above the backdrop. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class HeroTrailerPreview(private val activity: Activity, private val host: FrameLayout,
-    private val worker: Executor, private val fetch: (MediaItemData) -> List<String>,
+    private val fetch: (MediaItemData) -> List<String>,
     private val bounds: () -> Rect?, private val permitted: () -> Boolean, private val backdropColor: Int,
     private val soundEnabled: () -> Boolean, private val playingChanged: (Boolean) -> Unit, private val fillScreen: () -> Boolean,
     private val highQuality: () -> Boolean = { true },
@@ -55,6 +55,10 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
     private var ids = emptyList<String>()
     private var index = 0
     private var fellBack = false
+    /** When the trailer may show (elapsedRealtime): it is looked up and made ready before that. */
+    private var showAt = 0L
+    private var chosenAt = 0L
+    private var revealLater: (() -> Unit)? = null
     var status = "idle"; private set
     /** Shown full screen (phone title page): fitted whole instead of cropped, and never stopped for being off screen. */
     var fullscreen = false; private set
@@ -65,11 +69,13 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
         if (selected == key && status != "idle") return
         stop(); key = selected; status = "waiting"; this.item = item
         val ticket = serial
+        chosenAt = android.os.SystemClock.elapsedRealtime(); showAt = chosenAt + SHOW_AFTER_MS
         handler.postDelayed({
             if (ticket != serial) return@postDelayed
             if (!permitted() || bounds() == null) { stop(); return@postDelayed }
             status = "metadata"
             val asked = android.os.SystemClock.elapsedRealtime()
+            LOOKUPS.execute { resolver.warm() }
             // Not on the page's own workers: its details and pictures would hold the trailer up.
             LOOKUPS.execute {
                 val found = runCatching { fetch(item) }.getOrDefault(emptyList())
@@ -80,7 +86,7 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
                     if (ids.isEmpty()) lastResort(ticket) else load(ticket)
                 }
             }
-        }, 1_800)
+        }, LOOK_UP_AFTER_MS)
     }
     private fun load(ticket: Int) {
         if (ticket != serial || !permitted()) return
@@ -88,7 +94,8 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
         val id = playingId
         // An add-on's own video file or playlist: nothing to look up.
         if (AddonTrailers.isDirect(id)) { play(NativeTrailerSource.Source(id, 0, "Nabrio"), ticket, direct = true); return }
-        worker.execute {
+        LOOKUPS.execute {
+            if (ticket != serial) return@execute
             val source = runCatching { resolver.resolve(id, highQuality(), audioLanguage()) }.getOrNull()
             handler.post {
                 if (ticket != serial || id != playingId || !permitted()) return@post
@@ -159,6 +166,12 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
                     audioLanguage().takeIf { it.isNotEmpty() }?.let { setPreferredAudioLanguage(it) }
                 }
             }.build()
+        fun reveal() {
+            status = "playing"
+            dev.pov.tv.DiagLog.i("TrailerLanguage", "trailer on screen ${android.os.SystemClock.elapsedRealtime() - chosenAt} ms after the title was chosen")
+            container.animate().alpha(1f).setDuration(450).start()
+            playingChanged(true)
+        }
         exo.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (direct && status == "playing" && videoSize.height > 0) dev.pov.tv.DiagLog.i("TrailerLanguage", "trailer size now ${videoSize.width}x${videoSize.height}")
@@ -167,11 +180,11 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
             override fun onRenderedFirstFrame() {
                 if (ticket != serial || player !== exo) return
                 if (!permitted()) { stop(); return }
-                crop(exo.videoSize); status = "playing"
+                crop(exo.videoSize)
                 dev.pov.tv.DiagLog.i("TrailerLanguage", "trailer playing: ${if (direct) "add-on, " + android.net.Uri.parse(source.url).let { "${it.host} ${it.lastPathSegment?.substringAfterLast('.')}" } else "YouTube " + if (playlist != null) "playlist" else "file"}, ${exo.videoSize.width}x${exo.videoSize.height}")
                 handler.removeCallbacks(timeout)
-                container.animate().alpha(1f).setDuration(450).start()
-                playingChanged(true)
+                // Ready early: its first frame waits, paused, until the title has been rested on long enough.
+                if (android.os.SystemClock.elapsedRealtime() < showAt) revealLater = ::reveal else reveal()
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (ticket != serial || player !== exo) return
@@ -205,7 +218,12 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
         begin(exo)
     }
     private fun begin(exo: ExoPlayer) {
-        exo.prepare(); exo.play()
+        exo.prepare()
+        val wait = showAt - android.os.SystemClock.elapsedRealtime()
+        if (wait <= 0) exo.play() else handler.postDelayed({
+            if (player !== exo) return@postDelayed
+            exo.play(); revealLater?.invoke(); revealLater = null
+        }, wait)
         handler.removeCallbacks(timeout); handler.postDelayed(timeout, 20_000)
         handler.removeCallbacks(visibilityCheck); handler.postDelayed(visibilityCheck, 250)
     }
@@ -287,7 +305,7 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
     }
     private fun disposePlayer() {
         fullscreenVideo?.let { view -> view.removeOnLayoutChangeListener(fitFullscreen); (view.parent as? ViewGroup)?.removeView(view) }
-        fullscreenVideo = null; pageVideo = null
+        fullscreenVideo = null; pageVideo = null; revealLater = null
         playingChanged(false)
         player?.release(); player = null; refreshFraming = null
         layer?.let { it.animate().cancel(); (it.parent as? ViewGroup)?.removeView(it) }; layer = null
@@ -298,6 +316,9 @@ internal class HeroTrailerPreview(private val activity: Activity, private val ho
         key = ""; ids = emptyList(); playingId = ""; status = "idle"
     }
     private companion object {
-        val LOOKUPS: Executor = java.util.concurrent.Executors.newFixedThreadPool(2) { Thread(it, "trailer-lookup").apply { isDaemon = true } }
+        /** Passing a title quickly asks for nothing; resting on it looks its trailer up well before it shows. */
+        const val LOOK_UP_AFTER_MS = 400L
+        const val SHOW_AFTER_MS = 1_200L
+        val LOOKUPS: Executor = java.util.concurrent.Executors.newFixedThreadPool(3) { Thread(it, "trailer-lookup").apply { isDaemon = true } }
     }
 }

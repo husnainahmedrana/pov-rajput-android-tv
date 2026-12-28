@@ -19,7 +19,9 @@ internal class ApiKeyDialog(
     private val service: String,
     private val executor: Executor,
     private val save: (String, () -> Boolean) -> Unit,
-    private val onConnected: () -> Unit
+    private val onConnected: () -> Unit,
+    /** TV: adds "Use phone" to the open box, for a key typed or pasted on the phone. */
+    private val phone: (AlertDialog, TvEditText, TextView) -> Unit = { _, _, _ -> }
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val active = AtomicBoolean(false)
@@ -40,10 +42,10 @@ internal class ApiKeyDialog(
         }
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val inset = (18 * resources.displayMetrics.density).toInt()
-            setPadding(inset, inset / 2, inset, inset / 2)
+            val inset = (24 * resources.displayMetrics.density).toInt()
+            setPadding(inset, inset / 3, inset, inset / 3)
             addView(input, LinearLayout.LayoutParams(-1, -2))
-            addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = inset / 2 })
+            addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = inset / 3 })
         }
         val window = PovAlertBuilder(activity).setTitle(L10n.tr(R.string.t_x_api_key, "%1\$s API key", service))
             .setView(ScrollView(activity).apply { addView(content) })
@@ -56,6 +58,7 @@ internal class ApiKeyDialog(
         active.set(true)
         window.show()
         window.submitOnEnter(input)
+        phone(window, input, status)
         val positive = window.getButton(DialogInterface.BUTTON_POSITIVE)
         fun failed(error: Exception) {
             if (cancelled()) return

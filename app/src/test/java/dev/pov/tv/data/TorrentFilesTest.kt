@@ -123,6 +123,16 @@ class TorrentFilesTest {
         assertTrue(ProwlarrSync.removedKeys(get).isEmpty())
     }
 
+    @Test fun `a whole batch removed together stays removed at the next sync`() {
+        val map = HashMap<String, String>(); val get = { key: String -> map[key].orEmpty() }
+        val live = (1..20).map { TorznabIndexer("p$it", "Indexer $it", "http://prowlarr:9696/$it/api", "topsecret", kind = TorznabIndexers.PROWLARR) }
+        val gone = live.drop(2)
+        ProwlarrSync.rememberRemoved(get, { key, value -> map[key] = value }, gone)
+        assertEquals(18, ProwlarrSync.removedKeys(get).size)
+        val (kept, added, removed) = ProwlarrSync.merge(live.take(2), "http://prowlarr:9696", "topsecret", live, ProwlarrSync.removedKeys(get))
+        assertEquals(live.take(2), kept); assertEquals(0, added); assertEquals(0, removed)
+    }
+
     @Test fun `only indexers taken from a Prowlarr server are remembered as removed`() {
         val map = mutableMapOf<String, String>()
         val get: (String) -> String = { map[it].orEmpty() }

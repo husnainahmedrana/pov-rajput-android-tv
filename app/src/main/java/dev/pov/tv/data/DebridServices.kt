@@ -15,10 +15,10 @@ object DebridServices {
         else -> error("Unknown debrid service.")
     }
     fun credential(id: String) = when (id) { "offcloud" -> "offcloud.key"; "torbox" -> "torbox.token"; else -> "$id.key" }
-    /** Only these keep a browsable cloud library and can start a download for an uncached link. */
+    /** Only these can start a download for an uncached link. */
     val TRANSFERS = setOf("offcloud", "torbox")
-    /** Services whose cloud files the Library page can browse (Premiumize: browse and play only, no downloads started). */
-    val LIBRARIES = TRANSFERS + "premiumize"
+    /** Services whose files the Library page can browse: all of them. */
+    val LIBRARIES = IDS.toSet()
 
     internal fun parsePriority(value: String, legacy: String, available: List<String> = IDS): List<String> {
         val saved = value.split(',').map { it.trim() }.filter { it in available }.distinct()

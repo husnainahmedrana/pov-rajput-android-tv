@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rm_remove">Remove…</string>
+    <string name="rm_title">Remove indexers</string>
+    <string name="rm_from_prowlarr">All %1$s from Prowlarr</string>
+    <string name="rm_all">All %1$s indexers</string>
+    <string name="rm_choose">Choose which…</string>
+    <string name="rm_confirm">Remove %1$s indexers from this device? Nothing changes in Prowlarr or Jackett.</string>
+    <string name="rm_confirm_short">Remove %1$s indexers from this device?</string>
+</resources>

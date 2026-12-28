@@ -527,7 +527,7 @@ internal class AccountDialogs(
 
     private fun column() = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        val inset = dp(20); setPadding(inset, dp(8), inset, dp(8))
+        val inset = dp(24); setPadding(inset, dp(8), inset, dp(8))
     }
     /** The dialog title with a small POV logo in the top-right corner. */
     private fun titleBar(title: String) = LinearLayout(activity).apply {

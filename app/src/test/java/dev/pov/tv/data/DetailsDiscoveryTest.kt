@@ -57,16 +57,6 @@ class DetailsDiscoveryTest {
         assertTrue(discover.contains("with_genres=28,12,878"))
         assertTrue(discover.contains("without_genres=16,10751,10762"))
     }
-    @Test fun `keyword opens structured discover filter and reuses cached IMDb mappings`() {
-        val ids = Ids().apply { put(mapOf("tv:8" to "tt0000008")) }
-        var request = ""
-        val api = TmdbCatalog("test", "US", ids) { url, _ ->
-            request = url
-            """{"results":[{"id":8,"name":"Space Show","poster_path":"/p.jpg"}]}"""
-        }
-        assertEquals("Space Show", api.keywordTitles("series", 99, 2).single().title)
-        assertTrue(request.contains("/discover/tv?include_adult=false&with_keywords=99&sort_by=popularity.desc&page=2"))
-    }
     @Test fun `unknown titles return no extras without fetching guessed metadata`() {
         var count = 0
         val api = TmdbCatalog("test", "US", Ids()) { _, _ -> count++; "{}" }
