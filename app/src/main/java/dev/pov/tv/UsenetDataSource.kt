@@ -450,9 +450,10 @@ internal object UsenetPlayback {
         // An indexer with a small daily grab limit isn't spent on lists the viewer only browses.
         dev.pov.tv.data.NewznabIndexers(store).forLink(UsenetLinks.nzbAddress(address))
             ?.takeIf { it.dailyGrabLimit in 1..PREFETCH_MAX_LIMITED_GRABS }?.let { return }
-        val key = sha1(address)
+        if (UsenetSessions.reason(sha1(address)) != null) return
+        // Saved under the name playing looks for: a season pack's NZB is one for all its episodes, not one grab each.
+        val key = sha1(UsenetLinks.nzbKey(address))
         latestPrefetch = key
-        if (UsenetSessions.reason(key) != null) return
         val file = java.io.File(java.io.File(cache, "nzb"), "$key.nzb.gz")
         if (file.isFile && System.currentTimeMillis() - file.lastModified() < KEEP_MS) return
         prefetching.computeIfAbsent(key) {
