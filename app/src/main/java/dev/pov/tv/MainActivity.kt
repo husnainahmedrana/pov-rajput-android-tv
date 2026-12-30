@@ -360,6 +360,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         DeviceLayout.fit(resources)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) NativeCrash.check(this)
         markUnsupportedPrefer()
         if (packageName.endsWith(".preview")) {
             // Preview-only test switches: start with an empty artwork cache, and choose card image size.
@@ -8161,10 +8162,11 @@ class MainActivity : Activity() {
         private const val SOURCE_SCRAPERS = "scrapers"
         private const val SOURCE_HOSTERS = "hosters"
         private const val SOURCE_P2P = "p2p"
-        private const val SOURCE_SEARCH = "search"
         private const val SOURCE_LINKS = "links"
         private const val USENET_PROVIDERS = "providers"; private const val USENET_INDEXERS = "indexers"; private const val USENET_STREAMING = "streaming"
         private const val USENET_SEARCH = "search"; private const val USENET_ADVANCED = "advanced"
+        /** The links page's flags: how many links are read at a time, the space between two, how many always have room beside the logos, the space before the logos (one logo with its padding), the room for "+2", and how wide a flag is for its text size. */
+        private const val LANGUAGES_AT_ONCE = 40; private const val FLAG_GAP = 6; private const val MIN_FLAGS = 3; private const val FLAG_LOGO_SPACE = 38; private const val LINK_HEADER = 54; private const val CHIP_PAD = 8; private const val LINK_PILL = 192; private const val FLAGS_MORE_WIDTH = 36; private const val FLAG_ASPECT = 1.18f
         private const val QR_DP = 110; const val WARM_BACKDROPS = 6; const val HIDE_UNCACHED = "sources.hide_uncached"; const val HIDE_UNSEEKABLE = "sources.hide_unseekable"; const val SOLID_MENU = "home.solid_menu"; const val BACKDROP_FADE_MS = 400; const val VOICE_REQUEST = 701; const val PLAYBACK_REQUEST = 702; const val MIC_REQUEST = 703; const val VPN_FILE_REQUEST = 705; const val FLIX_ROW_LINE = 236; const val FLIX_SHELF_FOOT = 48; const val FEATURE_INTERVAL_MS = 5_000L; const val AUTOPLAY_FIRST = "sources.autoplay_first"; const val AUTOPLAY_HINTS = "ui.autoplay_hints"; const val AUTOPLAY_SHOW_LINKS = "sources.autoplay_show_links"; const val AUTOPLAY_MAX_GB = "sources.autoplay_max_gb"; const val AUTOPLAY_MAX_GB_EPISODE = "sources.autoplay_max_gb_episode"; const val AUTOPLAY_MAX_MBPS = "sources.autoplay_max_mbps"; const val AUTOPLAY_LIMIT_ON = "sources.autoplay_limit_on"; const val PICK_WAIT_MS = 8_000L; const val MAX_LINK_FALLBACKS = 5; const val RENDER_GAP_MS = 250L; const val ROWS_AHEAD = 20; const val MIN_ROWS = 14; const val ROW_BUDGET_MS = 6L; const val ROWS_PLANNED = 40; const val ROWS_FIRST = 8; const val LINK_PLAN_PRIORITY = 2; const val ROWS_PER_LOGO = 24; const val SWITCH_BUDGET_MS = 12L; const val FOLLOW_TOP_QUIET_MS = 1_500L; const val LOGO_KEY_MS = 600L; const val HOME_ROWS_AT_ONCE = 3; const val INSTANT_LINKS = "instant"; const val KIND_DEBRID = "kind:debrid"; const val KIND_DIRECT = "kind:direct"; const val KIND_USENET = "kind:usenet"; const val KIND_P2P = "kind:p2p"; const val BACKDROP_WIDTH = 1280; const val CONTINUE_CACHE = "wetrakr.continue_cache"
         const val TMDB_KEY = "tmdb.key"; const val POSTER_QUALITY = "settings.poster_quality"; const val TMDB_REGION = "tmdb.region"
         const val TVDB_KEY = "tvdb.key"; const val TVDB_SHOWS = "tvdb.shows"
@@ -8525,12 +8527,29 @@ class MainActivity : Activity() {
             }.setNegativeButton(getString(R.string.t_cancel), null).show()
     }
 
-    /** Checks the setup with one real question before saving, so a wrong key or model shows up here, not on the Search page. */
+    /**
+     * Checks the setup with one real question before saving, so a wrong key or model shows up here, not on the Search page.
+     * A failed check says why in a box, where it is seen, and the key can be saved anyway (a busy or full AI is no wrong key).
+     */
     private fun saveAiSearch(setup: dev.pov.tv.data.AiSearch.Setup, then: (() -> Unit)?) {
-        load(generation, { check(dev.pov.tv.data.AiSearch().ask(setup, "Inception").isNotEmpty()) { "The AI answered with no titles." } }) {
+        fun keep() {
             store.putAll(mapOf(dev.pov.tv.data.AiSearch.PROVIDER_KEY to setup.provider.id, dev.pov.tv.data.AiSearch.SECRET_KEY to setup.key,
                 dev.pov.tv.data.AiSearch.MODEL_KEY to setup.model, dev.pov.tv.data.AiSearch.ADDRESS_KEY to setup.address))
             aiSearchCache.clear(); toast(getString(R.string.ai_ready)); if (then != null) then() else refreshSettings()
+        }
+        toast(getString(R.string.ai_thinking, if (setup.provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) setup.model else setup.provider.label))
+        worker.execute {
+            val failure = try {
+                check(dev.pov.tv.data.AiSearch().ask(setup, "Inception").isNotEmpty()) { "The AI answered with no titles." }; null
+            } catch (error: Exception) { error }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (failure == null) { keep(); return@runOnUiThread }
+                PovAlertBuilder(this).setTitle(getString(R.string.ai_not_saved)).setMessage(uiErrorMessage(failure))
+                    .setPositiveButton(getString(R.string.t_try_again_2)) { _, _ -> saveAiSearch(setup, then) }
+                    .setNeutralButton(getString(R.string.ai_save_anyway)) { _, _ -> keep() }
+                    .setNegativeButton(getString(R.string.t_cancel), null).show()
+            }
         }
     }
 
@@ -10185,9 +10204,12 @@ class MainActivity : Activity() {
         // Without a debrid service, addons can still supply direct links; torrents are left out.
         val artShown = flix && heroBackdrop.visibility == View.VISIBLE
         val p2pOn = dev.pov.tv.data.P2p.enabled(store)
-        val id = page(identity.title + suffix, if (connected.isEmpty() && !p2pOn) getString(R.string.t_direct_links_only_torrent_sources_need)
+        val about = if (connected.isEmpty() && !p2pOn) getString(R.string.t_direct_links_only_torrent_sources_need)
             else if (connected.isEmpty()) "Torrents stream over P2P · most seeders first"
-            else getString(R.string.t_cached_source_priority_x, order) + if (p2pOn) " → P2P" else "")
+            else getString(R.string.t_cached_source_priority_x, order) + if (p2pOn) " → P2P" else ""
+        // TV: the film's logo from the start, where the links page has it, so the name never turns into it.
+        val id = if (DeviceLayout.tv) page("").also { linkHeader(LinearLayout(this).apply { addView(linkTitle(identity), LinearLayout.LayoutParams(0, -1, 1f)) }); body.addView(text(about, 12, muted), margin(-1, -2, bottom = 18)) }
+            else page(identity.title + suffix, about)
         sourcesBackdrop(identity, keep = artShown)
         // The title's runtime (for each link's estimated bitrate) loads alongside the source search, which takes far
         // longer, so it is ready when the list appears however the sources were opened.
@@ -10206,8 +10228,13 @@ class MainActivity : Activity() {
         search.pinned = if (dev.pov.tv.data.SeasonPacks.enabled()) SeasonPackMemory(this).forEpisode(identity) else null
         val status = text(getString(R.string.t_searching_for_links), 13, muted); body.addView(status, margin(-1, -2, top = 12, bottom = 12))
         if (search.pinned != null) { search.items = search.withPinned(emptyList()); scheduleRender(search) }
+        // Start over, or a film that isn't partly watched with a quality to play first: auto-play chooses anew. Resuming
+        // keeps the link played last time, and a show's next episode its release.
+        val anew = search.autoplay != SourceSearchPreferences.OFF && !autoplayNext && (startOver.appliesTo(identityKey(identity)) ||
+            identity.type != "series" && followedQuality() > 0 && !hasResumePoint(identity))
+        choosesAnew = if (anew) identityKey(identity) else null
         // Auto-play waits a few seconds for the remembered release instead of taking whatever answers first.
-        if (lastPick(identity)?.group != null) {
+        if (!anew && lastPick(identity)?.group != null) {
             search.expectsPick = true
             countdownHandler.postDelayed({
                 search.pickWaitOver = true; if (search.rendered && generation == search.generation && !isDestroyed) renderSearch(search)
@@ -10216,6 +10243,9 @@ class MainActivity : Activity() {
         if (search.autoplay == SourceSearchPreferences.WAIT) countdownHandler.postDelayed({
             search.waitOver = true; if (search.rendered && generation == search.generation && !isDestroyed) renderSearch(search)
         }, preferences.waitSeconds * 1000L)
+        if (search.autoplay == SourceSearchPreferences.FIRST || search.autoplay == SourceSearchPreferences.LANGUAGE) search.quality = preferences.firstQuality
+        search.followQuality = search.quality > 0 && preferences.qualityFallback
+        waitForQuality(search)
         val limit = preferences.timeLimitSeconds * 1000L
         // Search goal: the time limit only, a number of good links, best per quality full, or whichever comes first.
         val until = preferences.searchUntil(SourceSortPreferences(this).keepSearching)
@@ -10225,8 +10255,15 @@ class MainActivity : Activity() {
             try {
                 TorBoxUsenetPlayback.refresh(store, DebridServices.connected(store))
                 val result = resolver.search(identity, limit, timing = { provider, ms -> preferences.record(provider.id, ms) },
-                    ownLimitMs = { id -> preferences.ownLimit(id).takeIf { it > 0 }?.let { it * 1000L } }, usable = { usableLinks(it, identity) }) { step ->
-                    runOnUiThread { if (!isDestroyed) { search.take(step); scheduleRender(search) } }
+                    ownLimitMs = { id -> preferences.ownLimit(id).takeIf { it > 0 }?.let { it * 1000L } }, usable = { found ->
+                    // Quality to play first: Source Fallback goes on until a kind of link has it, within the auto-play limit, or something plays.
+                    usableLinks(found, identity).let { links -> if (!search.followQuality || search.autoplayDone) links else links.filter { AutoplayQuality.rank(it, search.quality) == 0 && withinAutoplayLimit(it, identity) } }
+                }, nextQuality = if (search.followQuality) 0 else null, turnWaitMs = if (search.followQuality) preferences.qualityWait * 1000L else 0) { step ->
+                    runOnUiThread { if (!isDestroyed) {
+                        // Source Fallback asks its next kind of link: that one gets the whole wait too.
+                        val next = step.turn > search.turn
+                        search.take(step); if (next) waitForQuality(search); scheduleRender(search)
+                    } }
                     checkTorBoxEarly(search, step.items)
                     val full = untilBest && !step.finished && bestPerQualityFull(step.items, identity)
                     if (full) search.bestFull = true
@@ -10251,10 +10288,19 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Starts the wait for the quality to play first, from the beginning. */
+    private fun waitForQuality(search: LinkSearch) {
+        if (search.quality == 0 || search.qualityWaitOver) return
+        search.qualityWait?.let(countdownHandler::removeCallbacks)
+        // Another kind of link is still to be searched: it gets its own wait when its turn comes.
+        val over = Runnable { if (search.moreTurns && search.followQuality) return@Runnable; search.qualityWaitOver = true; if (search.rendered && generation == search.generation && !isDestroyed) renderSearch(search) }
+        search.qualityWait = over; countdownHandler.postDelayed(over, SourceSearchPreferences(this).qualityWait * 1000L)
+    }
+
     /** The links among [items] the viewer sees with their filters and this device plays: what counts as found for [SourceOrder]. */
     private fun usableLinks(items: List<SourceItem>, identity: PlaybackIdentity): List<SourceItem> {
         val caps = DeviceVideoSupport.caps()
-        return orderForStreams(items, identity).filter { DeviceVideoSupport.problem(it, caps) == null }
+        return LinkLanguage.wanted(this, orderForStreams(items, identity).filter { DeviceVideoSupport.problem(it, caps) == null })
     }
 
     private fun kindName(kind: String) = when (kind) { SourceKinds.DEBRID -> "Debrid"; SourceKinds.USENET -> "Usenet"; SourceOrder.EASYNEWS -> "Easynews"; else -> getString(R.string.so_direct) }
@@ -10305,11 +10351,19 @@ class MainActivity : Activity() {
         var items: List<SourceItem> = emptyList(); var unavailable: List<String> = emptyList(); var late: List<String> = emptyList(); var stoppedEarly = false
         var answered = 0; var total = 0; var waiting: List<String> = emptyList(); var finished = false
         var autoplay = SourceSearchPreferences.OFF; var countdownSeconds = SourceSearchPreferences.COUNTDOWN_SECONDS
-        var autoplayDone = false; var waitOver = false; var showHidden = false; var showAll = false; var rendered = false
+        /** Quality to play first (0: any), and whether the wait for it is over ([AutoplayQuality]). */
+        var quality = 0; var qualityWaitOver = false; var qualityWait: Runnable? = null; var followQuality = false; var turn = 0; var moreTurns = false
+        /** When the search began, for the log. */
+        val began = android.os.SystemClock.elapsedRealtime()
+        @Volatile var autoplayDone = false; var waitOver = false; var showHidden = false; var showAll = false; var rendered = false
         /** The viewer asked to see the links Real-Debrid's copyright filter refuses (hidden when only it could play them). */
         var showRefused = false
         /** The source the header logos are filtering to (debrid service or add-on id), or null for all links. */
         var sourceFilter: String? = null
+        /** The header flag filtering the links ("🇮🇳": Hindi, Tamil, Telugu…; a code when a language has no flag), on top of [sourceFilter]; null for every language. */
+        var languageFilter: String? = null
+        /** The viewer went back to every language (Back, the total): the preferred one isn't chosen for them again. */
+        var languageCleared = false
         /** Stop early because Best per quality filled up (not because of the Stop early count). */
         @Volatile var bestFull = false
         var hadLinks = false
@@ -10346,6 +10400,7 @@ class MainActivity : Activity() {
         } ?: (found + fresh)
         fun take(step: SourceResolver.SearchProgress) {
             items = withPinned(step.items); unavailable = step.unavailable; answered = step.answered; total = step.total; waiting = step.waiting
+            turn = step.turn; moreTurns = step.moreTurns; if (step.settled) qualityWaitOver = true
         }
     }
     private var activeSearch: LinkSearch? = null
@@ -10490,7 +10545,7 @@ class MainActivity : Activity() {
     /** Good links (play at once, fit this device) among [items]; run on a worker to decide an early stop. */
     private fun goodLinkCount(items: List<SourceItem>, identity: PlaybackIdentity): Int {
         val caps = DeviceVideoSupport.caps()
-        return orderForStreams(items, identity).count { playsAtOnce(it) && DeviceVideoSupport.problem(it, caps) == null && withinAutoplayLimit(it, identity) }
+        return LinkLanguage.wanted(this, orderForStreams(items, identity)).count { playsAtOnce(it) && DeviceVideoSupport.problem(it, caps) == null && withinAutoplayLimit(it, identity) }
     }
 
     /** Under the Auto-play size/bitrate limit (always true when the limit is off): the same test Auto-play uses. */
@@ -10523,7 +10578,7 @@ class MainActivity : Activity() {
         if (perQuality <= 0) return false
         val wanted = listOf("4k", "1080", "720").filter { it !in sorting.rules.hiddenQualities }.ifEmpty { return false }
         val caps = DeviceVideoSupport.caps()
-        val good = orderForStreams(items, identity).filter { playsAtOnce(it) && DeviceVideoSupport.problem(it, caps) == null && withinAutoplayLimit(it, identity) }
+        val good = LinkLanguage.wanted(this, orderForStreams(items, identity)).filter { playsAtOnce(it) && DeviceVideoSupport.problem(it, caps) == null && withinAutoplayLimit(it, identity) }
         return wanted.all { key -> good.count { LinkRules.qualityKey(it.qualityHeight) == key } >= perQuality }
     }
 
@@ -10544,7 +10599,9 @@ class MainActivity : Activity() {
     private fun maybeAutoplay(search: LinkSearch, checkOnPlay: Boolean) {
         if (search.autoplayDone || search.autoplay == SourceSearchPreferences.OFF) return
         val ready = when (search.autoplay) {
-            SourceSearchPreferences.FIRST -> true
+            // The chosen quality plays at once; another one only after the wait for it, or when the search ends.
+            SourceSearchPreferences.FIRST, SourceSearchPreferences.LANGUAGE -> search.quality == 0 || search.qualityWaitOver || search.finished ||
+                search.good.any { AutoplayQuality.rank(it, search.quality) == 0 }
             SourceSearchPreferences.WAIT -> search.waitOver || search.finished
             else -> search.finished
         }
@@ -10558,7 +10615,7 @@ class MainActivity : Activity() {
             search.triesOnPlay = true
             // The links are shown first: the same countdown as for a link that is known to play.
             if (search.countdownSeconds > 0) startAutoplayCountdown(search) else {
-                search.autoplayDone = true; resolveFirstCached(autoplayTries(search), search.identity, null); endSearchCard()
+                search.autoplayDone = true; noteAutoQuality(search); resolveFirstCached(autoplayTries(search), search.identity, null); endSearchCard()
             }
         } else if (search.finished && autoplayCountdown == null) {
             // Nothing found fits: say so once and leave the choice to the viewer.
@@ -10583,7 +10640,8 @@ class MainActivity : Activity() {
         val top = search.good.firstOrNull() ?: return null
         if (search.identity.type != "series") return top
         val group = getSharedPreferences("pov_last_group", 0).getString(search.identity.imdbId, null) ?: return top
-        return search.good.firstOrNull { LinkRules.releaseGroup(it.title).equals(group, ignoreCase = true) && (it.qualityHeight ?: 0) >= (top.qualityHeight ?: 0) } ?: top
+        return search.good.firstOrNull { LinkRules.releaseGroup(it.title).equals(group, ignoreCase = true) &&
+            if (search.quality > 0) AutoplayQuality.rank(it, search.quality) == AutoplayQuality.rank(top, search.quality) else (it.qualityHeight ?: 0) >= (top.qualityHeight ?: 0) } ?: top
     }
 
     /**
@@ -10628,6 +10686,11 @@ class MainActivity : Activity() {
         card.dismiss()
     }
 
+    /** Auto-play starts now: a link that fails is followed by the next one in its quality, then the next quality down. */
+    private fun noteAutoQuality(search: LinkSearch) {
+        AutoplayQuality.playing = AutoplayQuality.Playing(StreamChoices.keyOf(search.identity), search.quality, overAutoplayLimit(search.identity) ?: { false })
+    }
+
     private fun startAutoplayCountdown(search: LinkSearch) {
         search.countdownEndsAt = android.os.SystemClock.elapsedRealtime() + search.countdownSeconds * 1000L
         val tick = object : Runnable {
@@ -10637,11 +10700,16 @@ class MainActivity : Activity() {
                 val left = search.countdownEndsAt - android.os.SystemClock.elapsedRealtime()
                 if (left > 0) { updateCountdownLine(search); countdownHandler.postDelayed(this, minOf(left, 1_000L)); return }
                 autoplayCountdown = null; search.autoplayDone = true; search.banner?.visibility = View.GONE
+                noteAutoQuality(search)
                 val pick = autoplayPick(search) ?: run {
                     val tries = autoplayTries(search)
                     if (tries.isNotEmpty()) resolveFirstCached(tries, search.identity, null)
                     endSearchCard(); return
                 }
+                dev.pov.tv.DiagLog.i("PovStart") { "auto-play (${search.autoplay}) after ${android.os.SystemClock.elapsedRealtime() - search.began} ms: ${pick.qualityHeight ?: 0}p" +
+                    ", asked for ${if (search.quality == 0) "any" else AutoplayQuality.label(search.quality)}" +
+                    (if (search.remembered === pick) ", played last time" else "") + (if (search.qualityWaitOver) ", wait over" else "") + (if (search.finished) ", search done" else "") +
+                    ", other sources ${if (search.followQuality) "on, at source ${search.turn + 1}" else "off"}, ${search.good.size} good of ${search.items.size}" }
                 if (searchCard == null) toast(getString(R.string.t_playing_the_top_result_x, pick.title.take(60)))
                 val better = autoplayCheck(search, pick)
                 if (better != null) resolveFirstCached(listOf(better), search.identity, null, fallback = pick) else resolve(pick, search.identity, byHand = false)
@@ -10759,7 +10827,8 @@ class MainActivity : Activity() {
 
     /** Changes when providers, Easynews or the debrid services in use change, so a kept link list is searched again. */
     private fun sourceRevision() = listOf(store.get(SourceProviders.KEY), store.get("sources.endpoint"), DebridServices.connected(store).joinToString(","),
-        Easynews.active(store).toString(), Easynews.server(store), store.get(SourceOrder.ON), store.get(SourceOrder.ORDER), store.get(SourceOrder.QUALITY)).joinToString("\u0000")
+        Easynews.active(store).toString(), Easynews.server(store), store.get(SourceOrder.ON), store.get(SourceOrder.ORDER), store.get(SourceOrder.QUALITY),
+        LinkLanguage.mode(this), LinkLanguage.code(this)).joinToString("\u0000")
 
     /** One link row as the list shows it, worked out with the rest of a [LinkPlan]. */
     private data class LinkRowData(
@@ -10822,6 +10891,11 @@ class MainActivity : Activity() {
         /** What auto-play may pick, and what check-on-play may try, best first. */
         val good: List<SourceItem>, val tryOnPlay: List<SourceItem>,
     )
+
+    /** Reads the links' languages for the header flags: slow (17 s for 150 links on the onn), so neither the list nor the remote waits for it. */
+    private val languageWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread({ android.os.Process.setThreadPriority(LINK_PLAN_PRIORITY); task.run() }, "pov-link-languages").apply { isDaemon = true }
+    }
 
     /** Works out link plans for live searches, one at a time and off the main thread. */
     private val linkPlanWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
@@ -10934,10 +11008,12 @@ class MainActivity : Activity() {
             dev.pov.tv.data.LastPick.find(pick, identity.season, identity.episode, identity.type == "series", sortedOrder.filterNot(::tooTall)) { remember("pick", it) { lastPickLink(it) } }
         }
         stage("last")
-        val fullOrder = lastMatch?.let { (link, _) -> listOf(link) + sortedOrder.filter { it !== link } } ?: sortedOrder
+        // Chosen anew: the link played last time keeps its mark, not its place at the top.
+        val onTop = lastMatch.takeUnless { choosesAnew == identityKey(identity) }
+        val fullOrder = onTop?.let { (link, _) -> listOf(link) + sortedOrder.filter { it !== link } } ?: sortedOrder
         // Best per quality: the first few of each quality in this order; More links shows the rest.
         val ordered = (if (allLinks || showAll) fullOrder else SourceSortPreferences.bestPerQuality(fullOrder, sorting.bestPerQuality))
-            .let { kept -> lastMatch?.first?.takeIf { it !in kept }?.let { listOf(it) + kept } ?: kept }
+            .let { kept -> onTop?.first?.takeIf { it !in kept }?.let { listOf(it) + kept } ?: kept }
         // Each row's text, badges and logos, and what they add up to: unchanged rows are kept as they are on screen.
         val proxySettings = MediaFlowProxy(store).load().takeIf { it.ready }
         val lastPlayed = getString(R.string.t_last_played_badge)
@@ -11086,6 +11162,47 @@ class MainActivity : Activity() {
         else -> KIND_DIRECT
     }
 
+    /**
+     * TV: the [flags] on the left, the most links last (next to the logos), in a strip that scrolls with focus and, when they
+     * don't all fit, "+2" before it: how many are still further left. It counts down as the strip scrolls. It is a sign
+     * only, never a stop for the remote.
+     */
+    private fun flagSide(flags: LinearLayout): LinearLayout {
+        val more = text("", 17, muted, true).apply { gravity = Gravity.CENTER; maxLines = 1; visibility = View.GONE }
+        val strip = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; isFocusable = false
+            overScrollMode = View.OVER_SCROLL_NEVER; isSmoothScrollingEnabled = true; isFillViewport = true
+            addView(flags.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }, android.widget.FrameLayout.LayoutParams(-2, -2))
+        }
+        val side = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.INVISIBLE
+            addView(more, LinearLayout.LayoutParams(dp(FLAGS_MORE_WIDTH), -2)); addView(strip, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        fun count() {
+            // By the whole side's width, not the strip's: showing "+2" narrows the strip and must not change the answer.
+            val crowded = side.width > 0 && flags.width > side.width
+            // A flag that is cut off is still to come (its own padding may be), and isn't drawn: half a flag looked broken.
+            for (at in 0 until flags.childCount) flags.getChildAt(at).let { flag ->
+                val whole = !crowded || flag.left + dp(8) >= strip.scrollX && flag.right - dp(8) <= strip.scrollX + strip.width
+                val alpha = if (whole || flag.isFocused) 1f else 0f
+                if (flag.alpha != alpha) flag.alpha = alpha
+            }
+            val hidden = if (!crowded) 0 else (0 until flags.childCount).count { flags.getChildAt(it).left + dp(8) < strip.scrollX }
+            val wanted = if (!crowded) View.GONE else if (hidden == 0) View.INVISIBLE else View.VISIBLE
+            if (more.visibility != wanted) more.visibility = wanted
+            if (hidden > 0 && more.text.toString() != "+$hidden") more.text = "+$hidden"
+        }
+        // After the layout pass that changed something: a view can't ask for another layout during one.
+        // Its place is kept from the right end, where it starts: flags found later go in on the left.
+        var fromEnd = 0
+        fun range() = maxOf(0, flags.width - strip.width)
+        val later = Runnable { (range() - fromEnd).coerceAtLeast(0).let { if (strip.scrollX != it) strip.scrollTo(it, 0) }; count() }
+        val laidOut = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> side.removeCallbacks(later); side.post(later) }
+        flags.addOnLayoutChangeListener(laidOut); strip.addOnLayoutChangeListener(laidOut)
+        strip.setOnScrollChangeListener { _, _, _, _, _ -> fromEnd = (range() - strip.scrollX).coerceAtLeast(0); count() }
+        return side
+    }
+
     /** [source] belongs to the header logo [key] (a debrid service, Easynews or an add-on); null is every link. */
     private fun matchesLinkSource(source: SourceItem, key: String?, tryChips: Set<String>): Boolean = key == null || when (key) {
         INSTANT_LINKS -> surelyInstant(source)
@@ -11140,6 +11257,7 @@ class MainActivity : Activity() {
         /** Phone: where the total goes (on Sort's line, right side); else it goes with the logos. */ val totalSlot: LinearLayout? = null,
         /** TV: the search's progress line under the logos. */ val progress: LinkProgress? = null,
         /** TV: the kinds of link (Debrid, Direct, Usenet) beside the title. */ val kinds: LinearLayout? = null,
+        /** The languages the links name, as flags left of the logos (phone: on a line under them), scrolling sideways. */ val flags: LinearLayout? = null,
     ) {
         lateinit var plan: LinkPlan
 
@@ -11173,8 +11291,9 @@ class MainActivity : Activity() {
         private var limitHeading: TextView? = null
         /** The logos are being rebuilt: focus passing over them then is not the viewer choosing a filter. */
         private var rebuildingChips = false
-        val total: TextView = text("", 14, muted, true)
+        val total: TextView = text("", if (pills != null) 13 else 14, muted, true)
         private val filter: String? get() = search?.sourceFilter
+        private val language: String? get() = search?.languageFilter
 
         fun current() = id == generation && !isDestroyed
 
@@ -11184,28 +11303,36 @@ class MainActivity : Activity() {
             plan = next
             search?.let { progress?.show(it.answered, it.total, it.finished) }
             fillChips()
+            fillFlags()
             fillNotices()
             fillStatus()
             fillRest()
-            shown = filter?.let { key -> filtered(next, key) } ?: next.rows
+            shown = kept(next)
             // Links the search just found fade in; rows built as the viewer moves down (or on later frames) just appear.
             fillRows(first, fadeIn = true)
             fillBottom()
-            totalLabel().let { if (total.text.toString() != it) total.text = it }
+            showTotal()
             paintChips()
             afterFill()
             growIfNeeded()
+            readLanguages()
             val took = android.os.SystemClock.uptimeMillis() - began
             if (first || took > 16) DiagLog.i("PovListRender") { "links page ${if (first) "drawn" else "updated"} in $took ms · ${choices.childCount} rows on screen, $createdRows built · ${plan.rows.size} links" }
         }
 
         private fun totalLabel(): String {
             val all = plan.ordered.size
-            val label = if (filter == null) "$all ${if (all == 1) "link" else "links"}" else getString(R.string.t_x_of_x_links, shownSize, all)
+            val label = if (filter == null && language == null) "$all ${if (all == 1) "link" else "links"}" else getString(R.string.t_x_of_x_links, shownSize, all)
             // TV: while a filter has focus, OK opens its links: say so on the total under it.
-            val onFilter = DeviceLayout.tv && filter != null && chipViews.any { it.isFocused && chipKeys[it] != null }
-            return if (onFilter) getString(R.string.t_x_ok_to_show, label) else label
+            val onFilter = DeviceLayout.tv && (filter != null && chipViews.any { it.isFocused && chipKeys[it] != null } ||
+                language != null && flagViews.any { (code, view) -> view.isFocused && code == language })
+            if (onFilter) return getString(R.string.t_x_ok_to_show, label)
+            // On the total itself with a filter chosen: the links OK shows there, all of them ("153 links · OK to show").
+            val onTotal = pills != null && (total.parent as? View)?.isFocused == true && (filter != null || language != null)
+            return if (onTotal) getString(R.string.t_x_ok_to_show, "$all ${if (all == 1) "link" else "links"}") else label
         }
+
+        private fun showTotal() = totalLabel().let { if (total.text.toString() != it) total.text = it }
 
         /** Landing on a logo (TV) or tapping it (phone) shows only that source's links; null shows every link again. */
         /** The last filter chosen (a logo, a kind, instant): Up from the total returns to it. */
@@ -11221,10 +11348,168 @@ class MainActivity : Activity() {
             return rows.reordered { links -> dev.pov.tv.data.P2p.seederOrder(links, dev.pov.tv.data.P2p::seeders, inLanguage) }
         }
 
-        fun applyFilter(key: String?) {
+        /** The rows the chosen logo and the chosen flag both keep. */
+        private fun kept(from: LinkPlan): LinkRows {
+            val rows = filter?.let { key -> filtered(from, key) } ?: from.rows
+            if (language == null) return rows
+            val mine = LinkLanguage.code(this@MainActivity)
+            // The preferred language itself before the ones that share its flag (Hindi before Tamil).
+            return rows.where(::speaks).let { found -> if (mine.isEmpty() || SourceBadges.languageFlag(mine) != language) found
+                else found.reordered { links -> links.sortedBy { link -> LinkLanguage.known(link)?.let { if (it.codes.isEmpty() || mine in it.codes) 0 else 1 } ?: 1 } } }
+        }
+
+        /** The preferred flag also keeps links that name no language, when that is the title's own language (see [LinkLanguage]). */
+        private var silentFlag: String? = null
+        private fun flagsOf(source: SourceItem): Set<String>? = LinkLanguage.known(source)?.let { facts -> if (facts.silent) setOfNotNull(silentFlag) else facts.flags }
+        private fun speaks(source: SourceItem): Boolean = language.let { it == null || flagsOf(source)?.contains(it) == true }
+        private fun unreadLanguages() = plan.ordered.any { LinkLanguage.known(it) == null }
+        /** Tells the player and auto-play which language this title is kept to. */
+        private fun publishLanguage() {
+            val live = search ?: return
+            val title = StreamChoices.keyOf(identity)
+            if (language != null || live.languageCleared) LinkLanguage.choose(this@MainActivity, title, language) else LinkLanguage.forget(title)
+        }
+        /** Auto-play's links, kept to the language; it waits until every link found so far has been read. */
+        private fun offerAutoplay() {
+            val live = search ?: return
+            val title = StreamChoices.keyOf(identity)
+            // Quality to play first: that one leads, the page's order within each.
+            fun byQuality(links: List<SourceItem>) = if (live.quality == 0) links else links.sortedBy { AutoplayQuality.rank(it, live.quality) }
+            if (LinkLanguage.scope(this@MainActivity, title) == null) { live.good = byQuality(plan.good); live.tryOnPlay = byQuality(plan.tryOnPlay) }
+            else {
+                if (unreadLanguages()) return
+                live.good = LinkLanguage.best(this@MainActivity, title, byQuality(plan.good), plan.ordered, live.finished)
+                live.tryOnPlay = LinkLanguage.inOrder(this@MainActivity, title, byQuality(plan.tryOnPlay), plan.ordered)
+            }
+            maybeAutoplay(live, plan.checkOnPlay.isNotEmpty())
+        }
+
+        private val flagViews = LinkedHashMap<String, LinearLayout>()
+        /** Every language found, the viewer's first, then by how many links name it. */
+        private var languagesFound: List<Pair<String, Int>> = emptyList()
+        private var readingLanguages = false
+
+        /** Reads the languages of links not read yet, some at a time: the flags come and count up while the list is used. */
+        private fun readLanguages() {
+            val live = search ?: return
+            if (flags == null || readingLanguages) return
+            val links = plan.ordered.filter { LinkLanguage.known(it) == null }.take(LANGUAGES_AT_ONCE)
+            if (links.isEmpty()) return
+            readingLanguages = true
+            languageWorker.execute {
+                val began = android.os.SystemClock.elapsedRealtime()
+                LinkLanguage.prepare(this@MainActivity)
+                links.forEach { LinkLanguage.read(it) }
+                DiagLog.i("PovListRender") { "languages of ${links.size} links read in ${android.os.SystemClock.elapsedRealtime() - began} ms" }
+                runOnUiThread {
+                    readingLanguages = false
+                    if (!current()) return@runOnUiThread
+                    fillFlags(); fillNotices()
+                    if (language != null) { shown = kept(plan); fillRows(first = false); showTotal(); growIfNeeded() }
+                    offerAutoplay(); readLanguages()
+                }
+            }
+        }
+
+        /** Shows only the links in [code] (null: every language). */
+        fun applyLanguage(code: String?) {
+            // TV: back from the logos to a flag starts from that language's whole list; a kind above them (Usenet) stays.
+            applyFilter(filter?.takeIf { !DeviceLayout.tv || it.startsWith("kind:") }, code)
+        }
+
+        fun languageFlag(): View? = (language?.let { flagViews[it] } ?: languagesFound.firstOrNull()?.let { flagViews[it.first] })?.takeIf { it.parent === flags && it.isShown }
+
+        private fun flagChip(label: String, count: String, description: String): LinearLayout = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4))
+            contentDescription = description
+            isFocusable = true; isFocusableInTouchMode = DeviceLayout.tv; isClickable = true
+            // Exactly as a logo and its count: the flag as wide as a logo is high (a flag is drawn FLAG_ASPECT times its text size), in dp as logos are.
+            val logo = dp(if (pills != null) 22 else 20)
+            addView(text(label, 17, ink, true).apply {
+                maxLines = 1; includeFontPadding = false; gravity = Gravity.CENTER
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, if (label.any(Char::isSurrogate)) logo / FLAG_ASPECT else logo * 0.6f)
+            }, LinearLayout.LayoutParams(-2, logo))
+            addView(text(count, if (pills != null) 17 else 16, ink, true), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        }
+
+        private fun flagView(code: String): LinearLayout = flagViews.getOrPut(code) {
+            flagChip(code, "", plan.ordered.firstNotNullOfOrNull { link -> LinkLanguage.known(link)?.codes?.firstOrNull { SourceBadges.languageFlag(it) == code } }?.let(::languageTitle) ?: code).apply {
+                tag = "${TvFocusController.SKIP_SOURCE}lang:$code"
+                setOnFocusChangeListener { _, focused ->
+                    if (focused && DeviceLayout.tv && (language != code || filter?.startsWith("kind:") == false) && !rebuildingChips &&
+                        android.os.SystemClock.elapsedRealtime() - lastInputAt < LOGO_KEY_MS) applyLanguage(code) else paintChips()
+                    showTotal()
+                }
+                setOnClickListener {
+                    if (!DeviceLayout.tv) applyLanguage(if (language == code) null else code)
+                    else (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.isFocusable && it.isShown }?.requestFocus()
+                }
+            }
+        }
+
+        private fun languageTitle(code: String): String =
+            java.util.Locale.forLanguageTag(code).let { it.getDisplayName(it).ifBlank { code } }.replaceFirstChar(Char::uppercaseChar)
+
+        /** The flags, all of them (their line scrolls sideways). None while the links name one language only. */
+        private fun fillFlags() {
+            val host = flags ?: return; val live = search ?: return
+            val counts = HashMap<String, Int>(); var unread = false
+            val wanted = LinkLanguage.code(this@MainActivity); val wantedFlag = wanted.takeIf { it.isNotEmpty() }?.let(SourceBadges::languageFlag)
+            silentFlag = wantedFlag?.takeIf { LinkLanguage.original(plan.ordered) == wanted }
+            plan.ordered.forEach { link -> flagsOf(link)?.forEach { counts.merge(it, 1, Int::plus) } ?: run { unread = true } }
+            // Preferred audio language in links: its flag is chosen as soon as it has links, unless the viewer is already busy with the list.
+            if (wantedFlag != null && language == null && filter == null && !live.languageCleared && !steered && focusedRow() <= 0 &&
+                (counts[wantedFlag] ?: 0).let { it > 0 && (it < plan.ordered.size || unread) }) live.languageFilter = wantedFlag
+            // The chosen language has no links left (a setting changed): back to every language.
+            if (language != null && language !in counts && !unread) live.languageFilter = null
+            // Only the audio language the viewer picked in Settings comes first; every other one goes by its number of links.
+            val mine = wantedFlag ?: AudioPreferences(this@MainActivity).pickedLanguage.takeIf { it.isNotEmpty() }?.let(SourceBadges::languageFlag)
+            val focusedCode = flagViews.entries.firstOrNull { it.value.isFocused }?.key
+            // While the viewer is on the flags they keep their places; new languages go after them.
+            val before = if (host.hasFocus()) languagesFound.map { it.first } else emptyList()
+            languagesFound = counts.entries.map { it.key to it.value }.sortedWith(compareBy<Pair<String, Int>>(
+                { before.indexOf(it.first).let { at -> if (at < 0) Int.MAX_VALUE else at } }, { if (it.first == mine) 0 else 1 }, { -it.second }, { it.first }))
+            val found = if (languagesFound.size < 2 && language == null) emptyList() else languagesFound
+            found.forEach { (code, count) ->
+                val view = flagView(code)
+                (view.getChildAt(1) as TextView).let { if (it.text.toString() != "$count") it.text = "$count" }
+            }
+            // TV: the first language is the last view, one press left of the logos.
+            val views = found.map { flagView(it.first) }.let { if (DeviceLayout.tv) it.asReversed() else it }
+            if ((0 until host.childCount).map(host::getChildAt) != views) {
+                rebuildingChips = true
+                host.removeAllViews()
+                views.forEachIndexed { at, view -> host.addView(view, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = if (at == 0) 0 else dp(FLAG_GAP) }) }
+                focusedCode?.let { flagViews[it] }?.takeIf { it.parent === host }?.requestFocus()
+                rebuildingChips = false
+            }
+            val strip = host.parent as View
+            // TV: the strip with its "+2" ([flagSide]), on the logos' line; phone: the strip alone.
+            val side = if (DeviceLayout.tv) strip.parent as View else strip
+            side.visibility = if (views.isNotEmpty()) View.VISIBLE else if (DeviceLayout.tv) View.INVISIBLE else View.GONE
+            if (DeviceLayout.tv) roomForFlags(side.parent as LinearLayout, views)
+            publishLanguage()
+            paintChips()
+        }
+
+        /** TV: with many logos their strip gives way to the first flags, and scrolls sideways itself; else it is as wide as its logos. */
+        private fun roomForFlags(line: LinearLayout, views: List<View>) {
+            val any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            fun wide(view: View): Int { view.measure(any, any); return view.measuredWidth }
+            val whole = line.width.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - dp(72))
+            val least = views.takeLast(MIN_FLAGS).sumOf { wide(it) + dp(FLAG_GAP) } + dp(FLAG_LOGO_SPACE) + if (views.size > MIN_FLAGS) dp(FLAGS_MORE_WIDTH) else 0
+            val logos = line.getChildAt(1)
+            val wanted = if (views.isEmpty() || wide(counts) + least <= whole) LinearLayout.LayoutParams.WRAP_CONTENT else whole - least
+            if (logos.layoutParams.width != wanted) logos.layoutParams = logos.layoutParams.apply { width = wanted }
+        }
+
+        fun applyFilter(key: String?, code: String? = if (key == null) null else language) {
             if (key != null) lastFilter = key
+            if (code == null && (key == null || language != null)) search?.languageCleared = true
             search?.sourceFilter = key
-            shown = key?.let { chosen -> filtered(plan, chosen) } ?: plan.rows
+            search?.languageFilter = code
+            publishLanguage()
+            shown = kept(plan)
             // P2P chosen: live seeder counts for the torrents a debrid has cached too (the others are counted already).
             if ((key == PlaybackDebrid.P2P || key == KIND_P2P) && dev.pov.tv.data.P2p.liveSeeders(store)) {
                 val cached = plan.ordered.filter { playsAtOnce(it) && dev.pov.tv.data.P2p.playable(it) }
@@ -11238,15 +11523,32 @@ class MainActivity : Activity() {
             built = 0
             switching = true
             fillRows(first = false)
-            totalLabel().let { if (total.text.toString() != it) total.text = it }
+            showTotal()
             paintChips()
             growIfNeeded()
         }
 
-        private fun paintChips() = chipViews.forEach { chip ->
-            val chosen = chipKeys[chip] == filter
-            chip.background = if (chip.isFocused) rounded(Color.WHITE, CHIP_RADIUS) else if (chosen && filter != null) rounded(withAlpha(Color.WHITE, 46), CHIP_RADIUS) else null
-            (chip as? LinearLayout)?.let { (0 until it.childCount).map(it::getChildAt).filterIsInstance<TextView>().forEach { label -> label.setTextColor(if (chip.isFocused) Color.BLACK else ink) } }
+        /** A logo's, flag's or kind's number is softer than its name until it is chosen or under focus. */
+        private fun paintChips() {
+            chipViews.forEach { chip ->
+                val pill = pills != null && chip.parent === pills
+                val chosen = chipKeys[chip] == filter && filter != null
+                chip.background = if (chip.isFocused) rounded(Color.WHITE, CHIP_RADIUS)
+                    // The total looks as Sort does at the other end of its line.
+                    else if (pill) linkPillRest()
+                    else if (chosen) rounded(withAlpha(Color.WHITE, 46), CHIP_RADIUS) else null
+                paintLabels(chip as LinearLayout, chosen)
+                if (pill && !chip.isFocused) total.setTextColor(muted)
+            }
+            // The flags look as the logos do: nothing around them, the chosen one on a soft pill, the focused one on white.
+            flagViews.forEach { (code, chip) ->
+                chip.background = if (chip.isFocused) rounded(Color.WHITE, CHIP_RADIUS) else if (code == language) rounded(withAlpha(Color.WHITE, 46), CHIP_RADIUS) else null
+                paintLabels(chip, code == language)
+            }
+        }
+        private fun paintLabels(chip: LinearLayout, bright: Boolean) {
+            for (at in 0 until chip.childCount) (chip.getChildAt(at) as? TextView)?.setTextColor(
+                if (chip.isFocused) Color.BLACK else if (bright || at == 0 || !DeviceLayout.tv) ink else muted)
         }
 
         private fun chip(key: String?, description: String, filters: Boolean): LinearLayout = LinearLayout(this@MainActivity).apply {
@@ -11257,15 +11559,20 @@ class MainActivity : Activity() {
                 chipViews += this; chipKeys[this] = key
                 // Only the viewer's own move filters: focus put here by the app (a row leaving the list) does not.
                 setOnFocusChangeListener { _, focused ->
-                    if (focused && DeviceLayout.tv && filter != key && !rebuildingChips &&
+                    // The total only acts on OK: Up and Down pass over it with a filter chosen.
+                    if (focused && DeviceLayout.tv && key != null && filter != key && !rebuildingChips &&
                         android.os.SystemClock.elapsedRealtime() - lastInputAt < LOGO_KEY_MS) applyFilter(key) else paintChips()
                     // The total's "OK to show" hint follows focus on the filters.
-                    totalLabel().let { if (total.text.toString() != it) total.text = it }
+                    showTotal()
                 }
-                // TV: landing on a filter applies it; OK then goes to its top link.
+                // TV: landing on a filter applies it; OK then goes to its top link. OK on the total: every link again, and
+                // on to the first one.
                 setOnClickListener {
-                    if (!DeviceLayout.tv) applyFilter(if (key != null && filter == key) null else key)
-                    else (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.isFocusable && it.isShown }?.requestFocus()
+                    if (!DeviceLayout.tv) { if (key != null) applyFilter(if (filter == key) null else key, language) else applyFilter(null) }
+                    else {
+                        if (key == null && (filter != null || language != null)) applyFilter(null)
+                        (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.isFocusable && it.visibility == View.VISIBLE }?.requestFocus()
+                    }
                 }
                 setOnKeyListener { view, keyCode, event ->
                     val logos = { chipViews.filter { it.parent === counts } }
@@ -11303,8 +11610,9 @@ class MainActivity : Activity() {
             counts.removeAllViews(); chipViews.clear(); chipKeys.clear(); chipValues.clear()
             pills?.removeAllViews(); kinds?.removeAllViews()
             plan.chips.forEach { data ->
+                // TV: no stop for the instant links; the total says enough.
+                if (data.key == INSTANT_LINKS && pills != null) return@forEach
                 val holder = chip(data.key, data.description, data.filters)
-                val instant = data.key == INSTANT_LINKS
                 // P2P sits with the kinds too (shown only when P2P links were found); its filter plays them over P2P.
                 val kind = data.key.startsWith("kind:")
                 if (kind && kinds != null) {
@@ -11316,17 +11624,21 @@ class MainActivity : Activity() {
                     return@forEach
                 }
                 holder.addView(ImageView(this@MainActivity).apply {
-                    setImageResource(if (instant) R.drawable.pov_instant else PlaybackDebrid.icon(data.key)); adjustViewBounds = true; maxWidth = dp(72)
+                    setImageResource(PlaybackDebrid.icon(data.key)); adjustViewBounds = true; maxWidth = dp(72)
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (pills != null) 22 else 20)))
                 val value = text(data.value, if (pills != null) 17 else 16, ink, true); chipValues[data.key] = value
                 holder.addView(value, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
-                (if (instant && pills != null) pills else counts).addView(holder, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(if (counts.childCount == 0 && !instant && pills != null) 0 else 6) })
+                counts.addView(holder, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(if (counts.childCount == 0 && pills != null) 0 else 6) })
             }
             val totalChip = chip(null, getString(R.string.t_all_links), filters = chipViews.isNotEmpty())
             (total.parent as? ViewGroup)?.removeView(total)
+            if (pills != null) {
+                totalChip.setPadding(dp(10), 0, dp(10), 0); totalChip.gravity = Gravity.CENTER
+                total.maxLines = 1; total.ellipsize = android.text.TextUtils.TruncateAt.END
+            }
             totalChip.addView(total)
-            (pills ?: totalSlot ?: counts).addView(totalChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) })
+            (pills ?: totalSlot ?: counts).addView(totalChip, LinearLayout.LayoutParams(if (pills != null) dp(LINK_PILL) else -2, if (pills != null) linkPillHeight() else -2).apply { leftMargin = dp(if (pills != null) 0 else 10) })
             // The logo the viewer was on keeps focus when the row of logos changes.
             focusedKey?.let { key -> chipViews.firstOrNull { (chipKeys[it] ?: "all") == key }?.requestFocus() }
             rebuildingChips = false
@@ -11337,7 +11649,10 @@ class MainActivity : Activity() {
             class Line(val text: String, val size: Int, val color: Int, val bold: Boolean)
             val lines = mutableListOf<Line>()
             if (search == null) return
-            if (search.unavailable.isNotEmpty()) lines += Line(getString(R.string.t_unavailable_providers_x_other_providers_were, search.unavailable.joinToString(", ")), 14, muted, false)
+            // TV: short, in the middle of Sort's line ("N/A: FileMood, Uindex +2").
+            if (search.unavailable.isNotEmpty() && pills != null) lines += Line(getString(R.string.lp_na, search.unavailable.take(2).joinToString(", ") +
+                (search.unavailable.size - 2).let { if (it > 0) " +$it" else "" }), 13, muted, false)
+            else if (search.unavailable.isNotEmpty()) lines += Line(getString(R.string.t_unavailable_providers_x_other_providers_were, search.unavailable.joinToString(", ")), 14, muted, false)
             if (!search.finished && progress == null) lines += Line(searchLine(search), 13, 0xFF46D369.toInt(), true)
             // Stop early is the viewer's choice, so it gets one short line; only a real time-out names the slow add-ons.
             val notWaited = getString(R.string.t_x_x_not_waited_for, search.late.size, if (search.late.size == 1) "add-on" else "add-ons")
@@ -11345,6 +11660,10 @@ class MainActivity : Activity() {
             else if (search.stoppedEarly) lines += Line(getString(R.string.t_stopped_x_good_links_found, SourceSearchPreferences(this@MainActivity).goodLinksNeeded) + notWaited, 13, muted, false)
             else if (search.late.isNotEmpty()) lines += Line(getString(R.string.t_no_answer_in_time_x, search.late.joinToString(", ")) +
                 getString(R.string.t_give_them_longer_in_settings_playback), 13, muted, false)
+            // Preferred audio language in links, and none has it: every link is shown, and why.
+            LinkLanguage.code(this@MainActivity).takeIf { it.isNotEmpty() && search.finished && language == null && !search.languageCleared && plan.ordered.isNotEmpty() && !unreadLanguages() }
+                ?.let(SourceBadges::languageFlag)?.takeIf { flag -> plan.ordered.none { flagsOf(it)?.contains(flag) == true } }
+                ?.let { lines += Line(getString(R.string.ll_none_found, LinkLanguage.name(this@MainActivity)), 13, ink, true) }
             // The same kinds of line as before: only their text changes (the search line counts up), no new views.
             val layout = lines.joinToString("|") { "${it.size}/${it.color}/${it.bold}" }
             if (layout == noticeLayout) {
@@ -11356,7 +11675,7 @@ class MainActivity : Activity() {
             // Beside Sort (TV) the notes are smaller and tighter, at most two lines each.
             val beside = notices.parent !== choices.parent
             lines.forEach { line ->
-                notices.addView(text(line.text, if (beside) 13 else line.size, line.color, line.bold).apply { if (beside) { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END } },
+                notices.addView(text(line.text, if (beside) 13 else line.size, line.color, line.bold).apply { if (beside) { gravity = Gravity.CENTER_HORIZONTAL; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END } },
                     margin(-1, -2, bottom = if (beside) 2 else 8)) }
         }
 
@@ -11433,12 +11752,12 @@ class MainActivity : Activity() {
                 playThrough(source)?.takeIf { it in DebridServices.IDS }?.let { service ->
                     // One that only knows by trying (Real-Debrid, Debrid-Link…) goes on down its links until one is cached.
                     if (service in plan.checkOnPlay && service !in source.cachedServices)
-                        resolveFirstCached(plan.ordered.dropWhile { it !== source }.filter { it === source || it !in plan.tooTall && matchesLinkSource(it, service, plan.tryChips) }, identity, source, service)
+                        resolveFirstCached(listOf(source) + nextLinks(source).filter { matchesLinkSource(it, service, plan.tryChips) }, identity, source, service)
                     else resolve(source, identity, service)
                     return@setOnClickListener
                 }
                 if (!source.cached && source.directUrl.isEmpty()) {
-                    if (plan.checkOnPlay.isNotEmpty()) resolveFirstCached(plan.ordered.dropWhile { it !== source }.filterNot { it in plan.tooTall }, identity, source)
+                    if (plan.checkOnPlay.isNotEmpty()) resolveFirstCached(listOf(source) + nextLinks(source), identity, source)
                     else offerTransfer(source, identity)
                 }
                 else { UsenetPlayback.forgive(source.directUrl); resolve(source, identity) }
@@ -11460,6 +11779,10 @@ class MainActivity : Activity() {
                 else -> null
             }
         }
+
+        /** The links to try when [source] isn't cached: in the chosen language first ([LinkLanguage.after]). */
+        private fun nextLinks(source: SourceItem): List<SourceItem> =
+            LinkLanguage.after(this@MainActivity, StreamChoices.keyOf(identity), plan.ordered, plan.ordered.indexOfFirst { it === source }).filter { it !== source && it !in plan.tooTall }.toList()
 
         /** The chip of the last filter chosen, still on the page. */
         fun lastChip(): View? = lastFilter?.let { key -> chipViews.firstOrNull { chipKeys[it] == key } }
@@ -11484,7 +11807,7 @@ class MainActivity : Activity() {
          */
         /** A logo was just chosen: its rows on screen are built faster (the list is all that changes then). */
         private var switching = false
-        /** The viewer chose where focus is on this page (Up, Left, Right or OK): links arriving no longer take it. */
+        /** The viewer chose where focus is on this page (Up, Left, Right, OK, or Down within the links): links arriving no longer take it. */
         var steered = false
         /** The page opens before any link is in, with Sort the only place for focus: the first links take it from there. */
         private fun focusFirstLinks() {
@@ -11502,19 +11825,21 @@ class MainActivity : Activity() {
             val want = minOf(rows.size, maxOf(MIN_ROWS, built, focusIndex + ROWS_AHEAD))
             val focusedView = focusKey?.let { key -> rowViews[key]?.second }?.takeIf { it.parent === choices }
             val anchorOffset = focusedView?.let { offsetInBody(it) - scroller.scrollY }
-            // Still on the top link (the viewer hasn't moved): focus follows the top spot, so a better link that arrives
-            // gets it. Anywhere else the row the viewer is on keeps focus.
-            // Not while the remote is in use: a Down pressed as a better link arrived would be undone.
-            val followTop = !first && focusKey != null && focusKey == search?.topKey && (if (rows.size > 0) rows.key(0) else null) != focusKey &&
-                android.os.SystemClock.elapsedRealtime() - lastInputAt > FOLLOW_TOP_QUIET_MS
+            // The viewer hasn't moved yet: focus is always on the top link, however many better ones arrive (it used to
+            // go by the last top link, and once a new one's row came a moment late focus stayed behind for good).
+            // Later: only from the top link itself, and not while the remote is in use, or a Down would be undone.
+            val untouched = !first && DeviceLayout.tv && search != null && !steered && focusKey != null
+            val followTop = !first && focusKey != null && rows.size > 0 && rows.key(0) != focusKey &&
+                (untouched || focusKey == search?.topKey && android.os.SystemClock.elapsedRealtime() - lastInputAt > FOLLOW_TOP_QUIET_MS)
             // A row takes ~5 ms to build on a TV: an update builds them for at most ROW_BUDGET_MS a frame, the rows
             // nearest the viewer's first (those are on screen), and the rest on the next frames. The first page is built at once.
             val deadline = android.os.SystemClock.uptimeMillis() + if (first) Long.MAX_VALUE / 4 else if (switching) SWITCH_BUDGET_MS else ROW_BUDGET_MS
             // Rows not worked out yet (further down, or behind a logo) are worked out on the worker, not here: each takes
             // ~8 ms on a TV, and the main thread also waited on the worker's caches. The list shows the rest meanwhile.
             if (!first && !rows.ready(want)) prepareRows(rows, want)
-            val slice = (0 until want).map { if (first) rows[it] else rows.peek(it) }
-            val center = focusIndex.coerceAtLeast(0)
+            // The top link that gets focus now is worked out and built at once, before the others.
+            val slice = (0 until want).map { if (first || followTop && it == 0) rows[it] else rows.peek(it) }
+            val center = if (followTop) 0 else focusIndex.coerceAtLeast(0)
             val views = arrayOfNulls<TvChoiceRow>(slice.size)
             var pending = false
             slice.indices.sortedBy { kotlin.math.abs(it - center) }.forEach { index ->
@@ -11522,7 +11847,7 @@ class MainActivity : Activity() {
                     // Not worked out yet: the row on screen for this link stays as it is.
                     views[index] = rowViews[rows.key(index)]?.second?.takeIf { it.parent === choices }; return@forEach
                 }
-                val view = rowFor(data, create = android.os.SystemClock.uptimeMillis() < deadline)
+                val view = rowFor(data, create = followTop && index == 0 || android.os.SystemClock.uptimeMillis() < deadline)
                 views[index] = view
                 if (view == null || rowOutdated) pending = true
             }
@@ -11555,7 +11880,7 @@ class MainActivity : Activity() {
                 body.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
                     override fun onPreDraw(): Boolean {
                         if (body.viewTreeObserver.isAlive) body.viewTreeObserver.removeOnPreDrawListener(this)
-                        if (anchor.parent === choices) scroller.scrollTo(0, (offsetInBody(anchor) - anchorOffset).coerceAtLeast(0))
+                        if (anchor.parent === choices) scroller.scrollTo(0, if (untouched) 0 else (offsetInBody(anchor) - anchorOffset).coerceAtLeast(0))
                         return true
                     }
                 })
@@ -11666,8 +11991,8 @@ class MainActivity : Activity() {
 
         /** What follows the links on every update: the player's Streams panel, NZB prefetch, live seeders, auto-play. */
         private fun afterFill() {
-            search?.remembered = plan.lastMatch
-            search?.topKey = plan.ordered.firstOrNull()?.let(TvChoiceKeys::source)
+            search?.remembered = plan.lastMatch.takeUnless { choosesAnew == identityKey(identity) }
+            search?.topKey = shown?.takeIf { it.size > 0 }?.key(0)
             // The player's Streams panel offers the same links in the same order.
             StreamChoices.publish(identity, plan.ordered)
             // The top link only, when it is a Usenet link: its NZB downloads now (Settings → Usenet → Prefetch the top link's NZB).
@@ -11681,9 +12006,7 @@ class MainActivity : Activity() {
             }
             // Only a fresh search auto-plays; returning to this list leaves the choice to the viewer.
             if (search != null) {
-                search.good = plan.good
-                search.tryOnPlay = plan.tryOnPlay
-                maybeAutoplay(search, plan.checkOnPlay.isNotEmpty())
+                offerAutoplay()
             }
         }
     }
@@ -11725,12 +12048,19 @@ class MainActivity : Activity() {
         val pills = if (DeviceLayout.tv) LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL } else null
         var progress: LinkProgress? = null
         val kinds = if (pills != null) LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL } else null
+        val flags = if (search != null) LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL } else null
         val totalSlot = if (DeviceLayout.phone && search != null) LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END } else null
         if (pills != null && kinds != null) {
             // Title line: the title, then the kinds (Debrid, Direct, Usenet) on the right; the progress line; the logos on
             // the right; then Sort with the notes and the instant and total pills (added with Sort below).
-            header.addView(kinds, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
-            body.addView(header, margin(-1, -2, bottom = 4))
+            header.addView(kinds, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12); if (search != null) rightMargin = -dp(CHIP_PAD) })
+            if (search == null) body.addView(header, margin(-1, -2, bottom = 4))
+            else {
+                // Left and right edges line up all the way down: the film's logo and the kinds, the flags and the logos,
+                // Sort and the total. The page starts higher: the logo uses the space above the old title.
+                header.removeViewAt(0); header.addView(linkTitle(identity), 0, LinearLayout.LayoutParams(0, -1, 1f)); header.clipChildren = false
+                linkHeader(header)
+            }
             if (search != null) progress = LinkProgress().also { body.addView(it.view, margin(-1, -2, bottom = 4)) }
             counts.gravity = Gravity.CENTER_VERTICAL or Gravity.START
             val strip = android.widget.HorizontalScrollView(this).apply {
@@ -11738,7 +12068,13 @@ class MainActivity : Activity() {
                 overScrollMode = View.OVER_SCROLL_NEVER; isSmoothScrollingEnabled = true
                 addView(counts, android.widget.FrameLayout.LayoutParams(-2, -2))
             }
-            body.addView(strip, margin(-2, -2, bottom = 2).apply { gravity = Gravity.END })
+            // The languages the links name as flags on the left of the logos' line; each side scrolls when it is too long.
+            if (flags == null) body.addView(strip, margin(-2, -2, bottom = 2).apply { gravity = Gravity.END })
+            else body.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false
+                addView(flagSide(flags), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = -dp(CHIP_PAD); rightMargin = dp(FLAG_LOGO_SPACE) })
+                addView(strip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = -dp(CHIP_PAD) })
+            }, margin(-1, -2, bottom = 2))
         } else if (DeviceLayout.phone) {
             // Phone: the logos (services and add-ons) on their own line on the right, scrolling sideways when they don't
             // all fit; a row that didn't scroll squeezed its last logo until its count broke over two lines.
@@ -11750,6 +12086,11 @@ class MainActivity : Activity() {
                 addView(counts, android.widget.FrameLayout.LayoutParams(-2, -2))
             }
             body.addView(strip, margin(-2, -2, bottom = 6).apply { gravity = Gravity.END })
+            // The languages the links name: a line of flags that scrolls sideways, there once two are found.
+            if (flags != null) body.addView(android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false; isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(32)); overScrollMode = View.OVER_SCROLL_NEVER
+                visibility = View.GONE; addView(flags, android.widget.FrameLayout.LayoutParams(-2, -2))
+            }, margin(-1, -2, bottom = 6))
         } else {
             if (!ownLine) header.addView(counts, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
             body.addView(header, margin(-1, -2, bottom = 5))
@@ -11779,9 +12120,12 @@ class MainActivity : Activity() {
         search?.restButton = restButton
         // TV search: the notes ("Unavailable providers…", "No answer in time…") sit beside Sort, not under it.
         if (DeviceLayout.tv && search != null) {
+            linkPill(sortButton as TextView); restButton?.let(::linkPill)
+            // The first rule is enough here; the whole order is in the spoken label and the Sort menu.
+            sortButton.text = getString(R.string.t_sort_x, sorting.shortLabel.substringBefore(" · ").substringBefore(" +"))
             val sortRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            sortRow.addView(sortButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (compactList) 36 else 42)))
-            restButton?.let { sortRow.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(if (compactList) 36 else 42)).apply { leftMargin = dp(8) }) }
+            sortRow.addView(sortButton, LinearLayout.LayoutParams(dp(LINK_PILL), linkPillHeight()))
+            restButton?.let { sortRow.addView(it, LinearLayout.LayoutParams(dp(LINK_PILL), linkPillHeight()).apply { leftMargin = dp(8) }) }
             sortRow.addView(notices, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(16) })
             pills?.let { sortRow.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) }) }
             body.addView(sortRow, margin(-1, -2, bottom = if (compactList) 6 else 8))
@@ -11813,14 +12157,14 @@ class MainActivity : Activity() {
                 (shown < 10 && SourceSearchPreferences(this).mode(store.get(AUTOPLAY_FIRST) == "true") == SourceSearchPreferences.OFF)
                     .also { if (it) store.put(AUTOPLAY_HINTS, (shown + 1).toString()); search.autoplayHint = it }
             }
-            if (hint) body.addView(text(getString(R.string.dl_autoplay_hint, "${getString(R.string.t_settings)} → ${getString(R.string.t_playback)} → ${getString(R.string.t_auto_play)}"), 12, muted), margin(-1, -2, bottom = 8))
+            if (hint) body.addView(text(getString(R.string.dl_autoplay_hint, "${getString(R.string.t_settings)} → ${getString(R.string.t_playback)} → ${getString(R.string.sa_title)}"), 12, muted), margin(-1, -2, bottom = 8))
         }
         val status = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(status, margin(-1, -2))
         val choices = TvChoiceList(this); body.addView(choices, margin(-1, -2))
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(bottom, margin(-1, -2))
-        val linkPage = LinkPage(id, identity, search, counts, notices, status, choices, bottom, search?.let(::linkPageMode), pills = pills, progress = progress, kinds = kinds, totalSlot = totalSlot)
+        val linkPage = LinkPage(id, identity, search, counts, notices, status, choices, bottom, search?.let(::linkPageMode), pills = pills, progress = progress, kinds = kinds, totalSlot = totalSlot, flags = flags)
         linksBack = { linkPage.backToTop() }
         search?.page = linkPage
         // TV: Up and Down go straight through the middle of the header: top link ↔ total ("392 links") ↔ first logo;
@@ -11847,22 +12191,37 @@ class MainActivity : Activity() {
             val up = event.keyCode == KeyEvent.KEYCODE_DPAD_UP; val down = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
             // Down asks for the links, and a held key may still be the one that opened this page.
             if (event.repeatCount == 0 && (up || event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER))) linkPage.steered = true
-            if (!up && !down) return@keys false
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER) || down && choices.hasFocus())) linkPage.steered = true
             val focus = currentFocus ?: return@keys false
             fun shown(row: ViewGroup?) = row?.let { (0 until it.childCount).map(it::getChildAt).filter { v -> v.isFocusable && v.visibility == View.VISIBLE } }.orEmpty()
             val total = shown(pills).lastOrNull()
+            // Along a line: flags ↔ logos (Left reaches the chosen flag, else the one with the most links), Sort ↔ Also search ↔ total.
+            if (search != null && (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                val right = event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                val sortLine = listOfNotNull(sortButton, restButton?.takeIf { it.isShown }, total)
+                val at = sortLine.indexOf(focus)
+                if (at >= 0) { if (right || at > 0) { sortLine.getOrNull(if (right) at + 1 else at - 1)?.requestFocus(); return@keys true }; return@keys false }
+                val row = focus.parent as? ViewGroup ?: return@keys false
+                if (row !== flags && row !== counts && row !== kinds) return@keys false
+                if (shown(row).let { if (right) it.lastOrNull() else it.firstOrNull() } !== focus) return@keys false
+                if (row === flags && right) shown(counts).firstOrNull()?.requestFocus()
+                else if (row === counts && !right) linkPage.languageFlag()?.requestFocus()
+                return@keys true
+            }
+            if (!up && !down) return@keys false
             val logos = shown(counts)
             val top = (0 until choices.childCount).map(choices::getChildAt).firstOrNull { it.isFocusable && it.visibility == View.VISIBLE }
             // Up and Down move a row at a time: links ↔ total ↔ logos ↔ kinds (Debrid, Direct…), landing on the last logo or
-            // kind used. Landing on a filter applies it (the total shows every link); OK on a filter goes to its top link.
+            // kind used; on the left, links ← Sort ↔ flags. Landing on a filter applies it, OK on it goes to its top link.
             val lastLogo = linkPage.lastChip()?.takeIf { it in logos }
             val lastKind = linkPage.lastChip()?.takeIf { it.parent === kinds }
             val target = when {
-                up && top != null && (focus === top || top.hasFocus()) -> total
-                up && (focus.parent === pills || focus === sortButton || focus === restButton) -> lastLogo ?: logos.firstOrNull() ?: shown(kinds).firstOrNull()
-                up && focus.parent === counts -> (lastKind ?: shown(kinds).firstOrNull())?.takeIf { it.isShown }
-                down && focus.parent === kinds -> lastLogo ?: logos.firstOrNull() ?: top
+                up && top != null && (focus === top || top.hasFocus()) -> total ?: sortButton
+                up && (focus === sortButton || focus === restButton) -> linkPage.languageFlag() ?: lastLogo ?: logos.firstOrNull() ?: shown(kinds).firstOrNull()
+                up && focus.parent === pills -> lastLogo ?: logos.firstOrNull() ?: shown(kinds).firstOrNull() ?: linkPage.languageFlag()
+                up && (focus.parent === counts || flags != null && focus.parent === flags) -> (lastKind ?: shown(kinds).firstOrNull())?.takeIf { it.isShown }
+                down && flags != null && focus.parent === flags -> sortButton
+                down && focus.parent === kinds -> lastLogo ?: logos.firstOrNull() ?: total ?: top
                 down && focus.parent === counts -> total ?: top
                 down && (focus.parent === pills || focus === sortButton || focus === restButton) -> top
                 else -> null
@@ -11870,7 +12229,7 @@ class MainActivity : Activity() {
             target?.takeIf { it.isShown }?.requestFocus() ?: false
         }
         linkPage.fill(plan, first = true)
-        clearSourceFilter = if (search == null) null else ({ if (search.sourceFilter != null && generation == id) { linkPage.applyFilter(null); true } else false })
+        clearSourceFilter = if (search == null) null else ({ if ((search.sourceFilter != null || search.languageFilter != null) && generation == id) { linkPage.applyFilter(null); true } else false })
         // Up from Sort reaches the logos, on the one that is filtering.
         sortButton.setOnKeyListener { _, keyCode, event ->
             val logos = (0 until counts.childCount).map(counts::getChildAt).filter { it.isFocusable }
@@ -11891,6 +12250,64 @@ class MainActivity : Activity() {
         extraBottom?.invoke()
         focusAfterRender(id)
         if (animate && flix) sourcesRiseIn(choices)
+    }
+
+    /** TV: Sort, Also search and the total at rest: faint, so the links under them come first; white only under focus. */
+    private fun linkPillRest() = rounded(withAlpha(Color.WHITE, 20), CHIP_RADIUS)
+    private fun linkPillHeight() = dp(if (LinkListPreferences.compact(this)) 30 else 36)
+
+    /** TV: Sort and Also search look exactly as the total at the other end of their line, all [LINK_PILL] wide. */
+    private fun linkPill(pill: TextView) {
+        fun paint(focused: Boolean) {
+            pill.background = if (focused) rounded(Color.WHITE, CHIP_RADIUS) else linkPillRest()
+            pill.foreground = null; pill.setTextColor(if (focused) Color.BLACK else muted)
+        }
+        // Longer words (other languages, three kinds to search) get smaller letters.
+        pill.setPadding(dp(10), 0, dp(10), 0); pill.maxLines = 1; pill.ellipsize = android.text.TextUtils.TruncateAt.END
+        pill.setAutoSizeTextTypeUniformWithConfiguration(dp(10), dp(13), 1, TypedValue.COMPLEX_UNIT_PX)
+        pill.setOnFocusChangeListener { _, focused -> paint(focused) }
+        paint(pill.isFocused)
+    }
+
+    /** TV: the top line of a links page, the same while it searches and with its list. */
+    private fun linkHeader(header: LinearLayout) {
+        body.setPadding(body.paddingLeft, minOf(body.paddingTop, systemTop + dp(28)), body.paddingRight, body.paddingBottom)
+        body.addView(header, margin(-1, LINK_HEADER, bottom = 4))
+    }
+
+    /** [logo] without the empty edges many logo files have, which made it small in its place; as it is when that fails. */
+    private fun trimmed(logo: Bitmap): Bitmap = runCatching {
+        val width = logo.width; val height = logo.height
+        val pixels = IntArray(width * height).also { logo.getPixels(it, 0, width, 0, 0, width, height) }
+        var left = width; var right = -1; var top = height; var bottom = -1
+        for (y in 0 until height) for (x in 0 until width) if (pixels[y * width + x] ushr 24 > 24) {
+            if (x < left) left = x; if (x > right) right = x; if (y < top) top = y; bottom = y
+        }
+        if (right < left || right - left + 1 == width && bottom - top + 1 == height) logo else Bitmap.createBitmap(logo, left, top, right - left + 1, bottom - top + 1)
+    }.getOrDefault(logo)
+
+    /** TV links page: the film's logo in the corner (a series: "S1 E2" beside it), or its name when it has none. */
+    private fun linkTitle(identity: PlaybackIdentity): View {
+        val episode = if (identity.type == "series") "S${identity.season} E${identity.episode}" else ""
+        val name = text(identity.title + if (episode.isEmpty()) "" else "  ·  $episode", 29, ink, true).apply {
+            maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.CENTER_VERTICAL; visibility = View.INVISIBLE
+            setAutoSizeTextTypeUniformWithConfiguration(dp(17), dp(29), dp(1), TypedValue.COMPLEX_UNIT_PX)
+        }
+        val logo = ImageView(this).apply { adjustViewBounds = true; maxWidth = dp(270); scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = identity.title }
+        val art = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.INVISIBLE
+            addView(logo, LinearLayout.LayoutParams(-2, -1))
+            if (episode.isNotEmpty()) addView(text(episode, 20, ink, true), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(16) })
+        }
+        // The name waits for the logo a moment, so it doesn't flash and then turn into artwork.
+        val useName = Runnable { if (art.visibility != View.VISIBLE) name.visibility = View.VISIBLE }
+        image(logo, logoFor(MediaItemData(identity.imdbId, identity.type, identity.title)), feature = true) { loaded ->
+            name.removeCallbacks(useName)
+            if (loaded) (logo.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { logo.setImageBitmap(trimmed(it)) }
+            art.visibility = if (loaded) View.VISIBLE else View.INVISIBLE; name.visibility = if (loaded) View.INVISIBLE else View.VISIBLE
+        }
+        if (art.visibility != View.VISIBLE && name.visibility != View.VISIBLE) name.postDelayed(useName, 1_500)
+        return FrameLayout(this).apply { addView(name, FrameLayout.LayoutParams(-1, -1)); addView(art, FrameLayout.LayoutParams(-2, -1)) }
     }
 
     /**
@@ -12033,7 +12450,10 @@ class MainActivity : Activity() {
             try {
                 StreamChoices.worker.execute {
                     runCatching { resolver.search(identity, usable = { usableLinks(it, identity) }).items.let { found -> orderForStreams(found, identity) } }
-                        .onSuccess { ordered -> mainHandler.post { StreamChoices.publish(identity, ordered) } }
+                        .onSuccess { ordered ->
+                            runCatching { LinkLanguage.readAhead(applicationContext, StreamChoices.keyOf(identity), ordered) }
+                            mainHandler.post { StreamChoices.publish(identity, ordered) }
+                        }
                         .onFailure { StreamChoices.fail(identity) }
                 }
             } catch (_: java.util.concurrent.RejectedExecutionException) { StreamChoices.fail(identity) }
@@ -12047,7 +12467,7 @@ class MainActivity : Activity() {
         val checkOnPlay = DebridServices.connected(store).filter { it in LinkDebrids.CHECK_ON_PLAY }
         if (!source.cached && source.directUrl.isEmpty()) {
             val ordered = StreamChoices.items.orEmpty()
-            if (checkOnPlay.isNotEmpty()) resolveFirstCached(ordered.dropWhile { it != source }.ifEmpty { listOf(source) }, identity, source)
+            if (checkOnPlay.isNotEmpty()) resolveFirstCached(listOf(source) + ordered.indexOfFirst { it == source }.let { at -> if (at < 0) emptyList() else LinkLanguage.after(this, StreamChoices.keyOf(identity), ordered, at).filter { it != source }.toList() }, identity, source)
             else offerTransfer(source, identity)
         } else resolve(source, identity)
     }
@@ -12441,6 +12861,9 @@ class MainActivity : Activity() {
         // A show's next episode auto-plays from the same release group when it can, so quality stays the same.
         if (identity.type == "series") LinkRules.releaseGroup(source.title)?.let { getSharedPreferences("pov_last_group", 0).edit().putString(identity.imdbId, it).apply() }
         if (byHand) rememberPick(identity, source) else rememberAuto(identity, source)
+        // Chosen by the viewer: played whatever its tracks turn out to be. Chosen by itself: see LinkLanguage.unsure.
+        if (byHand) AutoplayQuality.playing = null
+        if (byHand) LinkLanguage.unsure = null else LinkLanguage.picked(this, StreamChoices.keyOf(identity), source)
         // A Usenet season pack: offered first on this season's other episodes (and taken by auto-next).
         if (source.seasonPack) SeasonPackMemory(this).remember(identity, source)
         playingSourceText = "${source.title} · ${source.detail}"; playingMedia = playingSourceText to source.sizeBytes
@@ -12545,7 +12968,8 @@ class MainActivity : Activity() {
         val links = StreamChoices.items.orEmpty()
         val at = links.indexOfFirst { TvChoiceKeys.source(it) == key }
         if (at < 0) return false
-        val next = links.drop(at + 1).firstOrNull { playsAtOnce(it) && TvChoiceKeys.source(it) !in PlaybackFallback.failed } ?: return false
+        val next = LinkLanguage.after(this, StreamChoices.key, links, at).firstOrNull { playsAtOnce(it) && TvChoiceKeys.source(it) !in PlaybackFallback.failed } ?: return false
+        LinkLanguage.picked(this, StreamChoices.key, next)
         fallbackTries++
         dev.pov.tv.DiagLog.i("PovStart") { "link couldn't be opened (${error.javaClass.simpleName}); next one, try $fallbackTries" }
         Toast.makeText(applicationContext, getString(R.string.t_stream_failed_trying_next, SourceBadges.name(next).ifBlank { next.title }.lineSequence().first().take(60)), Toast.LENGTH_SHORT).show()
@@ -13529,6 +13953,8 @@ class MainActivity : Activity() {
 
     /** Start over state: armed for one title's link list, cancelled when that list is left without a pick. */
     private val startOver = StartOver()
+    /** The title whose auto-play passes over the link played last time (Start over, or a quality to play first and nothing to resume). */
+    @Volatile private var choosesAnew: String? = null
 
     /** The hold-OK menu entry: the link list for [target], whose pick then plays from 0:00. */
     private fun startOverOption(target: PlaybackIdentity): Pair<String, () -> Unit> =
@@ -15498,7 +15924,8 @@ class MainActivity : Activity() {
         }
         val nextLabel = getString(R.string.so_next)
         val quality = SourceOrder.quality(store)
-        settingsRow(card, nextLabel, nextTierLabel(quality), getString(R.string.so_next_hint)) {
+        settingsRow(card, nextLabel, nextTierLabel(quality), getString(R.string.so_next_hint) +
+            followedQuality().let { if (it > 0 && SourceSearchPreferences(this).qualityFallback) " " + getString(R.string.aq_follow, AutoplayQuality.label(it)) else "" }) {
             val steps = listOf(0, 2160, 1080, 720)
             navigate { choicePage(nextLabel, steps.map(::nextTierLabel), steps.indexOf(quality), getString(R.string.so_next_hint)) { index ->
                 SourceOrder.setQuality(store, steps[index]); sourceFallbackPage("setting:$nextLabel")
@@ -16127,16 +16554,16 @@ class MainActivity : Activity() {
             }
                 }
                 "playback" -> {
-            // Starting a video first, then the player's own settings in short groups (once a page of their own).
-            val playback = settingsGroup(getString(R.string.rg_starting), "nowplaying")
+            // A menu like Sources: what happens on Play first, then the player's own settings, each on its own page.
+            val playback = settingsGroup("", null, heading = false)
             val autoplaySearch = SourceSearchPreferences(this)
             val autoplayMode = autoplaySearch.mode(store.get(AUTOPLAY_FIRST) == "true")
             val autoplayOn = autoplayMode != SourceSearchPreferences.OFF
-            settingsRow(playback, getString(R.string.t_auto_play), if (!autoplayOn) getString(R.string.t_off) else if (store.get(AUTOPLAY_LIMIT_ON) == "true") getString(R.string.t_x_up_to_x_mbps, autoplaySearch.modeLabel(autoplayMode), autoplayMaxMbps()) else autoplaySearch.modeLabel(autoplayMode),
-                getString(R.string.t_auto_play_the_first_link_its)) { navigate { playbackPage("autoplay") } }
+            settingsRow(playback, getString(R.string.sa_title), if (!autoplayOn) getString(R.string.t_off) else if (store.get(AUTOPLAY_LIMIT_ON) == "true") getString(R.string.t_x_up_to_x_mbps, autoplaySearch.modeLabel(autoplayMode), autoplayMaxMbps()) else autoplaySearch.modeLabel(autoplayMode),
+                getString(R.string.sa_row_hint)) { navigate { playbackPage("searchplay") } }
             settingsRow(playback, getString(R.string.t_links_sorting), SourceSortPreferences(this).label,
                 getString(R.string.t_sort_order_badge_style_compact_list)) { navigate { playbackPage("links") } }
-            playerSettings()
+            playerMenu(playback)
                 }
                 "captions" -> {
             // Two cards: audio, then subtitles, each with its own English fallback.
@@ -16215,8 +16642,6 @@ class MainActivity : Activity() {
             val p2p = dev.pov.tv.data.P2p.enabled(store)
             settingsRow(menu, "P2P streaming", if (p2p) getString(R.string.t_on) else getString(R.string.t_off),
                 getString(R.string.tc_p2p_row), status = p2p) { navigate { sourceMenuPage(SOURCE_P2P) } }
-            settingsRow(menu, getString(R.string.t_search), "", listOf(R.string.t_search_goal, R.string.t_max_search_time, R.string.so_title).joinToString(" · ") { getString(it) }) {
-                navigate { sourceMenuPage(SOURCE_SEARCH) } }
             val shown = listOf(SourceKinds.DEBRID to R.string.t_debrid_links, SourceKinds.USENET to R.string.t_usenet_links, SourceKinds.DIRECT to R.string.t_direct_links)
                 .filter { SourceKinds.enabled(store, it.first) }.map { getString(it.second) } +
                 listOfNotNull(getString(R.string.iptv_links).takeIf { iptvOn() }, getString(R.string.iptv_vod_links).takeIf { IptvAccounts.vodOn(store) })
@@ -16515,9 +16940,18 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Settings → Playback: the player's settings in short groups (screens, episodes, video and engine, streaming). */
-    private fun playerSettings() {
-        val screens = settingsGroup(getString(R.string.rg_player_screens), "nowplaying")
+    /** Settings → Playback: the player's settings, each kind on its own page ([playbackPage]), named after what it does. */
+    private fun playerMenu(menu: LinearLayout) {
+        fun open(section: String): () -> Unit = { navigate { playbackPage(section) } }
+        settingsRow(menu, getString(R.string.rg_player_screens), "", getString(R.string.pb_screens_row), action = open("screens"))
+        settingsRow(menu, getString(R.string.rg_episodes), "", getString(R.string.pb_episodes_row), action = open("episodes"))
+        settingsRow(menu, getString(R.string.rg_video_engine), PlayerEngine.label(this), getString(R.string.pb_video_row), action = open("video"))
+        settingsRow(menu, getString(R.string.rg_read_ahead), ReadAheadPreferences(this).mode.label, getString(R.string.pb_buffering_row), action = open("buffering"))
+        val previews = SeekrPreferences(this).enabled || BuiltInPreviewPreferences(this).enabled
+        settingsRow(menu, getString(R.string.rg_seek_previews), getString(if (previews) R.string.t_on else R.string.t_off), getString(R.string.pb_previews_row), status = previews, action = open("previews"))
+    }
+
+    private fun playerScreenSettings(screens: LinearLayout) {
         settingsToggle(screens, getString(R.string.t_mini_player), getString(R.string.t_leaving_the_player_keeps_the_video),
             MiniPlayerPreferences(this).enabled) { on -> MiniPlayerPreferences(this).enabled = on }
         settingsToggle(screens, getString(R.string.t_pause_info_screen), getString(R.string.t_pause_info_screen_hint),
@@ -16532,8 +16966,9 @@ class MainActivity : Activity() {
                     SkipStepPreferences(this).seconds = options[index]; dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
+    }
 
-        val episodes = settingsGroup(getString(R.string.rg_episodes), "series")
+    private fun episodeSettings(episodes: LinearLayout) {
         settingsToggle(episodes, getString(R.string.t_skip_buttons_2), getString(R.string.t_skip_intro_skip_recap_and_skip) +
             getString(R.string.t_times_come_from_theintrodb_skipdb_and_aniskip),
             SkipButtonPreferences(this).enabled) { on -> SkipButtonPreferences(this).enabled = on; refreshSettings() }
@@ -16545,8 +16980,9 @@ class MainActivity : Activity() {
         // Season packs only matter for episodes, so they sit here rather than among the link filters.
         settingsToggle(episodes, getString(R.string.t_season_packs_setting), getString(R.string.t_season_packs_setting_hint),
             dev.pov.tv.data.SeasonPacks.enabled()) { on -> store.put(dev.pov.tv.data.SeasonPacks.ENABLED, on.toString()) }
+    }
 
-        val video = settingsGroup(getString(R.string.rg_video_engine), "nowplaying")
+    private fun videoSettings(video: LinearLayout) {
         settingsRow(video, getString(R.string.t_player_engine), PlayerEngine.label(this),
             getString(R.string.t_player_engine_hint)) {
             PovAlertBuilder(this).setTitle(getString(R.string.t_player_engine))
@@ -16602,7 +17038,9 @@ class MainActivity : Activity() {
                     FrameRateMatch.set(this, FrameRateMatch.CHOICES[index]); dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
-        val streaming = settingsGroup(getString(R.string.rg_streaming), "library")
+    }
+
+    private fun bufferingSettings(streaming: LinearLayout) {
         val readAhead = ReadAheadPreferences(this)
         settingsRow(streaming, getString(R.string.t_read_ahead), readAhead.mode.label,
             getString(R.string.t_how_far_ahead_the_player_downloads)) {
@@ -16618,8 +17056,9 @@ class MainActivity : Activity() {
                     PlaybackConnections.set(this, PlaybackConnections.CHOICES[index]); dialog.dismiss(); refreshSettings()
                 }.setNegativeButton(getString(R.string.t_cancel), null).show()
         }
-        // Seek previews last: the Seekr card carries a QR code, which sits better at the end of the tab.
-        val previews = settingsGroup(getString(R.string.rg_seek_previews), "nowplaying")
+    }
+
+    private fun previewSettings(previews: LinearLayout) {
         // 32-bit and low-RAM devices: previews take memory they don't have to spare (Seekr's sheets ~150–200 MB on the TCL).
         fun previewNote(hint: String) = if (DeviceMemory.lowEnd(this)) hint + "\n\n" + getString(R.string.t_seek_previews_memory_note) else hint
         settingsToggle(previews, getString(R.string.t_seek_previews_seekr), previewNote(getString(R.string.t_shows_a_thumbnail_of_the_scene)),
@@ -16891,7 +17330,15 @@ class MainActivity : Activity() {
         destination = "settings"; refreshNavigation()
         val (title, subtitle) = when (section) {
             "links" -> getString(R.string.t_links_sorting) to getString(R.string.t_how_links_are_ordered_and_which)
-            "autoplay" -> getString(R.string.t_auto_play) to getString(R.string.t_what_play_starts_on_its_own)
+            "searchplay" -> getString(R.string.sa_title) to getString(R.string.sa_menu_about)
+            "autoplay" -> getString(R.string.t_auto_play) to getString(R.string.sa_about)
+            "limit" -> getString(R.string.t_auto_play_limit) to ""
+            "screens" -> getString(R.string.rg_player_screens) to ""
+            "episodes" -> getString(R.string.rg_episodes) to ""
+            "video" -> getString(R.string.rg_video_engine) to ""
+            "buffering" -> getString(R.string.rg_read_ahead) to ""
+            "previews" -> getString(R.string.rg_seek_previews) to ""
+            "search" -> getString(R.string.t_search) to getString(R.string.sa_search_about)
             "rules", "filters", "preferred", "qualities" -> getString(R.string.t_link_filters) to getString(R.string.t_which_links_show_which_are_hidden)
             "words:prefer" -> getString(R.string.t_your_words_to_prefer) to getString(R.string.t_links_with_these_words_move_up)
             "words:hide" -> getString(R.string.t_your_words_to_hide) to getString(R.string.t_links_with_any_of_these_words)
@@ -16998,21 +17445,44 @@ class MainActivity : Activity() {
                 getString(R.string.t_what_play_starts_on_its_own_2) + if (mode != SourceSearchPreferences.OFF && store.get(AUTOPLAY_SHOW_LINKS) != "true") "" else
                 getString(R.string.t_the_link_shows_for_x_seconds, SourceSearchPreferences.COUNTDOWN_SECONDS)) {
                 val modes = SourceSearchPreferences.MODES
-                val labels = listOf(getString(R.string.t_off_show_the_link_list), getString(R.string.t_first_good_link_fastest), getString(R.string.t_best_link_after_a_few_seconds), getString(R.string.t_best_link_when_the_search_ends))
-                PovAlertBuilder(this).setTitle(getString(R.string.t_auto_play))
-                    .setSingleChoiceItems(labels.toTypedArray(), modes.indexOf(mode)) { dialog, index ->
-                        searchPreferences.setMode(modes[index]); store.put(AUTOPLAY_FIRST, (modes[index] != SourceSearchPreferences.OFF).toString())
-                        dialog.dismiss(); refreshSettings()
-                    }.setNegativeButton(getString(R.string.t_cancel), null).show()
+                // A page like Search goal's: every choice says what it does.
+                val labels = listOf(getString(R.string.t_off) to R.string.ap_off, getString(R.string.t_first_good_link) to R.string.ap_first,
+                    (if (AudioPreferences(this).language.isEmpty()) getString(R.string.ap_language_none) else getString(R.string.ap_language, LinkLanguage.name(this))) to R.string.ap_language_about,
+                    getString(R.string.t_best_link_after_a_few_seconds) to R.string.ap_wait, getString(R.string.t_best_link_when_the_search_ends) to R.string.ap_end)
+                    // The times these two go by, here where they are chosen.
+                    .map { (name, about) -> "$name · ${if (about == R.string.ap_wait) getString(about, getString(R.string.t_x_seconds, searchPreferences.waitSeconds))
+                        else if (about == R.string.ap_end) getString(about, searchPreferences.timeLimitLabel) else if (about == R.string.ap_first && LinkLanguage.code(this).isNotEmpty()) getString(R.string.ap_first_language, LinkLanguage.name(this)) else getString(about)}" }
+                navigate { choicePage(getString(R.string.t_auto_play), labels, modes.indexOf(searchPreferences.mode(store.get(AUTOPLAY_FIRST) == "true")), getString(R.string.ap_about)) { index ->
+                    searchPreferences.setMode(modes[index]); store.put(AUTOPLAY_FIRST, (modes[index] != SourceSearchPreferences.OFF).toString()); refreshSettings()
+                    if (modes[index] == SourceSearchPreferences.LANGUAGE && AudioPreferences(this).language.isEmpty()) audioLanguage()
+                    if (modes[index] == SourceSearchPreferences.WAIT) autoplayWaitStepper()
+                } }
+            }
+            if (mode == SourceSearchPreferences.FIRST || mode == SourceSearchPreferences.LANGUAGE) {
+                val quality = searchPreferences.firstQuality
+                settingsRow(playback, getString(R.string.aq_title), if (quality == 0) getString(R.string.aq_any) else AutoplayQuality.label(quality),
+                    getString(R.string.aq_hint) + (if (quality == 2160 && store.get(AUTOPLAY_LIMIT_ON) == "true") " " + getString(R.string.aq_limit, autoplayMaxMbps()) else "")) {
+                    val abouts = listOf(R.string.aq_any_about, R.string.aq_4k_about, R.string.aq_1080_about, R.string.aq_720_about)
+                    val labels = AutoplayQuality.CHOICES.mapIndexed { index, choice -> "${if (choice == 0) getString(R.string.aq_any) else AutoplayQuality.label(choice)} · ${getString(abouts[index])}" }
+                    navigate { choicePage(getString(R.string.aq_title), labels, AutoplayQuality.CHOICES.indexOf(searchPreferences.firstQuality), getString(R.string.aq_about)) { index ->
+                        searchPreferences.firstQuality = AutoplayQuality.CHOICES[index]; refreshSettings()
+                    } }
+                }
+                if (quality > 0) settingsRow(playback, getString(R.string.aq_wait), "${searchPreferences.qualityWait} s", getString(R.string.aq_wait_hint)) {
+                    NumberStepper.show(this, getString(R.string.aq_wait), "", searchPreferences.qualityWait, SourceSearchPreferences.QUALITY_WAIT_RANGE, { "$it s" }) { seconds ->
+                        searchPreferences.qualityWait = seconds; refreshSettings()
+                    }
+                }
+                // Only where there is a next source to search: Source Fallback is on.
+                if (quality > 0 && SourceOrder.on(store)) settingsToggle(playback, getString(R.string.aq_fallback, AutoplayQuality.label(quality)),
+                    getString(R.string.aq_fallback_hint), searchPreferences.qualityFallback) { on -> searchPreferences.qualityFallback = on }
             }
             if (mode != SourceSearchPreferences.OFF) settingsToggle(playback, getString(R.string.dl_autoplay_show_links), getString(R.string.dl_autoplay_show_links_hint),
                 store.get(AUTOPLAY_SHOW_LINKS) == "true") { on -> store.put(AUTOPLAY_SHOW_LINKS, on.toString()); refreshSettings() }
             if (mode == SourceSearchPreferences.WAIT) settingsRow(playback, getString(R.string.t_wait_before_auto_play), "${searchPreferences.waitSeconds} seconds",
-                getString(R.string.t_how_long_the_search_collects_links)) {
-                NumberStepper.show(this, getString(R.string.t_wait_before_auto_play), "", searchPreferences.waitSeconds, SourceSearchPreferences.WAIT_RANGE, { "$it seconds" }) { seconds ->
-                    searchPreferences.waitSeconds = seconds; refreshSettings()
-                }
+                getString(R.string.t_how_long_the_search_collects_links)) { autoplayWaitStepper() }
             }
+            "limit" -> {
             settingsToggle(playback, getString(R.string.t_auto_play_limit), getString(R.string.t_auto_play_skips_links_above_your),
                 store.get(AUTOPLAY_LIMIT_ON) == "true") { on -> store.put(AUTOPLAY_LIMIT_ON, on.toString()); refreshSettings() }
             if (store.get(AUTOPLAY_LIMIT_ON) == "true") {
@@ -17030,11 +17500,28 @@ class MainActivity : Activity() {
                 }
             }
             }
-            else -> playerSettings()
+            "search" -> searchSettingsRows(playback)
+            "searchplay" -> searchAndPlayMenu(playback)
+            "screens" -> playerScreenSettings(playback)
+            "episodes" -> episodeSettings(playback)
+            "video" -> videoSettings(playback)
+            "buffering" -> bufferingSettings(playback)
+            "previews" -> previewSettings(playback)
         }
         body.addView(View(this), margin(-1, 24))
         focusAfterRender(generation)
     }
+
+    private fun autoplayWaitStepper() {
+        val preferences = SourceSearchPreferences(this)
+        NumberStepper.show(this, getString(R.string.t_wait_before_auto_play), "", preferences.waitSeconds, SourceSearchPreferences.WAIT_RANGE, { getString(R.string.t_x_seconds, it) }) { seconds ->
+            preferences.waitSeconds = seconds; refreshSettings()
+        }
+    }
+
+    /** The quality auto-play plays first when its mode uses one, else 0. */
+    private fun followedQuality(): Int = SourceSearchPreferences(this).let { preferences ->
+        if (preferences.mode(store.get(AUTOPLAY_FIRST) == "true").let { it == SourceSearchPreferences.FIRST || it == SourceSearchPreferences.LANGUAGE }) preferences.firstQuality else 0 }
 
     /** Each add-on's own time limit (0 = follow the max search time), with its average answer time to go by. */
     private fun maxSearchTimePage() {
@@ -17497,7 +17984,6 @@ class MainActivity : Activity() {
                     L10n.tr(R.string.tc_unlocks_hoster_links_only_uses_your_megadebrid_login, "Unlocks hoster links only. Uses your Mega-Debrid login and password."), status = MegaDebrid.connected(store)) { megaDebridDialog() }
             }
             SOURCE_P2P -> { page("P2P streaming", "Preview"); p2pSettings() }
-            SOURCE_SEARCH -> { page(getString(R.string.t_search), ""); searchSettingsRows(settingsGroup("", null, heading = false)) }
             else -> {
                 page(getString(R.string.rg_links_to_show), "")
                 // One switch per kind of link: off hides every link of that kind and skips its searches, while the
@@ -18017,7 +18503,7 @@ class MainActivity : Activity() {
             margin(-1, -2, top = top, bottom = 6).apply { leftMargin = dp(14); rightMargin = dp(14) })
     }
 
-    /** Search goal and Max search time: how long a title's link search goes on (Sources tab, above Scrapers). */
+    /** Search goal and Max search time: how long a title's link search goes on (Search & auto-play → Search). */
     private fun searchSettingsRows(card: LinearLayout) {
         val sortPreferences = SourceSortPreferences(this)
         val untilPrefs = SourceSearchPreferences(this)
@@ -18053,10 +18539,33 @@ class MainActivity : Activity() {
             getString(R.string.t_how_long_the_search_waits_for)) {
             navigate { maxSearchTimePage() }
         }
+    }
+
+    /** Settings → Playback → Search & auto-play: a menu like Sources, each row with its current value. */
+    private fun searchAndPlayMenu(card: LinearLayout) {
+        val preferences = SourceSearchPreferences(this)
+        val play = preferences.mode(store.get(AUTOPLAY_FIRST) == "true"); val quality = followedQuality()
+        settingsRow(card, getString(R.string.t_auto_play), preferences.modeLabel(play) + if (quality > 0) " · " + AutoplayQuality.label(quality) else "",
+            getString(R.string.sa_row_autoplay), status = play != SourceSearchPreferences.OFF) { navigate { playbackPage("autoplay") } }
+        val limited = store.get(AUTOPLAY_LIMIT_ON) == "true"
+        settingsRow(card, getString(R.string.t_auto_play_limit), if (limited) getString(R.string.t_x_mbps, autoplayMaxMbps()) else getString(R.string.t_off),
+            getString(R.string.sa_row_limit), status = limited) { navigate { playbackPage("limit") } }
+        settingsRow(card, getString(R.string.t_search), preferences.timeLimitLabel,
+            getString(R.string.sa_row_search)) { navigate { playbackPage("search") } }
         // Source Fallback: Usenet, debrid and direct links one after another ("Usenet → Debrid → Direct").
         val inOrder = SourceOrder.on(store)
         settingsRow(card, getString(R.string.so_title), if (inOrder) SourceOrder.shown(store).filter { SourceOrder.searched(store, it) }.joinToString(" → ", transform = ::kindName) else getString(R.string.t_off),
             getString(R.string.so_row_hint), status = inOrder) { navigate { sourceFallbackPage() } }
+        // Preferred audio language in links: the links page opens on it, and a failed link moves on within it.
+        val language = AudioPreferences(this).language; val mode = LinkLanguage.mode(this); val named = LinkLanguage.name(this)
+        val labels = listOf(getString(R.string.ll_off), getString(R.string.ll_first, named), getString(R.string.ll_only, named))
+        settingsRow(card, getString(R.string.ll_title), if (language.isEmpty()) getString(R.string.ll_set_language) else if (mode == LinkLanguage.OFF) getString(R.string.t_off) else labels[LinkLanguage.MODES.indexOf(mode)],
+            getString(R.string.ll_hint), status = language.isNotEmpty() && mode != LinkLanguage.OFF) {
+            if (language.isEmpty()) audioLanguage()
+            else navigate { choicePage(getString(R.string.ll_title), labels, LinkLanguage.MODES.indexOf(LinkLanguage.mode(this)), getString(R.string.ll_about)) { index ->
+                LinkLanguage.setMode(this, LinkLanguage.MODES[index]); refreshSettings()
+            } }
+        }
     }
 
     private fun sourceProvidersPage(focusTag: String? = null) {

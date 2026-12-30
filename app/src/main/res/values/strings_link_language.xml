@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ll_title">Preferred audio language in links</string>
+    <string name="ll_off">Off (show all languages)</string>
+    <string name="ll_first">%1$s first, then others</string>
+    <string name="ll_only">%1$s only</string>
+    <string name="ll_set_language">Set your audio language first</string>
+    <string name="ll_hint">Opens links in your audio language, and tries the next one in it when a link fails.</string>
+    <string name="ll_about">Uses the audio language from Audio &amp; Subtitles. The links page opens with its flag chosen, auto-play and the next link after a failed one stay in it, and Source Fallback searches on when it has no links. The other flags stay one press away.</string>
+    <string name="ll_none_found">No %1$s links found, showing all languages</string>
+    <string name="ll_no_more">No more links in this language</string>
+    <string name="ll_not_in_link">No %1$s audio in this link, trying the next one: %2$s</string>
+</resources>

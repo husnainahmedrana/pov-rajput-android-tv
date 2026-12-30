@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ll_title">Idioma de áudio preferido nos links</string>
+    <string name="ll_off">Desativado (todos os idiomas)</string>
+    <string name="ll_first">%1$s primeiro, depois outros</string>
+    <string name="ll_only">Só %1$s</string>
+    <string name="ll_set_language">Defina antes o idioma do áudio</string>
+    <string name="ll_hint">Abre os links no seu idioma de áudio e, se um falhar, tenta o próximo nesse idioma.</string>
+    <string name="ll_about">Usa o idioma do áudio de Áudio e legendas. A página de links abre com a bandeira dele escolhida, a reprodução automática e o próximo link após uma falha ficam nesse idioma, e Fontes alternativas continua a procurar se não houver links. As outras bandeiras ficam a um toque.</string>
+    <string name="ll_none_found">Nenhum link em %1$s, a mostrar todos os idiomas</string>
+    <string name="ll_no_more">Não há mais links neste idioma</string>
+    <string name="ll_not_in_link">Este link não tem áudio em %1$s, a tentar o próximo: %2$s</string>
+</resources>

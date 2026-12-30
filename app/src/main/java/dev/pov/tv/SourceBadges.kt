@@ -255,8 +255,7 @@ internal object SourceBadges {
         // "ENG SUBS" (no flag: flags are for audio only) when it has subtitles in yours. Hindi, Tamil and Telugu share a
         // flag, so the code tells them apart.
         val found = languages?.detect(source) ?: SourceLanguages.detect("${source.title} · ${source.detail}")
-        // A Latino release also counts as plain Spanish for matching; its badge is LAT alone, not LAT plus a Spain SPA.
-        val spoken = found.audio.let { if (SourceLanguages.LATIN_SPANISH in it) it - "es" else it }
+        val spoken = spoken(found)
             .sortedBy { if (languages != null && it == languages.audio) 0 else 1 }
         spoken.take(MAX_LANGUAGES).forEach { add(SourceBadge(languageTag(it), SourceBadgeTone.LANGUAGE)) }
         if (spoken.size > MAX_LANGUAGES) add(SourceBadge("+${spoken.size - MAX_LANGUAGES}", SourceBadgeTone.LANGUAGE))
@@ -386,12 +385,23 @@ internal object SourceBadges {
     private fun languageCode(code: String): String =
         (runCatching { java.util.Locale.forLanguageTag(code).isO3Language }.getOrNull()?.takeIf { it.isNotBlank() } ?: code).uppercase()
 
+    /** The audio languages a link's badges show. A Latino release also counts as plain Spanish for matching; here it is LAT alone, not LAT plus a Spain SPA. */
+    private fun spoken(found: SourceLanguages.Detected): Set<String> =
+        found.audio.let { if (SourceLanguages.LATIN_SPANISH in it) it - "es" else it }
+
+    /** What [source] says about its audio languages ([LinkLanguage]). Slow on a TV: whole lists never on the main thread. */
+    fun facts(source: SourceItem, languages: SourceLanguageOrder?): LinkLanguage.Facts =
+        (languages?.detect(source) ?: SourceLanguages.detect("${source.title} · ${source.detail}")).let { LinkLanguage.Facts(spoken(it), it.multiAudio) }
+
     /** An audio language: its flag and code ("ENG" after the GB flag). */
     fun languageTag(code: String): String =
         // Spanish as spoken in Latin America (es-419): Mexico's flag and LAT, as release names write it, so it never
         // reads the same as Spain's SPA.
         if (code.equals(SourceLanguages.LATIN_SPANISH, true)) "${String(Character.toChars(0x1F1F2))}${String(Character.toChars(0x1F1FD))} LAT"
         else "${flag(code)} ${languageCode(code)}".trim()
+
+    /** The flag alone, which Hindi, Tamil and Telugu share; the code for a language with no clear one. */
+    fun languageFlag(code: String): String = languageTag(code).substringBefore(' ')
 
     /** A badge's gradient, left to right, in the Aurora (default) or Sunset set. */
     fun gradient(badge: SourceBadge, style: BadgeStyle = BadgeStyle.AURORA): Pair<String, String>? = if (style == BadgeStyle.SUNSET) sunset(badge) else when (badge.tone) {

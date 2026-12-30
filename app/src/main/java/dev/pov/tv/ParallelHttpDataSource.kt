@@ -135,6 +135,7 @@ internal class ParallelHttpDataSource(
             fun fail(error: IOException) = synchronized(lock) { failure = error; lock.notifyAll() }
         }
 
+        private val noMemory = IOException("Not enough memory for several connections.")
         private val live: MutableSet<HttpURLConnection> = Collections.synchronizedSet(HashSet())
         /**
          * Connections the server takes: starts at the setting and comes down when the server refuses one (HTTP 429 or
@@ -241,6 +242,10 @@ internal class ParallelHttpDataSource(
                 } catch (_: RuntimeException) {
                     if (closed) return
                     if (++attempts >= 4) { piece.fail(IOException("The video connection failed.")); return }
+                } catch (_: OutOfMemoryError) {
+                    // The app's memory is full (report #27 crashed here). Giving up hands the video to one connection,
+                    // which lets go of every piece; the error is made ahead, as there is no room to make one now.
+                    piece.fail(noMemory); return
                 } finally {
                     synchronized(slots) { running--; slots.notifyAll() }
                 }

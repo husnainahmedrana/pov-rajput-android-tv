@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ll_title">Langue audio préférée dans les liens</string>
+    <string name="ll_off">Désactivé (toutes les langues)</string>
+    <string name="ll_first">%1$s d\'abord, puis les autres</string>
+    <string name="ll_only">%1$s uniquement</string>
+    <string name="ll_set_language">Choisissez d\'abord la langue audio</string>
+    <string name="ll_hint">Ouvre les liens dans votre langue audio et, si un lien échoue, essaie le suivant dans cette langue.</string>
+    <string name="ll_about">Utilise la langue audio de Audio et sous-titres. La page des liens s\'ouvre avec son drapeau choisi, la lecture automatique et le lien suivant après un échec restent dans cette langue, et Sources de secours continue à chercher s\'il n\'y a aucun lien. Les autres drapeaux restent à une touche.</string>
+    <string name="ll_none_found">Aucun lien en %1$s, toutes les langues sont affichées</string>
+    <string name="ll_no_more">Plus de liens dans cette langue</string>
+    <string name="ll_not_in_link">Pas d\'audio en %1$s dans ce lien, essai du suivant : %2$s</string>
+</resources>

@@ -21,4 +21,6 @@
     <string name="ai_more">Meer resultaten</string>
     <string name="ai_no_more">Geen nieuwe titels gevonden voor deze zoekopdracht.</string>
     <string name="ai_hint">Beschrijf een film of serie…</string>
+    <string name="ai_not_saved">De sleutel is nog niet opgeslagen</string>
+    <string name="ai_save_anyway">Toch opslaan</string>
 </resources>

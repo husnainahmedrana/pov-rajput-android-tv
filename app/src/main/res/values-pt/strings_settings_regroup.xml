@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rg_home_group">Início</string>
-    <string name="rg_starting">Ao começar</string>
-    <string name="rg_player_screens">Ecrãs do leitor</string>
-    <string name="rg_episodes">Episódios</string>
-    <string name="rg_video_engine">Vídeo e motor</string>
+    <string name="rg_player_screens">Ecrã e controlos do leitor</string>
+    <string name="rg_episodes">Saltar introdução e episódios</string>
+    <string name="rg_video_engine">Leitor e motor</string>
     <string name="rg_streaming">Streaming</string>
     <string name="rg_info_services">Serviços de informação</string>
     <string name="rg_change">Alterar</string>
     <string name="rg_remove">Remover</string>
-    <string name="rg_seek_previews">Pré-visualizações ao avançar</string>
+    <string name="rg_seek_previews">Pré-visualizações</string>
     <string name="rg_cards_posters">Cartões e pósteres</string>
     <string name="rg_scrapers">Buscadores de links</string>
     <string name="rg_links_to_show">Links a mostrar</string>
@@ -35,4 +34,10 @@
     <string name="rg_en_server">Servidor de download</string>
     <string name="rg_en_web_hint">Reproduz por HTTPS a partir do site de membros da Easynews.</string>
     <string name="rg_en_nntp_hint">Reproduz os links Easynews a partir do servidor de news em vez do site: normalmente mais rápido e avança mais depressa.</string>
+    <string name="pb_screens_row">Minileitor, ecrã de pausa, velocidade de download e tamanho do salto.</string>
+    <string name="pb_episodes_row">Botões para saltar, próximo episódio automático e packs de temporada.</string>
+    <string name="pb_video_row">Que leitor é usado, o que acontece se um vídeo não começar, Dolby Vision e taxa de fotogramas.</string>
+    <string name="pb_buffering_row">Quanto os vídeos carregam com antecedência e com quantas ligações.</string>
+    <string name="pb_previews_row">Pequenas imagens da cena acima da barra de progresso.</string>
+    <string name="rg_read_ahead">Carregamento antecipado e ligações</string>
 </resources>

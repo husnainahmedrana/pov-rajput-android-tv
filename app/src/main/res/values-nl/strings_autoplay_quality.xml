@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aq_title">Kwaliteit die eerst speelt</string>
+    <string name="aq_hint">Wordt die niet gevonden, dan speelt de eerstvolgende lagere.</string>
+    <string name="aq_limit">Je limiet voor automatisch afspelen van %1$s Mbps slaat veel 4K-links over.</string>
+    <string name="aq_about">Een goede link in deze kwaliteit speelt zodra die binnenkomt. Je audiotaal gaat nog steeds voor en je limiet blijft gelden.</string>
+    <string name="aq_any">Auto</string>
+    <string name="aq_any_about">Speelt de eerste goede link, ongeacht de kwaliteit</string>
+    <string name="aq_4k_about">4K, dan 1080p, 720p en lager</string>
+    <string name="aq_1080_about">1080p, dan 720p en lager. 4K alleen als er niets anders is</string>
+    <string name="aq_720_about">720p, dan lager. 1080p en 4K alleen als er niets anders is</string>
+    <string name="aq_wait">Wachten op deze kwaliteit</string>
+    <string name="aq_wait_hint">Hoelang op een link in deze kwaliteit wordt gewacht voordat de volgende mag spelen. Elke bron krijgt deze tijd.</string>
+    <string name="aq_follow">Automatisch afspelen volgt in plaats daarvan de kwaliteit die eerst speelt: het zoekt door tot %1$s is gevonden.</string>
+    <string name="aq_fallback">Ook in andere bronnen naar %1$s zoeken</string>
+    <string name="aq_fallback_hint">Aan: heeft je eerste bron die niet, dan wordt de volgende doorzocht voordat een lagere kwaliteit speelt. Uit: sneller starten, in de beste kwaliteit van je eerste bron.</string>
+</resources>

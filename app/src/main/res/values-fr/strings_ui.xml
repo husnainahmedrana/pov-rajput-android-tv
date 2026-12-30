@@ -120,7 +120,6 @@
     <string name="t_auto_play_picks_links_up_to">La lecture automatique choisit les liens jusqu\'à ce débit. Maintenez ▲ ou ▼ pour aller plus vite.</string>
     <string name="t_auto_play_skips_links_above_your">La lecture automatique ignore les liens au-dessus de votre limite de débit (taille du fichier rapportée à la durée du titre). Si la durée est inconnue, la limite de taille du film ou de l\'épisode s\'applique. Les liens de taille inconnue restent lisibles, et vous pouvez toujours choisir un lien vous-même.</string>
     <string name="t_auto_play_stopped_choose_a_link">Lecture automatique arrêtée · choisissez un lien</string>
-    <string name="t_auto_play_the_first_link_its">Lire automatiquement le premier lien, ses limites de débit et de taille, et l\'épisode suivant.</string>
     <string name="t_automatic">Automatique</string>
     <string name="t_automatic_backup">Sauvegarde automatique</string>
     <string name="t_automatic_compatibility">Compatibilité automatique</string>
@@ -491,7 +490,6 @@
     <string name="t_first">En premier</string>
     <string name="t_first_aired">Première diffusion</string>
     <string name="t_first_good_link">Premier lien correct</string>
-    <string name="t_first_good_link_fastest">Premier lien correct · le plus rapide</string>
     <string name="t_fit">Ajuster</string>
     <string name="t_flux_ntb_psa">FLUX, NTb, PSA…</string>
     <string name="t_follow">Suivre</string>
@@ -512,7 +510,7 @@
     <string name="t_get_your_own_free_key_at">"Obtenez votre clé gratuite sur seekr.tv/join et collez-la ci-dessous. Seekr est géré par un développeur indépendant : s\'il vous rend service, "</string>
     <string name="t_github_download_failed_x_try_again">Le téléchargement GitHub a échoué (%1$s). Réessayez plus tard.</string>
     <string name="t_give_it_a_name_then_save">Donnez-lui un nom, puis Enregistrer.</string>
-    <string name="t_give_them_longer_in_settings_playback">Donnez-leur plus de temps dans Paramètres → Sources → Rechercher → Durée maximale de recherche.</string>
+    <string name="t_give_them_longer_in_settings_playback">Donnez-leur plus de temps dans Paramètres → Recherche et lecture → Recherche et lecture automatique → Rechercher → Durée maximale de recherche.</string>
     <string name="t_go_to_next_priority_when">Passer à la priorité suivante quand</string>
     <string name="t_good_afternoon">Bon après-midi.</string>
     <string name="t_good_evening">Bonsoir.</string>
@@ -801,7 +799,6 @@
     <string name="t_off_keeps_you_signed_in_but">Désactivé garde votre connexion, mais masque ses rangées d\'accueil, badges vus et listes, et n\'envoie aucune mise à jour de lecture. Réactivez-le quand vous voulez.</string>
     <string name="t_off_normal_audio">Désactivé · audio normal</string>
     <string name="t_off_normal_audio_2">Désactivé · Audio normal</string>
-    <string name="t_off_show_the_link_list">Désactivé · afficher la liste des liens</string>
     <string name="t_offcloud_api_key">Clé API Offcloud</string>
     <string name="t_offcloud_cache_availability_is_unknown">La disponibilité en cache Offcloud est inconnue.</string>
     <string name="t_offcloud_connected">Offcloud connecté</string>
@@ -823,11 +820,11 @@
     <string name="t_one_line_link_names_the_selected">Noms de liens sur une ligne (le lien sélectionné affiche son nom complet), la source à la fin des badges et des badges plus petits, pour afficher environ deux fois plus de liens. Activé par défaut.</string>
     <string name="t_one_release_group_name_as_it">Un nom de groupe de release, tel qu\'il apparaît à la fin du nom du lien (…-FLUX.mkv → FLUX).</string>
     <string name="t_one_word_or_phrase_per_field">Un mot ou une expression par champ, ex. %1$s. Correspond aux mots entiers sans tenir compte de la casse : %2$s correspond à « x265-%3$s » mais pas aux mots plus longs.</string>
-    <string name="t_only_cam_or_other_low_quality">Seules des versions CAM ou de faible qualité ont été trouvées. Désactivez Masquer CAM et faible qualité dans Paramètres → Lecture pour les voir.</string>
+    <string name="t_only_cam_or_other_low_quality">Seules des versions CAM ou de faible qualité ont été trouvées. Désactivez Masquer CAM et faible qualité dans Paramètres → Recherche et lecture pour les voir.</string>
     <string name="t_only_this_anime_season_or_part">Seuls les épisodes vérifiés de cette saison ou partie de l\'anime sont affichés, avec leurs numéros d\'origine.</string>
     <string name="t_only_this_selected_season_or_part">Seule cette saison ou partie est affichée. Les recherches de sources et WeTrakr gardent les numéros d\'épisode d\'origine.</string>
     <string name="t_only_torrent_sources_were_found_connect">Seules des sources torrent ont été trouvées. Connectez un service debrid pour les lire.</string>
-    <string name="t_only_uncached_links_were_found_turn">Seuls des liens non en cache ont été trouvés. Désactivez Masquer les liens non en cache dans Paramètres → Lecture pour les voir.</string>
+    <string name="t_only_uncached_links_were_found_turn">Seuls des liens non en cache ont été trouvés. Désactivez Masquer les liens non en cache dans Paramètres → Recherche et lecture pour les voir.</string>
     <string name="t_only_video_get_requests_are_supported">Seules les requêtes vidéo GET sont prises en charge.</string>
     <string name="t_open_android_settings_security_install_unknown">Ouvrez Paramètres Android → Sécurité → Installer des applis inconnues, autorisez %1$s, puis revenez ici.</string>
     <string name="t_open_media">Ouvrir le média</string>
@@ -887,7 +884,7 @@
     <string name="t_play_s_x_e_x">"▶  Lire S%1$s É%2$s"</string>
     <string name="t_play_with">Lire avec…</string>
     <string name="t_play_x">"▶  Lire %1$s"</string>
-    <string name="t_playback">Lecture</string>
+    <string name="t_playback">Recherche et lecture</string>
     <string name="t_playback_availability_depends_on_your_source">La disponibilité de lecture dépend de votre fournisseur de sources et de TorBox.</string>
     <string name="t_playback_options">Options de lecture</string>
     <string name="t_playback_speed">Vitesse de lecture</string>
@@ -1621,7 +1618,6 @@
     <string name="t_wetrakr_did_not_accept_this_playback">WeTrakr n\'a pas accepté cette mise à jour de lecture.</string>
     <string name="t_wetrakr_did_not_confirm_removal_try">WeTrakr n\'a pas confirmé la suppression. Réessayez.</string>
     <string name="t_wetrakr_returned_an_unreadable_response_try">WeTrakr a renvoyé une réponse illisible. Réessayez plus tard.</string>
-    <string name="t_what_play_starts_on_its_own">Ce que Lecture lance tout seul, et l\'épisode suivant.</string>
     <string name="t_what_play_starts_on_its_own_2">"Ce que Lecture lance tout seul, dans votre ordre de tri : le premier lien correct dès qu\'il arrive, le meilleur après quelques secondes, ou le meilleur à la fin de la recherche. "</string>
     <string name="t_when_a_video_has_no_subtitles">Quand une vidéo n\'a pas de sous-titres dans votre langue, les meilleures correspondances d\'OpenSubtitles sont ajoutées et la première est activée. Les autres sont dans la liste Sous-titres du lecteur.</string>
     <string name="t_when_an_episode_s_credits_start">"Quand le générique d\'un épisode commence, Épisode suivant fait un compte à rebours depuis 10 puis lance l\'épisode suivant "</string>

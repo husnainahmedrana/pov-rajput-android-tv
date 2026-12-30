@@ -41,12 +41,12 @@ class NabrioApplication : Application() {
 /**
  * When Nabrio stops on an uncaught error: the report (error, Nabrio version, device model and Android version, and
  * Nabrio's own recent log lines) is saved as a text file, and [CrashActivity] opens in its own small process with a
- * Send button. Nothing is sent unless the person presses it. Native crashes can't be caught here.
+ * Send button. Nothing is sent unless the person presses it. Native crashes can't be caught here: see [NativeCrash].
  */
 object CrashReport {
     private const val BUG_SUBMIT = "https://bug.nabrio.app/submit"
     /** The bug form takes at most 5,000 characters. */
-    private const val SEND_LIMIT = 4_800
+    internal const val SEND_LIMIT = 4_800
 
     fun install(context: Context) {
         if (inCrashProcess()) return
@@ -83,9 +83,10 @@ object CrashReport {
         return "${appLine(context)}\nThread: ${thread.name}\n\n$trace"
     }
 
-    /** Nabrio's own log lines from before the crash (an app may read its own; no permission). */
-    private fun recentLog(): String = runCatching {
-        val logcat = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "400", "--pid=${Process.myPid()}").redirectErrorStream(true).start()
+    /** Nabrio's own log lines from before the crash (an app may read its own; no permission); [allRuns]: also of the run before this one. */
+    private fun recentLog(allRuns: Boolean): String = runCatching {
+        val command = listOf("logcat", "-d", "-v", "time", "-t", if (allRuns) "3000" else "400") + if (allRuns) emptyList() else listOf("--pid=${Process.myPid()}")
+        val logcat = ProcessBuilder(command).redirectErrorStream(true).start()
         logcat.inputStream.bufferedReader().use { it.readText() }.takeLast(200_000)
     }.getOrDefault("")
 
@@ -99,9 +100,9 @@ object CrashReport {
      * and on older Android when storage access was given, else in Nabrio's own folder on shared storage (the crash
      * screen then asks for access and copies it to Download). Returns where it is.
      */
-    private fun save(context: Context, report: String): String {
+    internal fun save(context: Context, report: String, allRuns: Boolean = false): String {
         val name = fileName()
-        val text = report + "\n\n--- Recent log ---\n" + recentLog()
+        val text = report + "\n\n--- Recent log ---\n" + recentLog(allRuns)
         lastFile(context).writeText(text)
         toDownload(context, name, text)?.let { return it }
         val folder = context.getExternalFilesDir(null) ?: return "${context.filesDir}/last-crash.txt"

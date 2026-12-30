@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rg_home_group">Home</string>
-    <string name="rg_starting">Avvio</string>
-    <string name="rg_player_screens">Schermate del player</string>
-    <string name="rg_episodes">Episodi</string>
-    <string name="rg_video_engine">Video e motore</string>
+    <string name="rg_player_screens">Schermata e comandi del player</string>
+    <string name="rg_episodes">Salta intro ed episodi</string>
+    <string name="rg_video_engine">Player e motore</string>
     <string name="rg_streaming">Streaming</string>
     <string name="rg_info_services">Servizi informativi</string>
     <string name="rg_change">Cambia</string>
     <string name="rg_remove">Rimuovi</string>
-    <string name="rg_seek_previews">Anteprime di ricerca</string>
+    <string name="rg_seek_previews">Anteprime</string>
     <string name="rg_cards_posters">Schede e poster</string>
     <string name="rg_scrapers">Scraper</string>
     <string name="rg_links_to_show">Link da mostrare</string>
@@ -35,4 +34,10 @@
     <string name="rg_en_server">Server di download</string>
     <string name="rg_en_web_hint">Riproduce via HTTPS dal sito membri di Easynews.</string>
     <string name="rg_en_nntp_hint">Riproduce i link Easynews dal suo server news invece che dal sito: di solito più veloce e salta prima.</string>
+    <string name="pb_screens_row">Mini player, schermata di pausa, velocità di download e ampiezza del salto.</string>
+    <string name="pb_episodes_row">Pulsanti per saltare, episodio successivo automatico e pacchetti stagione.</string>
+    <string name="pb_video_row">Quale player si usa, cosa succede se un video non parte, Dolby Vision e frequenza dei fotogrammi.</string>
+    <string name="pb_buffering_row">Quanto video viene caricato in anticipo e con quante connessioni.</string>
+    <string name="pb_previews_row">Piccole immagini della scena sopra la barra di avanzamento.</string>
+    <string name="rg_read_ahead">Caricamento anticipato e connessioni</string>
 </resources>

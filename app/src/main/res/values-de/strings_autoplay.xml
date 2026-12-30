@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ap_about">Was passiert, wenn du auf Abspielen drückst. Ein guter Link startet sofort, passt zu diesem Gerät und zu deinem Auto-Play-Limit. Ist eine bevorzugte Audiosprache bei Links gewählt, werden zuerst nur Links in dieser Sprache genommen.</string>
+    <string name="ap_off">Abspielen öffnet die Linkseite und du wählst den Link selbst</string>
+    <string name="ap_first">Der schnellste Start. Spielt den ersten guten Link, auch wenn später ein besserer kommt</string>
+    <string name="ap_wait">Wartet %1$s und spielt dann den bis dahin besten Link. Auswählen, um die Zeit festzulegen</string>
+    <string name="ap_end">Wartet die ganze Suche ab und spielt dann den besten Link. Der langsamste Start, aber die beste Wahl. Maximale Suchzeit: %1$s</string>
+    <string name="ap_first_language">Spielt den ersten guten Link mit Ton auf %1$s, deiner bevorzugten Audiosprache bei Links</string>
+    <string name="ap_language">Erster Link mit Ton auf %1$s</string>
+    <string name="ap_language_none">Erster Link in deiner Audiosprache</string>
+    <string name="ap_language_short">Erster in deiner Sprache</string>
+    <string name="ap_language_about">Spielt den ersten guten Link in deiner bevorzugten Audiosprache, sobald er da ist. Schlägt ein Link fehl, wird der nächste in dieser Sprache versucht. Andere Sprachen nur, wenn die Suche keinen findet</string>
+    <string name="sa_row_hint">Was „Abspielen“ macht, wie lange nach Links gesucht wird und der Quellen-Ersatz.</string>
+    <string name="sa_about">Was beim Abspielen passiert.</string>
+    <string name="sa_search_about">Wann die Suche nach Links endet.</string>
+    <string name="sa_title">Suche &amp; Autoplay</string>
+    <string name="sa_menu_about">Was beim Abspielen passiert und wie nach Links gesucht wird.</string>
+    <string name="sa_row_autoplay">Was „Abspielen“ von selbst startet und in welcher Qualität.</string>
+    <string name="sa_row_limit">Autoplay überspringt Links, die für dein Internet zu groß sind.</string>
+    <string name="sa_row_search">Wann die Suche endet: ihr Ziel und ihre maximale Dauer.</string>
+</resources>

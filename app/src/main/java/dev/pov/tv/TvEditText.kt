@@ -53,7 +53,8 @@ internal fun AlertDialog.submitOnEnter(vararg fields: TvEditText): AlertDialog {
             .hideSoftInputFromWindow(field.windowToken, 0)
         fun advance(): Boolean {
             hideKeyboard()
-            if (last) positive?.let { it.requestFocus(); if (it.isEnabled) it.performClick() } else fields[index + 1].requestFocus()
+            // Done with nothing typed only leaves the keyboard: saving nothing closed the box before "Use phone" could be picked.
+            if (last) positive?.let { it.requestFocus(); if (it.isEnabled && field.text.isNotBlank()) it.performClick() } else fields[index + 1].requestFocus()
             return true
         }
         field.setOnEditorActionListener { _, action, event ->

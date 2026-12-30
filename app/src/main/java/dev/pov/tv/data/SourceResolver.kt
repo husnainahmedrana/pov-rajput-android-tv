@@ -89,7 +89,9 @@ class SourceResolver internal constructor(
     private val STALLED_NANOS = 5 * 60 * 1_000_000_000L
 
     internal data class SearchProgress(val items: List<SourceItem>, val answered: Int, val total: Int, val waiting: List<String>,
-                                       val unavailable: List<String>, val finished: Boolean)
+                                       val unavailable: List<String>, val finished: Boolean,
+        /** Which kind of link is being searched ([SourceOrder]), whether others are still to come, and whether the last one's own searches are done (only slow earlier ones left). */
+        val turn: Int = 0, val moreTurns: Boolean = false, val settled: Boolean = false)
 
     /**
      * Fetch all enabled add-ons at the same time (one thread each, no cap). Each add-on's links are cache-checked as
@@ -102,6 +104,10 @@ class SourceResolver internal constructor(
                         ownLimitMs: (String) -> Long? = { null },
                         /** Of the links found, the ones the viewer would see and could play: only those can make the next kind unnecessary. */
                         usable: (List<SourceItem>) -> List<SourceItem> = { it },
+                        /** Replaces Source Fallback's own quality for this search (0: any of the [usable] links will do); null = follow it. */
+                        nextQuality: Int? = null,
+                        /** How long a kind of link may take before the next one is searched beside it; 0 = until it is done. */
+                        turnWaitMs: Long = 0,
                         /** Only what a search in order left out: the searches of these kinds ([SearchResult.skippedKinds]), all at once. */
                         onlyKinds: List<String>? = null,
                         progress: ((SearchProgress) -> Boolean)? = null): SearchResult {
@@ -194,7 +200,7 @@ class SourceResolver internal constructor(
             // A torrent known not to be cached can't play now, so it doesn't count.
             val anyTorrent = p2p() != null || failedServices.isNotEmpty() || services.any { it in LinkDebrids.CHECK_ON_PLAY }
             val playable = results().filter { if (it.directUrl.isNotEmpty()) it.addonCached != false else it.cached || anyTorrent }
-            return UsenetSearch.enough(usable(playable), inOrder.quality)
+            return UsenetSearch.enough(usable(playable), nextQuality ?: inOrder.quality)
         }
         val ids = providers.map { it.id } + extras.map { it.id }
         // Each add-on's deadline: its own limit, else the search time limit, else none.
@@ -244,10 +250,15 @@ class SourceResolver internal constructor(
             turns[0].forEach(::start)
             // Named at once: "waiting for NinjaCentral, Usenet indexers…" from the start, not from the first answer.
             fun announce() { progress?.invoke(SearchProgress(results(), answered(), asked(),
-                pending.sorted().map { names[it] }.distinct(), failures.toList(), false)) }
+                pending.sorted().map { names[it] }.distinct(), failures.toList(), false, turn, turn < turns.lastIndex)) }
             announce()
+            var turnEnds = if (turnWaitMs > 0) turnWaitMs else Long.MAX_VALUE
             while (true) {
-                if (pending.isEmpty()) {
+                // One slow search doesn't hold up the next kind: that starts beside it after [turnWaitMs], and the kinds
+                // after it as soon as their own searches are done.
+                val beside = turnWaitMs > 0 && turn < turns.lastIndex && pending.isNotEmpty() && !enough() &&
+                    ((System.nanoTime() - started) / 1_000_000 >= turnEnds || turn > 0 && turns[turn].none { it in pending })
+                if (pending.isEmpty() || beside) {
                     // This turn is done. Not enough found (nothing, or nothing at the quality asked for): the next one now,
                     // each search with its own time.
                     if (enough()) break
@@ -255,13 +266,15 @@ class SourceResolver internal constructor(
                     val now = (System.nanoTime() - started) / 1_000_000
                     turns[turn].forEach { index ->
                         pending += index; if (deadlines[index] != Long.MAX_VALUE) deadlines[index] += now; start(index) }
+                    if (turnWaitMs > 0) turnEnds = now + turnWaitMs
                     announce()
+                    if (beside) continue
                 }
                 val elapsed = (System.nanoTime() - started) / 1_000_000
                 // Add-ons past their deadline stop being waited for; the rest keep going.
                 pending.filter { deadlines[it] <= elapsed }.forEach { index -> pending -= index; expired += index }
                 if (pending.isEmpty()) continue                           // done, or time for the next turn
-                val nearest = pending.minOf { deadlines[it] }
+                val nearest = minOf(pending.minOf { deadlines[it] }, if (turn < turns.lastIndex && turnEnds > elapsed) turnEnds else Long.MAX_VALUE)
                 val next = (if (nearest == Long.MAX_VALUE) done.take() else done.poll(nearest - elapsed, java.util.concurrent.TimeUnit.MILLISECONDS)) ?: continue
                 val (index, found, answerMs) = try { next.get() }
                     catch (error: java.util.concurrent.ExecutionException) { throw (error.cause as? Exception ?: error) }
@@ -280,7 +293,7 @@ class SourceResolver internal constructor(
                         }
                     }
                     if (changed && progress?.invoke(SearchProgress(results(), answered(), asked(),
-                            pending.sorted().map { names[it] }.distinct(), failures.toList(), false)) == true) { stoppedEarly = true; break }
+                            pending.sorted().map { names[it] }.distinct(), failures.toList(), false, turn, turn < turns.lastIndex)) == true) { stoppedEarly = true; break }
                     continue
                 }
                 if (index !in pending) continue
@@ -303,7 +316,8 @@ class SourceResolver internal constructor(
                 val stop = progress?.invoke(SearchProgress(results(), answered(), asked(),
                     pending.sorted().map { names[it] }.distinct(), failures.toList(),
                     // Not finished while another turn is still to come because too little was found.
-                    pending.isEmpty() && enough())) == true
+                    pending.isEmpty() && enough(), turn, (turn < turns.lastIndex),
+                    turnWaitMs > 0 && turn > 0 && turn == turns.lastIndex && turns[turn].none { it in pending })) == true
                 if (stop) { stoppedEarly = true; break }
             }
         } finally { executor.shutdownNow() }

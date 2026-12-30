@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aq_title">Qualidade a reproduzir primeiro</string>
+    <string name="aq_hint">Se não for encontrada, é reproduzida a seguinte mais baixa.</string>
+    <string name="aq_limit">O seu limite de reprodução automática de %1$s Mbps ignora muitos links 4K.</string>
+    <string name="aq_about">Um bom link nesta qualidade é reproduzido assim que chega. O seu idioma de áudio continua a ter prioridade e o seu limite continua a valer.</string>
+    <string name="aq_any">Auto</string>
+    <string name="aq_any_about">Reproduz o primeiro bom link, seja qual for a qualidade</string>
+    <string name="aq_4k_about">4K, depois 1080p, 720p e inferior</string>
+    <string name="aq_1080_about">1080p, depois 720p e inferior. 4K só se não houver mais nada</string>
+    <string name="aq_720_about">720p, depois inferior. 1080p e 4K só se não houver mais nada</string>
+    <string name="aq_wait">Esperar por esta qualidade</string>
+    <string name="aq_wait_hint">Quanto esperar por um link nesta qualidade antes de reproduzir a seguinte. Cada fonte tem este tempo.</string>
+    <string name="aq_follow">A reprodução automática segue antes a qualidade a reproduzir primeiro: procura até encontrar %1$s.</string>
+    <string name="aq_fallback">Procurar %1$s noutras fontes</string>
+    <string name="aq_fallback_hint">Ligado: se a primeira fonte não a tiver, a seguinte é pesquisada antes de reproduzir uma qualidade inferior. Desligado: início mais rápido, na melhor qualidade da primeira fonte.</string>
+</resources>

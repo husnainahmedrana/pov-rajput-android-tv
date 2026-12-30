@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ap_about">Wat er gebeurt als je op Afspelen drukt. Een goede link start meteen, past bij dit apparaat en binnen je limiet voor automatisch afspelen. Is er een voorkeurstaal voor audio in links gekozen, dan worden eerst alleen links in die taal genomen.</string>
+    <string name="ap_off">Afspelen opent de linkpagina en je kiest de link zelf</string>
+    <string name="ap_first">De snelste start. Speelt de eerste goede link die binnenkomt, ook als er later een betere komt</string>
+    <string name="ap_wait">Wacht %1$s en speelt dan de beste link tot dan toe. Kies dit om de tijd in te stellen</string>
+    <string name="ap_end">Wacht tot de zoekopdracht klaar is en speelt dan de beste link. De traagste start, maar de beste keuze. Maximale zoektijd: %1$s</string>
+    <string name="ap_first_language">Speelt de eerste goede link met audio in het %1$s, je voorkeurstaal voor audio in links</string>
+    <string name="ap_language">Eerste link met audio in het %1$s</string>
+    <string name="ap_language_none">Eerste link in je audiotaal</string>
+    <string name="ap_language_short">Eerste in jouw taal</string>
+    <string name="ap_language_about">Speelt de eerste goede link in je voorkeurstaal zodra die binnenkomt. Werkt een link niet, dan wordt de volgende in die taal geprobeerd. Andere talen alleen als de zoekopdracht er geen vindt</string>
+    <string name="sa_row_hint">Wat Afspelen doet, hoelang naar links wordt gezocht en reservebronnen.</string>
+    <string name="sa_about">Wat er gebeurt als je op Afspelen drukt.</string>
+    <string name="sa_search_about">Wanneer het zoeken naar links stopt.</string>
+    <string name="sa_title">Zoeken en automatisch afspelen</string>
+    <string name="sa_menu_about">Wat er gebeurt als je op Afspelen drukt, en hoe naar links wordt gezocht.</string>
+    <string name="sa_row_autoplay">Wat Afspelen zelf start, en in welke kwaliteit.</string>
+    <string name="sa_row_limit">Automatisch afspelen slaat links over die te groot zijn voor je internet.</string>
+    <string name="sa_row_search">Wanneer het zoeken stopt: het doel en de maximale tijd.</string>
+</resources>

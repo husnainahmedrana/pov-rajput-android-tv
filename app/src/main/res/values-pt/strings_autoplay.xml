@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ap_about">O que acontece ao premir Reproduzir. Um bom link começa logo, serve para este dispositivo e cumpre o seu limite de reprodução automática. Se houver um idioma de áudio preferido nos links, primeiro só são escolhidos links nesse idioma.</string>
+    <string name="ap_off">Reproduzir abre a página de links e escolhe o link por si</string>
+    <string name="ap_first">O início mais rápido. Reproduz o primeiro bom link que chega, mesmo que depois apareça um melhor</string>
+    <string name="ap_wait">Espera %1$s e reproduz o melhor link encontrado até então. Selecione para definir o tempo</string>
+    <string name="ap_end">Espera pelo fim da pesquisa e reproduz o melhor link de todos. O início mais lento, mas a melhor escolha. Tempo máximo de pesquisa: %1$s</string>
+    <string name="ap_first_language">Reproduz o primeiro bom link com áudio em %1$s, o seu idioma de áudio preferido nos links</string>
+    <string name="ap_language">Primeiro link com áudio em %1$s</string>
+    <string name="ap_language_none">Primeiro link no seu idioma de áudio</string>
+    <string name="ap_language_short">Primeiro no seu idioma</string>
+    <string name="ap_language_about">Reproduz o primeiro bom link no seu idioma de áudio preferido assim que chega. Se um falhar, tenta o próximo nesse idioma. Outros idiomas só se a pesquisa não encontrar nenhum</string>
+    <string name="sa_row_hint">O que Reproduzir faz, quanto tempo se procuram links e as fontes alternativas.</string>
+    <string name="sa_about">O que acontece ao premir Reproduzir.</string>
+    <string name="sa_search_about">Quando a pesquisa de links termina.</string>
+    <string name="sa_title">Pesquisa e reprodução automática</string>
+    <string name="sa_menu_about">O que acontece ao premir Reproduzir e como os links são procurados.</string>
+    <string name="sa_row_autoplay">O que Reproduzir inicia sozinho e em que qualidade.</string>
+    <string name="sa_row_limit">A reprodução automática ignora links demasiado grandes para a sua internet.</string>
+    <string name="sa_row_search">Quando a pesquisa termina: o seu objetivo e o tempo máximo.</string>
+</resources>

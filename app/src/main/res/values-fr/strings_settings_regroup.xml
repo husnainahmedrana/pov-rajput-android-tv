@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rg_home_group">Accueil</string>
-    <string name="rg_starting">Démarrage</string>
-    <string name="rg_player_screens">Écrans du lecteur</string>
-    <string name="rg_episodes">Épisodes</string>
-    <string name="rg_video_engine">Vidéo et moteur</string>
+    <string name="rg_player_screens">Écran et commandes du lecteur</string>
+    <string name="rg_episodes">Passer l\'intro et épisodes</string>
+    <string name="rg_video_engine">Lecteur et moteur</string>
     <string name="rg_streaming">Streaming</string>
     <string name="rg_info_services">Services d\'infos</string>
     <string name="rg_change">Modifier</string>
     <string name="rg_remove">Supprimer</string>
-    <string name="rg_seek_previews">Aperçus de navigation</string>
+    <string name="rg_seek_previews">Aperçus</string>
     <string name="rg_cards_posters">Cartes et affiches</string>
     <string name="rg_scrapers">Scrapers</string>
     <string name="rg_links_to_show">Liens affichés</string>
@@ -35,4 +34,10 @@
     <string name="rg_en_server">Serveur de téléchargement</string>
     <string name="rg_en_web_hint">Lit en HTTPS depuis le site membres d\'Easynews.</string>
     <string name="rg_en_nntp_hint">Lit les liens Easynews depuis son serveur de news plutôt que le site : souvent plus rapide, avance plus vite.</string>
+    <string name="pb_screens_row">Mini-lecteur, écran de pause, vitesse de téléchargement et durée d\'un saut.</string>
+    <string name="pb_episodes_row">Boutons pour passer, épisode suivant automatique et packs de saison.</string>
+    <string name="pb_video_row">Quel lecteur est utilisé, que faire si une vidéo ne démarre pas, Dolby Vision et fréquence d\'image.</string>
+    <string name="pb_buffering_row">Combien de vidéo est chargée à l\'avance, et avec combien de connexions.</string>
+    <string name="pb_previews_row">Petites images de la scène au-dessus de la barre de lecture.</string>
+    <string name="rg_read_ahead">Préchargement et connexions</string>
 </resources>

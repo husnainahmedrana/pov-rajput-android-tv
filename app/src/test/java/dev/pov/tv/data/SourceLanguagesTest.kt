@@ -35,6 +35,15 @@ class SourceLanguagesTest {
         assertEquals("Resident Evil (2026) [4K 2160P][Esp]", spanish.sorted(items, SourceSortOrder()).first().title)
     }
 
+    @Test fun `a short flag list on a plain web release is its audio and then subtitles`() {
+        val web = SourceLanguages.detect("Movie.2026.1080p.WEB-DL.x264\n👤 40 💾 3 GB ⚙️ EXT\n🇬🇧 / 🇵🇹 / 🇪🇸 / 🇫🇷")
+        assertEquals(setOf("en"), web.audio)
+        assertTrue("es" in web.subtitles)
+        // The release says it has several: the list is audio.
+        val multi = SourceLanguages.detect("Movie.2026.1080p.MULTi.WEB-DL.x264\n👤 40 💾 3 GB ⚙️ EXT\n🇬🇧 / 🇫🇷")
+        assertEquals(setOf("en", "fr"), multi.audio)
+    }
+
     @Test fun `subtitle lists in Torrentio and Comet release names are subtitles, not audio`() {
         // Torrentio (Rutracker): every language after "Sub" is a subtitle, including after an unknown code (Ukr).
         val rutracker = SourceLanguages.detect("Dune: Part Two [2024 UHD BDRemux 2160p] 4x Dub + Sub Rus Ukr Eng Multi 4 + Original Eng\n👤 395 💾 69 GB ⚙️ Rutracker\nMulti Audio / 🇬🇧 / 🇷🇺 / 🇺🇦")

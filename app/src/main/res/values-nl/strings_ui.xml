@@ -120,7 +120,6 @@
     <string name="t_auto_play_picks_links_up_to">Automatisch afspelen kiest links tot deze bitrate. Houd ▲ of ▼ ingedrukt om sneller te gaan.</string>
     <string name="t_auto_play_skips_links_above_your">Automatisch afspelen slaat links boven je bitratelimiet over (bestandsgrootte gedeeld door de speelduur). Is de speelduur onbekend, dan geldt de groottelimiet voor film of aflevering. Links met onbekende grootte kunnen nog steeds afspelen, en je kunt altijd zelf een link kiezen.</string>
     <string name="t_auto_play_stopped_choose_a_link">Automatisch afspelen gestopt · kies een link</string>
-    <string name="t_auto_play_the_first_link_its">Eerste link automatisch afspelen, de limieten voor bitrate en grootte, en de volgende aflevering.</string>
     <string name="t_automatic">Automatisch</string>
     <string name="t_automatic_backup">Automatische back-up</string>
     <string name="t_automatic_compatibility">Automatische compatibiliteit</string>
@@ -491,7 +490,6 @@
     <string name="t_first">Eerst</string>
     <string name="t_first_aired">Eerste uitzending</string>
     <string name="t_first_good_link">Eerste goede link</string>
-    <string name="t_first_good_link_fastest">Eerste goede link · snelst</string>
     <string name="t_fit">Passend</string>
     <string name="t_flux_ntb_psa">FLUX, NTb, PSA…</string>
     <string name="t_follow">Volgen</string>
@@ -512,7 +510,7 @@
     <string name="t_get_your_own_free_key_at">Haal je gratis sleutel op seekr.tv/join en plak die hieronder. Seekr wordt beheerd door een onafhankelijke ontwikkelaar: als het je bevalt,</string>
     <string name="t_github_download_failed_x_try_again">GitHub-download mislukt (%1$s). Probeer het later opnieuw.</string>
     <string name="t_give_it_a_name_then_save">Geef een naam en kies dan Opslaan.</string>
-    <string name="t_give_them_longer_in_settings_playback">Geef ze meer tijd in Instellingen → Bronnen → Zoeken → Maximale zoektijd.</string>
+    <string name="t_give_them_longer_in_settings_playback">Geef ze meer tijd in Instellingen → Zoeken en afspelen → Zoeken en automatisch afspelen → Zoeken → Maximale zoektijd.</string>
     <string name="t_go_to_next_priority_when">Naar de volgende prioriteit als</string>
     <string name="t_good_afternoon">Goedemiddag.</string>
     <string name="t_good_evening">Goedenavond.</string>
@@ -801,7 +799,6 @@
     <string name="t_off_keeps_you_signed_in_but">Uit houdt je ingelogd, maar verbergt de startrijen, bekeken-badges en lijsten, en stuurt geen afspeelupdates. Zet het altijd weer aan.</string>
     <string name="t_off_normal_audio">Uit · normale audio</string>
     <string name="t_off_normal_audio_2">Uit · Normale audio</string>
-    <string name="t_off_show_the_link_list">Uit · linklijst tonen</string>
     <string name="t_offcloud_api_key">Offcloud-API-sleutel</string>
     <string name="t_offcloud_cache_availability_is_unknown">De cachebeschikbaarheid bij Offcloud is onbekend.</string>
     <string name="t_offcloud_connected">Offcloud gekoppeld</string>
@@ -823,11 +820,11 @@
     <string name="t_one_line_link_names_the_selected">Linknamen op één regel (de geselecteerde link toont de volledige naam), de bron aan het eind van de badges en kleinere badges, zodat er ongeveer twee keer zoveel links passen. Standaard aan.</string>
     <string name="t_one_release_group_name_as_it">Eén releasegroepnaam, zoals die aan het eind van een linknaam staat (…-FLUX.mkv → FLUX).</string>
     <string name="t_one_word_or_phrase_per_field">Eén woord of zin per veld, bijv. %1$s. Komt overeen met hele woorden, hoofdletterongevoelig: %2$s past op “x265-%3$s” maar niet op langere woorden.</string>
-    <string name="t_only_cam_or_other_low_quality">Alleen cam- of andere releases van lage kwaliteit gevonden. Zet Cam en lage kwaliteit verbergen uit in Instellingen → Afspelen om ze te zien.</string>
+    <string name="t_only_cam_or_other_low_quality">Alleen cam- of andere releases van lage kwaliteit gevonden. Zet Cam en lage kwaliteit verbergen uit in Instellingen → Zoeken en afspelen om ze te zien.</string>
     <string name="t_only_this_anime_season_or_part">Alleen de gecontroleerde afleveringen van dit animeseizoen of -deel worden getoond, met hun oorspronkelijke nummers.</string>
     <string name="t_only_this_selected_season_or_part">Alleen dit seizoen of deel wordt getoond. Bronzoekopdrachten en WeTrakr houden de oorspronkelijke afleveringsnummers.</string>
     <string name="t_only_torrent_sources_were_found_connect">Alleen torrentbronnen gevonden. Koppel een debriddienst om ze af te spelen.</string>
-    <string name="t_only_uncached_links_were_found_turn">Alleen links zonder cache gevonden. Zet Links zonder cache verbergen uit in Instellingen → Afspelen om ze te zien.</string>
+    <string name="t_only_uncached_links_were_found_turn">Alleen links zonder cache gevonden. Zet Links zonder cache verbergen uit in Instellingen → Zoeken en afspelen om ze te zien.</string>
     <string name="t_only_video_get_requests_are_supported">Alleen video-GET-verzoeken worden ondersteund.</string>
     <string name="t_open_android_settings_security_install_unknown">Open Android-instellingen → Beveiliging → Onbekende apps installeren, sta %1$s toe en kom hier terug.</string>
     <string name="t_open_media">Media openen</string>
@@ -887,7 +884,7 @@
     <string name="t_play_s_x_e_x">"▶  S%1$s A%2$s afspelen"</string>
     <string name="t_play_with">Afspelen met…</string>
     <string name="t_play_x">"▶  %1$s afspelen"</string>
-    <string name="t_playback">Afspelen</string>
+    <string name="t_playback">Zoeken en afspelen</string>
     <string name="t_playback_availability_depends_on_your_source">Of iets afspeelbaar is hangt af van je bronprovider en TorBox.</string>
     <string name="t_playback_options">Afspeelopties</string>
     <string name="t_playback_speed">Afspeelsnelheid</string>
@@ -1621,7 +1618,6 @@
     <string name="t_wetrakr_did_not_accept_this_playback">WeTrakr accepteerde deze afspeelupdate niet.</string>
     <string name="t_wetrakr_did_not_confirm_removal_try">WeTrakr bevestigde het verwijderen niet. Probeer het opnieuw.</string>
     <string name="t_wetrakr_returned_an_unreadable_response_try">WeTrakr gaf een onleesbaar antwoord terug. Probeer het later opnieuw.</string>
-    <string name="t_what_play_starts_on_its_own">Wat Afspelen vanzelf start, en de volgende aflevering.</string>
     <string name="t_what_play_starts_on_its_own_2">Wat Afspelen vanzelf start, in jouw sortering: de eerste goede link zodra die er is, de beste na een paar seconden, of de beste als het zoeken klaar is.</string>
     <string name="t_when_a_video_has_no_subtitles">Heeft een video geen ondertitels in jouw taal, dan worden de beste treffers van OpenSubtitles toegevoegd en de eerste aangezet. De rest staat in de ondertitellijst van de speler.</string>
     <string name="t_when_an_episode_s_credits_start">Als de aftiteling van een aflevering begint, telt Volgende aflevering af vanaf 10 en speelt dan de volgende aflevering</string>

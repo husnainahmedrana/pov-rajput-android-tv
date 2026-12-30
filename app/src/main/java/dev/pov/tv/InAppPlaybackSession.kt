@@ -55,6 +55,8 @@ object InAppPlaybackSession {
     private var mpvServer: LocalStreamServer? = null
     /** True while mpv plays this video (Settings → Player engine, or the Auto switch after a format failure). */
     var usingMpv = false; private set
+    /** mpv plays the present video. */
+    val onMpv: Boolean get() = player is MpvPlayer
     /** The decoders the player picked for this video (for the Info panel: hardware or software), and frames it dropped. */
     @Volatile var videoDecoder = ""; private set
     @Volatile var audioDecoder = ""; private set

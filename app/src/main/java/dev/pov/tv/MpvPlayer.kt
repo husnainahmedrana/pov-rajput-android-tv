@@ -40,7 +40,10 @@ internal class MpvPlayer(
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val mpv: MPV = Engine.get(context)
+    private var engine: MpvEngine = Engine.get(context)
+    private val mpv: MPV get() = engine.mpv
+    /** Everything told to mpv goes through here: never waits, keeps its order (see [MpvCalls]). */
+    private val out: MpvOut get() = engine.out
 
     private var item: MediaItem? = null
     private val opening = MpvOpeningPosition()
@@ -53,7 +56,7 @@ internal class MpvPlayer(
     private var error: PlaybackException? = null
     private var trackParameters: TrackSelectionParameters = TrackSelectionParameters.DEFAULT
     // The shared engine keeps the last player's speed; this player's reset and choices go through here (see MpvPlaybackSpeed).
-    private val playbackSpeed = MpvPlaybackSpeed { mpv.setPropertyDouble("speed", it.toDouble()) }
+    private val playbackSpeed = MpvPlaybackSpeed { out.setPropertyDouble("speed", it.toDouble()) }
     private var volume = 1f
 
     // Last values mpv reported (its thread), read when the state is built (main thread).
@@ -73,6 +76,11 @@ internal class MpvPlayer(
     private var movedView = false
     private var movedAt = 0L
     private var tracks = Tracks.EMPTY
+    /**
+     * The open file's own track list is in. It is read on mpv's queue and can come after the first picture: "ready" waits
+     * for it, or the player screen takes the missing list for a file without video and pauses it (preview 7320).
+     */
+    private var tracksRead = false
     /** Each offered track group's mpv track: its type ("video", "audio", "sub") and id. */
     private val mpvTracks = HashMap<TrackGroup, Pair<String, Int>>()
 
@@ -81,7 +89,7 @@ internal class MpvPlayer(
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) = attach(holder.surface)
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            mpv.setPropertyString("android-surface-size", "${width}x$height")
+            out.setPropertyString("android-surface-size", "${width}x$height")
         }
         override fun surfaceDestroyed(holder: SurfaceHolder) = detach()
     }
@@ -151,11 +159,60 @@ internal class MpvPlayer(
     init {
         // Per video: paused until asked, at 1x (the shared engine still has the last player's speed), the viewer's
         // sound and subtitle settings, and this player's listener.
-        mpv.setPropertyString("pause", "yes")
+        out.setPropertyString("pause", "yes")
         playbackSpeed.resetForNewPlayer()
         configureAudio()
         applySubtitleStyle()
         mpv.addObserver(observer)
+    }
+
+    /** While a video is open: asks mpv something small every 2 s, and replaces an mpv that stopped answering. */
+    private var renewals = 0
+    private val pulse = object : Runnable {
+        override fun run() {
+            if (!prepared) return
+            val asked = engine
+            if (asked.stuck) renew() else if (asked.calls.heldMs == 0L) asked.calls.run { asked.mpv.getPropertyBoolean("pause") }
+            main.postDelayed(this, PULSE_MS)
+        }
+    }
+
+    /** The choice of audio and subtitle is given to the new mpv once it knows the file's tracks. */
+    private var tracksAgain = false
+
+    /**
+     * mpv waits for ever for a device decoder that gives no more pictures (seen going to and from the mini player on an
+     * onn 4K, 2026-12-30). Nothing gets it out of there, so it is left behind and a new one opens the video at the same place.
+     */
+    private fun renew() {
+        val at = if (loaded) (positionS * 1000).toLong() else opening.targetMs
+        android.util.Log.w("PovMpv", "mpv stopped answering; a new one goes on at $at ms (${renewals + 1} of $MAX_RENEWALS)")
+        runCatching { mpv.removeObserver(observer) }
+        engine = Engine.replace(app, engine)
+        if (++renewals > MAX_RENEWALS) {
+            prepared = false; loading = false; loaded = false
+            error = PlaybackException(L10n.tr(R.string.t_mpv_couldnt_play, "mpv couldn't play this link either. Pick another source."),
+                null, PlaybackException.ERROR_CODE_DECODING_FAILED)
+            invalidateState(); return
+        }
+        hwdec = ""; appliedDelay = Long.MIN_VALUE; appliedSpeed = 0.0; drawing = false
+        loaded = false; started = false; ended = false; waiting = true; loading = true
+        firstFrame = false; reportedFirstFrame = false; movedView = false; tracksRead = false
+        addedSubtitles.clear(); mpvTracks.clear(); tracksAgain = true
+        opening.targetMs = at
+        configureAudio(); applySubtitleStyle()
+        out.setPropertyDouble("volume", (volume * 100).toDouble())
+        handleSetTrackSelectionParameters(trackParameters)
+        mpv.addObserver(observer)
+        // The old mpv still holds the surface: a change of pixel format makes the view bring a fresh one.
+        val before = surface; val view = holder
+        surface = null
+        if (view == null) before?.let(::attach)
+        else {
+            view.setFormat(if (renewals % 2 == 1) android.graphics.PixelFormat.RGBA_8888 else android.graphics.PixelFormat.RGBX_8888)
+            main.postDelayed({ if (holder === view && surface == null) view.surface?.takeIf { it.isValid }?.let(::attach) }, 700)
+        }
+        invalidateState()
     }
 
     /**
@@ -164,9 +221,17 @@ internal class MpvPlayer(
      * the teardown is what made Stop take 1-2 s; between videos it now only stops and lets go of the picture.
      */
     private object Engine {
-        @Volatile private var instance: MPV? = null
-        fun get(context: Context): MPV = instance ?: synchronized(this) {
-            instance ?: create(context.applicationContext).also { instance = it }
+        @Volatile private var instance: MpvEngine? = null
+        /** The shared mpv; a new one when the last video left it stuck. */
+        fun get(context: Context): MpvEngine = synchronized(this) {
+            instance?.let { if (it.stuck) replace(context, it) else it }
+                ?: MpvEngine(create(context.applicationContext)).also { instance = it }
+        }
+        /** Leaves [old] behind; should it ever wake up, it finds orders to be quiet. */
+        fun replace(context: Context, old: MpvEngine): MpvEngine = synchronized(this) {
+            instance?.takeIf { it !== old }?.let { return it }
+            old.out.setPropertyString("pause", "yes"); old.out.command("stop"); old.out.setPropertyString("vo", "null"); old.out.detachSurface()
+            MpvEngine(create(context.applicationContext)).also { instance = it }
         }
         private fun create(app: Context): MPV {
             Utils.copyAssets(app)
@@ -215,15 +280,15 @@ internal class MpvPlayer(
      * level, and with the default volume boost. Passthrough stays with the main player.
      */
     private fun configureAudio() {
-        mpv.setOptionString("audio-spdif", "")
-        mpv.setOptionString("ad-lavc-ac3drc", "0")
-        mpv.setOptionString("audio-normalize-downmix", "no")
-        mpv.setOptionString("volume-gain-max", "30")
+        out.setOptionString("audio-spdif", "")
+        out.setOptionString("ad-lavc-ac3drc", "0")
+        out.setOptionString("audio-normalize-downmix", "no")
+        out.setOptionString("volume-gain-max", "30")
         VolumeBoostPreferences(app).defaultDb.takeIf { it > 0 }?.let { setBoost(it) }
     }
 
     /** The player's Volume boost (dB), as mpv's gain. */
-    fun setBoost(db: Int) { mpv.setPropertyDouble("volume-gain", db.toDouble()) }
+    fun setBoost(db: Int) { out.setPropertyDouble("volume-gain", db.toDouble()) }
 
     /** Subtitle sync (the player's Sync menu or auto sync): mpv's sub-delay and sub-speed follow it. */
     @Volatile private var appliedDelay = Long.MIN_VALUE
@@ -233,8 +298,8 @@ internal class MpvPlayer(
         if (offset == appliedDelay && factor == appliedSpeed) return
         appliedDelay = offset; appliedSpeed = factor
         main.post {
-            mpv.setPropertyDouble("sub-delay", offset / 1000.0)
-            mpv.setPropertyDouble("sub-speed", factor)
+            out.setPropertyDouble("sub-delay", offset / 1000.0)
+            out.setPropertyDouble("sub-speed", factor)
         }
     }
 
@@ -256,7 +321,7 @@ internal class MpvPlayer(
      */
     fun applySubtitleStyle() {
         val style = SubtitlePreferences(app)
-        fun set(name: String, value: String) { mpv.setPropertyString(name, value) }
+        fun set(name: String, value: String) { out.setPropertyString(name, value) }
         fun color(argb: Int) = String.format(Locale.ROOT, "#%08X", argb)
         val captions = app.getSystemService(Context.CAPTIONING_SERVICE) as? android.view.accessibility.CaptioningManager
         set("sub-font-size", String.format(Locale.ROOT, "%.1f", 38.4 * style.sizePercent / 100.0 * (captions?.fontScale ?: 1f)))
@@ -291,7 +356,7 @@ internal class MpvPlayer(
         val position = SubtitlePreferences(app).positionPercent
         val top = (SubtitlePreferences.limit * 100).toInt()
         val (place, margin) = if (position >= 0) minOf(100 - position, top) to 0 else if (top < 100) top to 0 else 100 to 22
-        mpv.setPropertyString("sub-pos", place.toString()); mpv.setPropertyString("sub-margin-y", margin.toString())
+        out.setPropertyString("sub-pos", place.toString()); out.setPropertyString("sub-margin-y", margin.toString())
     }
 
     /** The chosen font's family for mpv; its files are copied once from the app's assets to a folder mpv reads. */
@@ -303,7 +368,7 @@ internal class MpvPlayer(
             val target = java.io.File(folder, "$id-$weight.ttf")
             if (!target.isFile) runCatching { app.assets.open("subtitle-fonts/$id-$weight.ttf").use { input -> target.outputStream().use { input.copyTo(it) } } }
         }
-        mpv.setPropertyString("sub-fonts-dir", folder.path)
+        out.setPropertyString("sub-fonts-dir", folder.path)
         return family
     }
 
@@ -319,7 +384,7 @@ internal class MpvPlayer(
         val state = when {
             error != null || !prepared || item == null -> Player.STATE_IDLE
             ended -> Player.STATE_ENDED
-            !loaded || waiting || !firstFrame -> Player.STATE_BUFFERING
+            !loaded || waiting || !firstFrame || !tracksRead -> Player.STATE_BUFFERING
             else -> Player.STATE_READY
         }
         val builder = State.Builder()
@@ -360,13 +425,14 @@ internal class MpvPlayer(
         addedSubtitles.clear()
         item = next
         opening.targetMs = startPositionMs.coerceAtLeast(0)
-        loaded = false; ended = false; firstFrame = false; reportedFirstFrame = false; started = false
+        loaded = false; ended = false; firstFrame = false; reportedFirstFrame = false; started = false; tracksRead = false
         return Futures.immediateVoidFuture()
     }
 
     override fun handlePrepare(): ListenableFuture<*> {
         if (item == null) return Futures.immediateVoidFuture()
         error = null; prepared = true; loading = true
+        main.removeCallbacks(pulse); main.postDelayed(pulse, PULSE_MS)
         if (surface != null && !loaded) load()
         return Futures.immediateVoidFuture()
     }
@@ -375,24 +441,24 @@ internal class MpvPlayer(
     private fun load() {
         // The native engine is shared. Restore both limits for every load, including after a TV file.
         val aheadMiB = if (extendedReadAhead) 80 else 64
-        mpv.setOptionString("demuxer-max-bytes", (aheadMiB * 1024 * 1024).toString())
-        mpv.setOptionString("demuxer-max-back-bytes", ((96 - aheadMiB) * 1024 * 1024).toString())
+        out.setOptionString("demuxer-max-bytes", (aheadMiB * 1024 * 1024).toString())
+        out.setOptionString("demuxer-max-back-bytes", ((96 - aheadMiB) * 1024 * 1024).toString())
         val uri = item?.localConfiguration?.uri?.toString() ?: return
         val startMs = opening.beginLoad()
         setHwdec(MpvHwdec.choice(DeviceLayout.tv, android.os.Build.VERSION.SDK_INT))
-        mpv.setOptionString("start", if (startMs > 0) String.format(Locale.US, "+%.3f", startMs / 1000.0) else "none")
+        out.setOptionString("start", if (startMs > 0) String.format(Locale.US, "+%.3f", startMs / 1000.0) else "none")
         playbackSpeed.applyOnLoad()
-        mpv.setPropertyBoolean("pause", !playWhenReady)
-        mpv.command("loadfile", uri, "replace")
+        out.setPropertyBoolean("pause", !playWhenReady)
+        out.command("loadfile", uri, "replace")
     }
 
     /** The shared engine keeps it from video to video. Set while a file plays, mpv opens its decoder again. */
     private fun setHwdec(mode: String) {
         if (mode == hwdec) return
         hwdec = mode
-        mpv.setPropertyString("hwdec", mode)
+        out.setPropertyString("hwdec", mode)
     }
-    private var hwdec = ""
+    @Volatile private var hwdec = ""
 
     private fun addSubtitles() {
         val configs = item?.localConfiguration?.subtitleConfigurations ?: return
@@ -400,13 +466,13 @@ internal class MpvPlayer(
             val uri = config.uri.toString()
             if (!addedSubtitles.add(uri)) continue
             val title = config.label?.toString() ?: config.language ?: "Subtitles"
-            mpv.command("sub-add", uri, "auto", title, config.language ?: "")
+            out.command("sub-add", uri, "auto", title, config.language ?: "")
         }
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         this.playWhenReady = playWhenReady
-        mpv.setPropertyBoolean("pause", !playWhenReady)
+        out.setPropertyBoolean("pause", !playWhenReady)
         return Futures.immediateVoidFuture()
     }
 
@@ -420,7 +486,7 @@ internal class MpvPlayer(
         val target = MpvSeekTarget.clamp(rawTarget, durationS)
         ended = false; waiting = true
         positionS = target / 1000.0
-        mpv.command("seek", String.format(Locale.US, "%.3f", target / 1000.0), "absolute")
+        out.command("seek", String.format(Locale.US, "%.3f", target / 1000.0), "absolute")
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
@@ -430,7 +496,7 @@ internal class MpvPlayer(
 
     override fun handleSetVolume(volume: Float, volumeOperationType: Int): ListenableFuture<*> {
         this.volume = volume
-        mpv.setPropertyDouble("volume", (volume * 100).toDouble())
+        out.setPropertyDouble("volume", (volume * 100).toDouble())
         return Futures.immediateVoidFuture()
     }
 
@@ -438,15 +504,15 @@ internal class MpvPlayer(
     override fun handleSetTrackSelectionParameters(trackSelectionParameters: TrackSelectionParameters): ListenableFuture<*> {
         trackParameters = trackSelectionParameters
         // The viewer's preferred languages (Settings → Audio & Subtitles) for mpv's own choice when a file loads.
-        trackSelectionParameters.preferredAudioLanguages.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("alang", it.joinToString(",")) }
-        trackSelectionParameters.preferredTextLanguages.takeIf { it.isNotEmpty() }?.let { mpv.setOptionString("slang", it.flatMap { code -> if (code.equals(SubtitlePreferences.BRAZILIAN, true)) listOf(code, "pob", "pt", "por") else listOf(code) }.joinToString(",")) }
+        trackSelectionParameters.preferredAudioLanguages.takeIf { it.isNotEmpty() }?.let { out.setOptionString("alang", it.joinToString(",")) }
+        trackSelectionParameters.preferredTextLanguages.takeIf { it.isNotEmpty() }?.let { out.setOptionString("slang", it.flatMap { code -> if (code.equals(SubtitlePreferences.BRAZILIAN, true)) listOf(code, "pob", "pt", "por") else listOf(code) }.joinToString(",")) }
         for ((property, type, mpvType) in listOf(Triple("aid", C.TRACK_TYPE_AUDIO, "audio"), Triple("sid", C.TRACK_TYPE_TEXT, "sub"))) {
             // Automatic must write "auto" explicitly: after Off left "no" (or a chosen track id), writing nothing
             // would leave mpv there while the menu says Automatic.
             when (val value = MpvTrackSelection.valueFor(trackSelectionParameters, type, mpvType, mpvTracks)) {
-                MpvTrackSelection.Value.Disabled -> mpv.setPropertyString(property, "no")
-                MpvTrackSelection.Value.Automatic -> mpv.setPropertyString(property, "auto")
-                is MpvTrackSelection.Value.Track -> mpv.setPropertyInt(property, value.mpvId)
+                MpvTrackSelection.Value.Disabled -> out.setPropertyString(property, "no")
+                MpvTrackSelection.Value.Automatic -> out.setPropertyString(property, "auto")
+                is MpvTrackSelection.Value.Track -> out.setPropertyInt(property, value.mpvId)
                 null -> Unit
             }
         }
@@ -479,51 +545,69 @@ internal class MpvPlayer(
         next.addCallback(surfaceCallback)
         next.surface?.takeIf { it.isValid }?.let { ready ->
             // A surface already on screen reports no change, and the shared engine would draw at the last video's size.
-            next.surfaceFrame.takeIf { !it.isEmpty }?.let { mpv.setPropertyString("android-surface-size", "${it.width()}x${it.height()}") }
+            next.surfaceFrame.takeIf { !it.isEmpty }?.let { out.setPropertyString("android-surface-size", "${it.width()}x${it.height()}") }
             attach(ready)
         }
     }
 
     private fun attach(next: Surface) {
         if (surface === next) return
-        // mpv keeps drawing on the surface it opened: moving to another one closes its video output first.
-        detach()
         surface = next
         // mpv opens its output again and seeks to where it was: its restart event says the picture is there.
         movedView = firstFrame; movedAt = android.os.SystemClock.elapsedRealtime()
-        mpv.attachSurface(next)
-        mpv.setOptionString("force-window", "yes")
-        mpv.setPropertyString("vo", "gpu")
+        out.attachSurface(next)
+        out.setOptionString("force-window", "yes")
+        // A new surface alone makes mpv close its output on the old one and open it, with the decoder, on the new. Every
+        // further change (the output to "null" and back, no surface in between) made it open the decoder once more.
+        if (!drawing) { drawing = true; out.setPropertyString("vo", "gpu") }
         applyFrameRate()
         if (prepared && !loaded) load()
     }
 
+    private companion object { const val LET_GO_MS = 1_500L; const val PULSE_MS = 2_000L; const val MAX_RENEWALS = 2 }
+
+    /** mpv's video output is open (not "null"). */
+    private var drawing = false
+
     private fun detach() {
         if (surface == null) return
         surface = null
-        mpv.setPropertyString("vo", "null")
-        mpv.setOptionString("force-window", "no")
-        mpv.detachSurface()
+        drawing = false
+        out.setPropertyString("vo", "null")
+        out.setOptionString("force-window", "no")
+        out.detachSurface()
+        // The surface goes away when this returns: mpv gets a moment to let go of it, but may not hold up the app.
+        if (engine.calls.heldMs < LET_GO_MS) engine.calls.await(LET_GO_MS)
     }
 
     override fun handleStop(): ListenableFuture<*> {
         prepared = false; loaded = false; loading = false; started = false
-        mpv.command("stop")
+        out.command("stop")
         return Futures.immediateVoidFuture()
     }
 
     override fun handleRelease(): ListenableFuture<*> {
         prepared = false
+        main.removeCallbacks(pulse)
         holder?.removeCallback(surfaceCallback); holder = null
         runCatching { mpv.removeObserver(observer) }
-        runCatching { mpv.command("stop") }
+        runCatching { out.command("stop") }
         detach()
         // Kept for the next video (see [Engine]): never closed while the app runs.
         return Futures.immediateVoidFuture()
     }
 
-    /** mpv's track list as ordinary track groups (one track each), with the current ones marked selected. */
+    /**
+     * mpv's track list as ordinary track groups (one track each), with the current ones marked selected. Read on
+     * mpv's queue: each question waits for mpv, and it can be busy for seconds while the picture moves to another view. */
     private fun refreshTracks() {
+        val of = item; val fileLoaded = loaded
+        val from = engine
+        from.calls.run { readTracks(from, of, fileLoaded) }
+    }
+
+    private fun readTracks(from: MpvEngine, of: MediaItem?, loaded: Boolean) {
+        val mpv = from.mpv
         val count = mpv.getPropertyInt("track-list/count") ?: 0
         val groups = ArrayList<Tracks.Group>()
         // Chapters travel with the first track, as ExoPlayer's do.
@@ -532,7 +616,7 @@ internal class MpvPlayer(
             androidx.media3.extractor.metadata.Chapter.Builder().setStartTimeMs((at * 1000).toLong().coerceAtLeast(0))
                 .setTitle(mpv.getPropertyString("chapter-list/$index/title")?.takeIf(String::isNotBlank)?.let { androidx.media3.common.Label(null, it) }).build()
         }.takeIf { it.isNotEmpty() }?.let { androidx.media3.common.Metadata(it) }
-        mpvTracks.clear()
+        val offered = HashMap<TrackGroup, Pair<String, Int>>()
         for (index in 0 until count) {
             val type = mpv.getPropertyString("track-list/$index/type") ?: continue
             val id = mpv.getPropertyInt("track-list/$index/id") ?: continue
@@ -557,12 +641,19 @@ internal class MpvPlayer(
                     chapters?.let(::setMetadata); chapters = null
                 }.build()
             val group = TrackGroup("mpv-$type-$id", format)
-            mpvTracks[group] = type to id
+            offered[group] = type to id
             val selected = mpv.getPropertyBoolean("track-list/$index/selected") == true
             groups += Tracks.Group(group, false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(selected))
         }
-        tracks = Tracks(groups)
-        invalidateState()
+        main.post {
+            // Another video was opened meanwhile: its own list follows.
+            if (engine !== from || item?.localConfiguration?.uri != of?.localConfiguration?.uri) return@post
+            mpvTracks.clear(); mpvTracks.putAll(offered)
+            tracks = Tracks(groups)
+            if (loaded) tracksRead = true
+            if (loaded && tracksAgain) { tracksAgain = false; handleSetTrackSelectionParameters(trackParameters) }
+            invalidateState()
+        }
     }
 
     private fun mime(type: String, codec: String): String? = when (type) {

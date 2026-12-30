@@ -11,6 +11,8 @@ internal class AudioPreferences(context: Context) {
     var language: String
         get() = preferences.getString("language", "en").orEmpty().takeIf { value -> LANGUAGES.any { it.first == value } }.orEmpty()
         set(value) { require(LANGUAGES.any { it.first == value }); preferences.edit().putString("language", value).apply() }
+    /** [language] when the viewer picked it, or empty while it is only the default. */
+    val pickedLanguage: String get() = if (preferences.contains("language")) language else ""
     val languageLabel: String get() = LANGUAGES.first { it.first == language }.second
     /**
      * Tried when a video lacks the first language, before English and the player's default: e.g. English first, Hindi

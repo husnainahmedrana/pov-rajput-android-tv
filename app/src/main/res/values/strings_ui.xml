@@ -120,7 +120,6 @@
     <string name="t_auto_play_picks_links_up_to">Auto-play picks links up to this bitrate. Hold ▲ or ▼ to go faster.</string>
     <string name="t_auto_play_skips_links_above_your">Auto-play skips links above your bitrate limit (file size over the title\'s runtime). When the runtime is unknown, the movie or episode size limit applies. Links of unknown size can still play, and you can still choose any link yourself.</string>
     <string name="t_auto_play_stopped_choose_a_link">Auto-play stopped · choose a link</string>
-    <string name="t_auto_play_the_first_link_its">Auto-play the first link, its bitrate and size limits, and auto-play next episode.</string>
     <string name="t_automatic">Automatic</string>
     <string name="t_automatic_backup">Automatic backup</string>
     <string name="t_automatic_compatibility">Automatic compatibility</string>
@@ -491,7 +490,6 @@
     <string name="t_first">First</string>
     <string name="t_first_aired">First aired</string>
     <string name="t_first_good_link">First good link</string>
-    <string name="t_first_good_link_fastest">First good link · fastest</string>
     <string name="t_fit">Fit</string>
     <string name="t_flux_ntb_psa">FLUX, NTb, PSA…</string>
     <string name="t_follow">Follow</string>
@@ -512,7 +510,7 @@
     <string name="t_get_your_own_free_key_at">"Get your own free key at seekr.tv/join and paste it below. Seekr is run by an independent developer: if it works well for you, "</string>
     <string name="t_github_download_failed_x_try_again">GitHub download failed (%1$s). Try again later.</string>
     <string name="t_give_it_a_name_then_save">Give it a name, then Save.</string>
-    <string name="t_give_them_longer_in_settings_playback">Give them longer in Settings → Sources → Search → Max search time.</string>
+    <string name="t_give_them_longer_in_settings_playback">Give them longer in Settings → Search &amp; playback → Search &amp; auto-play → Search → Max search time.</string>
     <string name="t_go_to_next_priority_when">Go to the next priority when</string>
     <string name="t_good_afternoon">Good afternoon.</string>
     <string name="t_good_evening">Good evening.</string>
@@ -801,7 +799,6 @@
     <string name="t_off_keeps_you_signed_in_but">Off keeps you signed in, but hides its Home rows, watched badges and lists, and sends no playback updates. Turn it back on any time.</string>
     <string name="t_off_normal_audio">Off · normal audio</string>
     <string name="t_off_normal_audio_2">Off · Normal audio</string>
-    <string name="t_off_show_the_link_list">Off · show the link list</string>
     <string name="t_offcloud_api_key">Offcloud API key</string>
     <string name="t_offcloud_cache_availability_is_unknown">Offcloud cache availability is unknown.</string>
     <string name="t_offcloud_connected">Offcloud connected</string>
@@ -823,11 +820,11 @@
     <string name="t_one_line_link_names_the_selected">One-line link names (the selected link shows its full name), the source at the end of the badges, and smaller badges, so about twice as many links fit. On by default.</string>
     <string name="t_one_release_group_name_as_it">One release group name, as it appears at the end of a link name (…-FLUX.mkv → FLUX).</string>
     <string name="t_one_word_or_phrase_per_field">One word or phrase per field, e.g. %1$s. Matches whole words in any case: %2$s matches “x265-%3$s” but not longer words.</string>
-    <string name="t_only_cam_or_other_low_quality">Only cam or other low-quality releases were found. Turn off Hide cam &amp; low-quality releases in Settings → Playback to see them.</string>
+    <string name="t_only_cam_or_other_low_quality">Only cam or other low-quality releases were found. Turn off Hide cam &amp; low-quality releases in Settings → Search &amp; playback to see them.</string>
     <string name="t_only_this_anime_season_or_part">Only this anime season or part\'s verified episodes are shown, using their original show episode numbers.</string>
     <string name="t_only_this_selected_season_or_part">Only this selected season or part is shown. Source searches and WeTrakr keep the original show episode numbers.</string>
     <string name="t_only_torrent_sources_were_found_connect">Only torrent sources were found. Connect a debrid service to play them.</string>
-    <string name="t_only_uncached_links_were_found_turn">Only uncached links were found. Turn off Hide uncached links in Settings → Playback to see them.</string>
+    <string name="t_only_uncached_links_were_found_turn">Only uncached links were found. Turn off Hide uncached links in Settings → Search &amp; playback to see them.</string>
     <string name="t_only_video_get_requests_are_supported">Only video GET requests are supported.</string>
     <string name="t_open_android_settings_security_install_unknown">Open Android Settings → Security → Install unknown apps and allow %1$s, then return here.</string>
     <string name="t_open_media">Open Media</string>
@@ -887,7 +884,7 @@
     <string name="t_play_s_x_e_x">"▶  Play S%1$s E%2$s"</string>
     <string name="t_play_with">Play with…</string>
     <string name="t_play_x">"▶  Play %1$s"</string>
-    <string name="t_playback">Playback</string>
+    <string name="t_playback">Search &amp; playback</string>
     <string name="t_playback_availability_depends_on_your_source">Playback availability depends on your source provider and TorBox.</string>
     <string name="t_playback_options">Playback options</string>
     <string name="t_playback_speed">Playback speed</string>
@@ -1621,7 +1618,6 @@
     <string name="t_wetrakr_did_not_accept_this_playback">WeTrakr did not accept this playback update.</string>
     <string name="t_wetrakr_did_not_confirm_removal_try">WeTrakr did not confirm removal. Try again.</string>
     <string name="t_wetrakr_returned_an_unreadable_response_try">WeTrakr returned an unreadable response. Try again later.</string>
-    <string name="t_what_play_starts_on_its_own">What Play starts on its own, and the next episode.</string>
     <string name="t_what_play_starts_on_its_own_2">"What Play starts on its own, in your sort order: the first good link as soon as one is in, the best after a few seconds, or the best once the search ends. "</string>
     <string name="t_when_a_video_has_no_subtitles">When a video has no subtitles in your language, the best matches from OpenSubtitles are added and the first one is turned on. Others are in the player\'s Subtitles list.</string>
     <string name="t_when_an_episode_s_credits_start">"When an episode\'s credits start, Next Episode counts down from 10 and then plays the next episode "</string>

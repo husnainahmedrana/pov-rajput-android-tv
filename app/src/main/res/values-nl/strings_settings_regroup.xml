@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rg_home_group">Start</string>
-    <string name="rg_starting">Starten</string>
-    <string name="rg_player_screens">Spelerschermen</string>
-    <string name="rg_episodes">Afleveringen</string>
-    <string name="rg_video_engine">Video en engine</string>
+    <string name="rg_player_screens">Spelerscherm en bediening</string>
+    <string name="rg_episodes">Intro overslaan en afleveringen</string>
+    <string name="rg_video_engine">Speler en engine</string>
     <string name="rg_streaming">Streaming</string>
     <string name="rg_info_services">Infodiensten</string>
     <string name="rg_change">Wijzigen</string>
     <string name="rg_remove">Verwijderen</string>
-    <string name="rg_seek_previews">Voorbeelden bij spoelen</string>
+    <string name="rg_seek_previews">Spoelvoorbeelden</string>
     <string name="rg_cards_posters">Kaarten en posters</string>
     <string name="rg_scrapers">Scrapers</string>
     <string name="rg_links_to_show">Links die je ziet</string>
@@ -35,4 +34,10 @@
     <string name="rg_en_server">Downloadserver</string>
     <string name="rg_en_web_hint">Streamt via HTTPS vanaf de Easynews-ledensite.</string>
     <string name="rg_en_nntp_hint">Streamt Easynews-links vanaf de nieuwsserver in plaats van de website: meestal sneller, sneller spoelen.</string>
+    <string name="pb_screens_row">Minispeler, pauzescherm, downloadsnelheid en hoe ver één sprong gaat.</string>
+    <string name="pb_episodes_row">Overslaan-knoppen, automatisch de volgende aflevering en seizoenspakketten.</string>
+    <string name="pb_video_row">Welke speler wordt gebruikt, wat er gebeurt als een video niet start, Dolby Vision en beeldsnelheid.</string>
+    <string name="pb_buffering_row">Hoe ver video\'s vooruit laden en via hoeveel verbindingen.</string>
+    <string name="pb_previews_row">Kleine plaatjes van de scène boven de tijdbalk.</string>
+    <string name="rg_read_ahead">Vooruitladen en verbindingen</string>
 </resources>

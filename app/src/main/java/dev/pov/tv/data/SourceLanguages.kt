@@ -96,6 +96,15 @@ object SourceLanguages {
      * with its own 💬 subtitle line, is real audio however long.
      */
     private const val LONG_LANGUAGE_LIST = 5
+    /**
+     * What makes a short unlabelled flag list believable as audio: the text says it has several ("MULTi", "Dual", "Dub",
+     * "EN/FR/DE") or is a Russian release (its voice-overs are written "D P2 A"). Without it the list may be subtitles:
+     * a plain web release with English sound and French, Portuguese and Spanish subtitles came as "🇬🇧 / 🇵🇹 / 🇪🇸 / 🇫🇷".
+     */
+    private val severalAudio = Regex("(?i:$EDGE_BEFORE(?:multi\\d*|dual|tri(?:ple)?|dub(?:bed|s|bing|lado)?|[2-9][ ._-]?audios?)$EDGE_AFTER)|[\\u0400-\\u04FF]{3}|" +
+        "(?<![A-Za-z])(?:EN|ES|FR|DE|IT|PT|RU|JA|JP|KO|HI|PL|NL|TR|ZH|CZ)(?:[/+,_-](?:EN|ES|FR|DE|IT|PT|RU|JA|JP|KO|HI|PL|NL|TR|ZH|CZ))+(?![A-Za-z])")
+    /** 🌐 names languages without saying of what; 🎙️ and 🔊 say audio. */
+    private val vagueLine = Regex("^\\s*(?:🌐|🌎|🌍)")
     /** Only flags and separators (Torrentio's unlabelled language line). */
     private fun flagsOnly(segment: String): Boolean {
         var index = 0
@@ -115,8 +124,12 @@ object SourceLanguages {
         for (segment in sample.split(segments)) {
             val kind = when { subtitleLine.containsMatchIn(segment) -> 1; audioLine.containsMatchIn(segment) -> 2; else -> 0 }
             val matches = scan.regex.findAll(segment).toList()
-            val longList = matches.size >= LONG_LANGUAGE_LIST &&
-                ((kind == 0 && flagsOnly(segment)) || (kind == 2 && !labelledSubtitles))
+            // Then only its first language is audio, and those the release name gives itself (another segment).
+            val longList = matches.size >= LONG_LANGUAGE_LIST && ((kind == 0 && flagsOnly(segment)) || (kind == 2 && !labelledSubtitles)) ||
+                matches.size >= 2 && matches.all { it.value.any(Char::isSurrogate) } && !labelledSubtitles &&
+                (kind == 0 && flagsOnly(segment) || kind == 2 && vagueLine.containsMatchIn(segment)) && !severalAudio.containsMatchIn(sample) &&
+                // A list that opens with Russian is a Russian voice-over and then the original sound ("🇷🇺 🇮🇳").
+                "🇷🇺" !in matches.first().value
             var listEnd = -1
             for (match in matches) {
                 val code = scan.codes[scan.codes.indices.first { match.groups["l$it"] != null }]

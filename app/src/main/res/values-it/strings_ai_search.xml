@@ -21,4 +21,6 @@
     <string name="ai_more">Altri risultati</string>
     <string name="ai_no_more">Nessun nuovo titolo trovato per questa ricerca.</string>
     <string name="ai_hint">Descrivi un film o una serie…</string>
+    <string name="ai_not_saved">La chiave non è ancora salvata</string>
+    <string name="ai_save_anyway">Salva comunque</string>
 </resources>

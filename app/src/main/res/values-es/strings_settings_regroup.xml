@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rg_home_group">Inicio</string>
-    <string name="rg_starting">Al empezar</string>
-    <string name="rg_player_screens">Pantallas del reproductor</string>
-    <string name="rg_episodes">Episodios</string>
-    <string name="rg_video_engine">Vídeo y motor</string>
+    <string name="rg_player_screens">Pantalla y controles del reproductor</string>
+    <string name="rg_episodes">Saltar intro y episodios</string>
+    <string name="rg_video_engine">Reproductor y motor</string>
     <string name="rg_streaming">Streaming</string>
     <string name="rg_info_services">Servicios de información</string>
     <string name="rg_change">Cambiar</string>
     <string name="rg_remove">Quitar</string>
-    <string name="rg_seek_previews">Vistas previas al avanzar</string>
+    <string name="rg_seek_previews">Vistas previas</string>
     <string name="rg_cards_posters">Tarjetas y pósteres</string>
     <string name="rg_scrapers">Buscadores de enlaces</string>
     <string name="rg_links_to_show">Enlaces que se muestran</string>
@@ -35,4 +34,10 @@
     <string name="rg_en_server">Servidor de descarga</string>
     <string name="rg_en_web_hint">Reproduce por HTTPS desde la web de miembros de Easynews.</string>
     <string name="rg_en_nntp_hint">Reproduce los enlaces de Easynews desde su servidor de noticias en lugar de la web: suele ser más rápido y salta antes.</string>
+    <string name="pb_screens_row">Minirreproductor, pantalla de pausa, velocidad de descarga y tamaño del salto.</string>
+    <string name="pb_episodes_row">Botones para saltar, siguiente episodio automático y packs de temporada.</string>
+    <string name="pb_video_row">Qué reproductor se usa, qué pasa si un vídeo no empieza, Dolby Vision y frecuencia de imagen.</string>
+    <string name="pb_buffering_row">Cuánto se adelanta la carga de los vídeos y con cuántas conexiones.</string>
+    <string name="pb_previews_row">Imágenes pequeñas de la escena sobre la barra de avance.</string>
+    <string name="rg_read_ahead">Carga anticipada y conexiones</string>
 </resources>

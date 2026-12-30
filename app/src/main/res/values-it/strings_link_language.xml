@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ll_title">Lingua audio preferita nei link</string>
+    <string name="ll_off">Disattivato (tutte le lingue)</string>
+    <string name="ll_first">Prima %1$s, poi le altre</string>
+    <string name="ll_only">Solo %1$s</string>
+    <string name="ll_set_language">Scegli prima la lingua audio</string>
+    <string name="ll_hint">Apre i link nella tua lingua audio e, se uno non funziona, prova il successivo in quella lingua.</string>
+    <string name="ll_about">Usa la lingua audio di Audio e sottotitoli. La pagina dei link si apre con la sua bandiera scelta, la riproduzione automatica e il link successivo dopo un errore restano in quella lingua, e Fonti di riserva continua a cercare se non ci sono link. Le altre bandiere restano a un tasto di distanza.</string>
+    <string name="ll_none_found">Nessun link in %1$s, vengono mostrate tutte le lingue</string>
+    <string name="ll_no_more">Nessun altro link in questa lingua</string>
+    <string name="ll_not_in_link">Nessun audio in %1$s in questo link, provo il successivo: %2$s</string>
+</resources>

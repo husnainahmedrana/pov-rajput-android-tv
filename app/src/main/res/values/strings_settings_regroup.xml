@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rg_home_group">Home</string>
-    <string name="rg_starting">Starting</string>
-    <string name="rg_player_screens">Player screens</string>
-    <string name="rg_episodes">Episodes</string>
-    <string name="rg_video_engine">Video &amp; engine</string>
+    <string name="rg_player_screens">Player screen &amp; controls</string>
+    <string name="rg_episodes">Skip intro &amp; episodes</string>
+    <string name="rg_video_engine">Player &amp; engine</string>
     <string name="rg_streaming">Streaming</string>
     <string name="rg_info_services">Info services</string>
     <string name="rg_change">Change</string>
@@ -35,4 +34,10 @@
     <string name="rg_en_server">Download server</string>
     <string name="rg_en_web_hint">Streams over HTTPS from the Easynews members website.</string>
     <string name="rg_en_nntp_hint">Streams Easynews links from its news server instead of the website: usually faster and seeks quicker.</string>
+    <string name="pb_screens_row">Mini player, pause screen, download speed and how far one skip jumps.</string>
+    <string name="pb_episodes_row">Skip buttons, playing the next episode by itself, and season packs.</string>
+    <string name="pb_video_row">Which player is used, what happens when a video won\'t start, Dolby Vision and frame rate.</string>
+    <string name="pb_buffering_row">How far ahead videos load, and over how many connections.</string>
+    <string name="pb_previews_row">Small pictures of the scene above the seek bar.</string>
+    <string name="rg_read_ahead">Read-ahead &amp; connections</string>
 </resources>

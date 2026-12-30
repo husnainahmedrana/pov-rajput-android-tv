@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ap_about">What happens when you press Play. A good link plays at once, suits this device and fits your Auto-play limit. When a preferred audio language in links is set, only links in that language are picked first.</string>
+    <string name="ap_off">Play opens the links page and you choose the link yourself</string>
+    <string name="ap_first">The fastest start. Plays the first good link that arrives, even if a better one comes later</string>
+    <string name="ap_wait">Waits %1$s, then plays the best link found so far. Select it to set the time</string>
+    <string name="ap_end">Waits for the whole search, then plays the best link of all. The slowest start, but the best pick. Max search time: %1$s</string>
+    <string name="ap_first_language">Plays the first good link with %1$s audio, your preferred audio language in links</string>
+    <string name="ap_language">First link in %1$s audio</string>
+    <string name="ap_language_none">First link in your audio language</string>
+    <string name="ap_language_short">First in your language</string>
+    <string name="ap_language_about">Plays the first good link in your preferred audio language as soon as it arrives. If a link fails, the next one in that language is tried. Other languages play only if the search finds none</string>
+    <string name="sa_row_hint">What Play does, how long links are searched for, and Source Fallback.</string>
+    <string name="sa_about">What happens when you press Play.</string>
+    <string name="sa_search_about">When the link search stops.</string>
+    <string name="sa_title">Search &amp; auto-play</string>
+    <string name="sa_menu_about">What happens when you press Play, and how links are searched for.</string>
+    <string name="sa_row_autoplay">What Play starts by itself, and in which quality.</string>
+    <string name="sa_row_limit">Auto-play skips links that are too big for your internet.</string>
+    <string name="sa_row_search">When the search stops: its goal and its longest time.</string>
+</resources>

@@ -352,7 +352,12 @@ class PlayerActivity : Activity() {
         }
         view.findViewById<View>(R.id.pov_chapters).setOnClickListener { showChapters() }
         // The focused control is a white pill with dark icon and text; the pill glides between buttons.
-        val pill = SlidingFocusPill(view.findViewById(R.id.pov_player_actions), rowIds.map { view.findViewById<View>(it) })
+        val pill = SlidingFocusPill(view.findViewById(R.id.pov_player_actions), rowIds.map { view.findViewById<View>(it) },
+            // The download speed stands between the jump buttons and Audio: the pill skips it.
+            leap = dp(40).toFloat(),
+            // mpv draws the film with the graphics chip the controls need: on an onn 4K each drawing of them took 205 ms with a
+            // 4K film (8–20 ms with the main player), so a slide of ten drawings lagged seconds behind the remote.
+            still = { DeviceLayout.tv && InAppPlaybackSession.onMpv })
         rowIds.forEachIndexed { index, id ->
             val button = view.findViewById<View>(id)
             button.isFocusable = true
@@ -631,6 +636,7 @@ class PlayerActivity : Activity() {
             // Previews are looked for with the first picture, not at the next look.
             if (!everReady) { view.removeCallbacks(seekrLookup); view.post(seekrLookup) }
             everReady = true; streamStarting = false; controlsAfterLoading()
+            if (LinkLanguage.unsure != null) view.post { if (!stopped) checkLinkLanguage() }
             linkShowedPicture = true; splashHandler.removeCallbacks(startTimeout)
         }
         // A failure before the first picture: the controls (Retry, Streams) are needed after all.
@@ -1264,7 +1270,21 @@ class PlayerActivity : Activity() {
         updateControls()
     }
 
-    private enum class DeadLink { MISSING, UNPLAYABLE, FAILED, TIMEOUT }
+    private enum class DeadLink { MISSING, UNPLAYABLE, FAILED, TIMEOUT, /** Plays, but without the viewer's audio language. */ LANGUAGE }
+
+    /**
+     * A "MULTi" link that doesn't name its languages was chosen by itself for the preferred one: now that it is open its
+     * tracks tell. Without the language the next link plays; with nothing else to try this one goes on.
+     */
+    private fun checkLinkLanguage() {
+        val code = LinkLanguage.unsure ?: return
+        val sounds = player?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_AUDIO }.orEmpty()
+        if (sounds.isEmpty()) return
+        LinkLanguage.unsure = null
+        if (stopped || !PlaybackFallback.enabled(this) || !LinkLanguage.missing(code, sounds.map { it.getTrackFormat(0).language.orEmpty() })) return
+        dev.pov.tv.UsenetLog.i("link without the preferred audio language ($code); looking for the next one")
+        playNextLink(PlaybackException("no $code audio", null, PlaybackException.ERROR_CODE_UNSPECIFIED), DeadLink.LANGUAGE)
+    }
 
     /** The playing link has shown its first picture (the start timeout no longer applies to it). */
     private var linkShowedPicture = false
@@ -1354,13 +1374,21 @@ class PlayerActivity : Activity() {
                 (playingName.isNotBlank() && SourceBadges.name(source).let { it.isNotBlank() && playingName.contains(it.take(40)) })
         }
         links.getOrNull(current)?.let { PlaybackFallback.failed += TvChoiceKeys.source(it) }
-        val rest = links.drop(current + 1).filter { source ->
+        val title = StreamChoices.keyOf(media)
+        // In the viewer's language first (Preferred audio language in links, or the flag chosen on the links page).
+        val rest = LinkLanguage.after(this, title, links, current).filter { source ->
             source.directUrl != playingUrl && !(source.directUrl.isNotBlank() && UsenetPlayback.refused(source.directUrl)) &&
                 TvChoiceKeys.source(source) !in PlaybackFallback.failed &&
                 // An uncached torrent can't start by itself, unless a service that checks on play may have it.
                 (source.directUrl.isNotBlank() || source.cached || checksOnPlay)
+        }.toList()
+        val next = rest.firstOrNull() ?: run {
+            // Links are left, only not in the language they are kept to.
+            if (kind != DeadLink.LANGUAGE && LinkLanguage.scope(this, title)?.strict == true && links.size > current + 1)
+                Toast.makeText(this, getString(R.string.ll_no_more), Toast.LENGTH_LONG).show()
+            return false
         }
-        val next = rest.firstOrNull() ?: return false
+        LinkLanguage.picked(this, title, next)
         autoNextTries++
         val at = player?.currentPosition ?: 0L
         val name = SourceBadges.name(next).ifBlank { next.title }.lineSequence().firstOrNull().orEmpty().take(60)
@@ -1370,9 +1398,10 @@ class PlayerActivity : Activity() {
             DeadLink.UNPLAYABLE -> getString(R.string.t_link_cant_stream_trying_next, name)
             DeadLink.FAILED -> getString(R.string.t_stream_failed_trying_next, name)
             DeadLink.TIMEOUT -> getString(R.string.t_start_timeout_trying_next, PlaybackFallback.timeoutSeconds(this).toString(), name)
+            DeadLink.LANGUAGE -> getString(R.string.ll_not_in_link, LinkLanguage.name(this), name)
         }
         // That one couldn't be prepared either: on to the one after it, and only then the message.
-        val skip = { _: String -> PlaybackFallback.failed += TvChoiceKeys.source(next); if (!stopped) showPlaybackFailure(error) }
+        val skip = { _: String -> PlaybackFallback.failed += TvChoiceKeys.source(next); if (!stopped && kind != DeadLink.LANGUAGE) showPlaybackFailure(error) }
         runSwitch(media, next, at, message, skip) {
             switcher.prepare(next, media, rest)
         }

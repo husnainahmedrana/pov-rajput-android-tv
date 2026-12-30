@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aq_title">Qualité à lire en premier</string>
+    <string name="aq_hint">Si elle est introuvable, la qualité inférieure suivante est lue.</string>
+    <string name="aq_limit">Votre limite de lecture automatique de %1$s Mbps ignore beaucoup de liens 4K.</string>
+    <string name="aq_about">Un bon lien dans cette qualité est lu dès son arrivée. Votre langue audio reste prioritaire et votre limite s\'applique toujours.</string>
+    <string name="aq_any">Auto</string>
+    <string name="aq_any_about">Lit le premier bon lien, quelle que soit sa qualité</string>
+    <string name="aq_4k_about">4K, puis 1080p, 720p et moins</string>
+    <string name="aq_1080_about">1080p, puis 720p et moins. 4K seulement s\'il n\'y a rien d\'autre</string>
+    <string name="aq_720_about">720p, puis moins. 1080p et 4K seulement s\'il n\'y a rien d\'autre</string>
+    <string name="aq_wait">Attendre cette qualité</string>
+    <string name="aq_wait_hint">Durée d\'attente d\'un lien dans cette qualité avant de lire la suivante. Chaque source dispose de cette durée.</string>
+    <string name="aq_follow">La lecture automatique suit plutôt la qualité à lire en premier : elle cherche jusqu\'à trouver %1$s.</string>
+    <string name="aq_fallback">Chercher %1$s dans les autres sources</string>
+    <string name="aq_fallback_hint">Activé : si votre première source ne l\'a pas, la suivante est consultée avant de lire une qualité inférieure. Désactivé : démarrage plus rapide, dans la meilleure qualité de votre première source.</string>
+</resources>

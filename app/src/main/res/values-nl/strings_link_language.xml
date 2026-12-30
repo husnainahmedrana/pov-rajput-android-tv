@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ll_title">Voorkeurstaal voor audio in links</string>
+    <string name="ll_off">Uit (alle talen tonen)</string>
+    <string name="ll_first">Eerst %1$s, dan andere</string>
+    <string name="ll_only">Alleen %1$s</string>
+    <string name="ll_set_language">Stel eerst je audiotaal in</string>
+    <string name="ll_hint">Opent links in je audiotaal en probeert bij een fout de volgende in die taal.</string>
+    <string name="ll_about">Gebruikt de audiotaal uit Audio en ondertitels. De linkpagina opent met die vlag gekozen, automatisch afspelen en de volgende link na een fout blijven in die taal, en Reservebronnen zoekt verder als er geen links in zijn. De andere vlaggen blijven één druk verwijderd.</string>
+    <string name="ll_none_found">Geen links in het %1$s gevonden, alle talen worden getoond</string>
+    <string name="ll_no_more">Geen links meer in deze taal</string>
+    <string name="ll_not_in_link">Geen %1$s audio in deze link, volgende wordt geprobeerd: %2$s</string>
+</resources>

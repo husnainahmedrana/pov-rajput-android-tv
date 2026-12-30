@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ll_title">Bevorzugte Audiosprache bei Links</string>
+    <string name="ll_off">Aus (alle Sprachen zeigen)</string>
+    <string name="ll_first">%1$s zuerst, dann andere</string>
+    <string name="ll_only">Nur %1$s</string>
+    <string name="ll_set_language">Zuerst Audiosprache festlegen</string>
+    <string name="ll_hint">Öffnet Links in deiner Audiosprache und versucht bei einem Fehler den nächsten in dieser Sprache.</string>
+    <string name="ll_about">Verwendet die Audiosprache aus Audio &amp; Untertitel. Die Linkseite öffnet mit ihrer Flagge, die automatische Wiedergabe und der nächste Link nach einem Fehler bleiben in dieser Sprache, und der Quellen-Ersatz sucht weiter, wenn es dort keine Links gibt. Die anderen Flaggen bleiben einen Tastendruck entfernt.</string>
+    <string name="ll_none_found">Keine Links auf %1$s gefunden, alle Sprachen werden gezeigt</string>
+    <string name="ll_no_more">Keine weiteren Links in dieser Sprache</string>
+    <string name="ll_not_in_link">Kein Ton auf %1$s in diesem Link, nächster wird versucht: %2$s</string>
+</resources>

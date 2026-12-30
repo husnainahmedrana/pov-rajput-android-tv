@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aq_title">Zuerst abzuspielende Qualität</string>
+    <string name="aq_hint">Fehlt sie, wird die nächstniedrigere abgespielt.</string>
+    <string name="aq_limit">Dein Auto-Play-Limit von %1$s Mbps überspringt viele 4K-Links.</string>
+    <string name="aq_about">Ein guter Link in dieser Qualität startet, sobald er da ist. Deine Audiosprache geht weiter vor, und dein Auto-Play-Limit gilt weiter.</string>
+    <string name="aq_any">Auto</string>
+    <string name="aq_any_about">Spielt den ersten guten Link in beliebiger Qualität</string>
+    <string name="aq_4k_about">4K, dann 1080p, 720p und niedriger</string>
+    <string name="aq_1080_about">1080p, dann 720p und niedriger. 4K nur, wenn es nichts anderes gibt</string>
+    <string name="aq_720_about">720p, dann niedriger. 1080p und 4K nur, wenn es nichts anderes gibt</string>
+    <string name="aq_wait">Auf diese Qualität warten</string>
+    <string name="aq_wait_hint">Wie lange auf einen Link in dieser Qualität gewartet wird, bevor die nächste abgespielt werden darf. Jede Quelle bekommt diese Zeit.</string>
+    <string name="aq_follow">Auto-Play richtet sich stattdessen nach der zuerst abzuspielenden Qualität und sucht weiter, bis %1$s gefunden ist.</string>
+    <string name="aq_fallback">%1$s auch in anderen Quellen suchen</string>
+    <string name="aq_fallback_hint">Ein: Fehlt sie in deiner ersten Quelle, durchsucht der Quellen-Ersatz die nächste, bevor eine niedrigere Qualität läuft. Aus: schnellerer Start in der besten Qualität deiner ersten Quelle.</string>
+</resources>

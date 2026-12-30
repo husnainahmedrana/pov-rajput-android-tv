@@ -44,6 +44,10 @@ internal class SlidingFocusPill(
      * is drawn on that spot from the start and the cards slide in under it.
      */
     pinned: (() -> Float)? = null,
+    /** Over a sideways gap wider than this (px) it appears on the other side instead of sliding over what is in between. */
+    private val leap: Float = Float.MAX_VALUE,
+    /** While true every move and colour change is made in one step. */
+    private val still: () -> Boolean = { false },
 ) {
     private val pinnedShelf = pinned != null
     private val pill = PillDrawable(fill, radius, ring, pinned)
@@ -99,12 +103,14 @@ internal class SlidingFocusPill(
         val target = RectF(child.left + cx + (l - cx) * scale, child.top + cy + (t - cy) * scale,
             child.left + cx + (r - cx) * scale, child.top + cy + (b - cy) * scale)
         // Arriving from outside (the seek bar, a season tab, controls just shown): appear in place rather than slide in.
-        if (pill.shown == 0 || pinnedShelf) { motion?.cancel(); pill.rect.set(target) }
+        val gap = maxOf(target.left - pill.rect.right, pill.rect.left - target.right)
+        if (pill.shown == 0 || pinnedShelf || gap > leap) { motion?.cancel(); pill.rect.set(target) }
         animateTo(target, 255)
     }
 
     private fun animateTo(target: RectF, level: Int) {
         motion?.cancel()
+        if (still()) { pill.rect.set(target); pill.shown = level; pill.invalidateSelf(); return }
         val from = RectF(pill.rect); val fromLevel = pill.shown
         motion = ValueAnimator.ofFloat(0f, 1f).apply {
             // Only a sideways move goes with the shelf; appearing and fading stay quick.
@@ -126,7 +132,7 @@ internal class SlidingFocusPill(
     private fun fade(button: View, to: Int) {
         colours.remove(button)?.cancel()
         val from = (button as? TextView)?.currentTextColor ?: (button as? ImageView)?.imageTintList?.defaultColor ?: Color.WHITE
-        if (from == to) { paint(button, to); return }
+        if (from == to || still()) { paint(button, to); return }
         colours[button] = ValueAnimator.ofObject(ArgbEvaluator(), from, to).apply {
             duration = MOVE_MS
             addUpdateListener { paint(button, it.animatedValue as Int) }

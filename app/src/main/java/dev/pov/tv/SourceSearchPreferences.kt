@@ -50,7 +50,18 @@ internal class SourceSearchPreferences(context: Context) {
     var waitSeconds: Int
         get() = prefs.getInt("autoplay_wait", 5).takeIf { it in WAIT_RANGE } ?: 5
         set(value) { require(value in WAIT_RANGE); prefs.edit().putInt("autoplay_wait", value).apply() }
-    fun modeLabel(mode: String) = when (mode) { FIRST -> L10n.tr(R.string.t_first_good_link, "First good link"); WAIT -> L10n.tr(R.string.t_best_after_x_s, "Best after %1\$s s", waitSeconds); END -> L10n.tr(R.string.t_best_when_search_ends, "Best when search ends"); else -> L10n.tr(R.string.t_off, "Off") }
+    /** Auto-play's first two choices: the quality to play first (0 = any) and how long to wait for it, in seconds. */
+    var firstQuality: Int
+        get() = prefs.getInt("autoplay_quality", 0).takeIf { it in AutoplayQuality.CHOICES } ?: 0
+        set(value) { require(value in AutoplayQuality.CHOICES); prefs.edit().putInt("autoplay_quality", value).apply() }
+    var qualityWait: Int
+        get() = prefs.getInt("autoplay_quality_wait", 10).takeIf { it in QUALITY_WAIT_RANGE } ?: 10
+        set(value) { require(value in QUALITY_WAIT_RANGE); prefs.edit().putInt("autoplay_quality_wait", value).apply() }
+    /** Without a link in [firstQuality], Source Fallback's next source is searched for one before a lower quality plays. */
+    var qualityFallback: Boolean
+        get() = prefs.getBoolean("autoplay_quality_fallback", true)
+        set(value) = prefs.edit().putBoolean("autoplay_quality_fallback", value).apply()
+    fun modeLabel(mode: String) = when (mode) { LANGUAGE -> L10n.tr(R.string.ap_language_short, "First in your language"); FIRST -> L10n.tr(R.string.t_first_good_link, "First good link"); WAIT -> L10n.tr(R.string.t_best_after_x_s, "Best after %1\$s s", waitSeconds); END -> L10n.tr(R.string.t_best_when_search_ends, "Best when search ends"); else -> L10n.tr(R.string.t_off, "Off") }
 
     /** An add-on's own time limit in seconds, replacing the max search time for it; 0 = follow the max search time. */
     fun ownLimit(providerId: String): Int = prefs.getInt("limit.$providerId", 0).coerceIn(OWN_LIMIT_RANGE)
@@ -84,12 +95,15 @@ internal class SourceSearchPreferences(context: Context) {
         val TIME_LIMIT_RANGE = 0..60
         val STOP_AFTER_RANGE = 0..40
         val WAIT_RANGE = 1..15
+        val QUALITY_WAIT_RANGE = 1..60
         val OWN_LIMIT_RANGE = 0..120
         val GOOD_LINKS_RANGE = 1..40
         const val UNTIL_TIME = "time"; const val UNTIL_LINKS = "links"; const val UNTIL_BEST = "best"; const val UNTIL_EITHER = "either"
         val UNTIL_MODES = listOf(UNTIL_TIME, UNTIL_LINKS, UNTIL_BEST, UNTIL_EITHER)
         const val OFF = "off"; const val FIRST = "first"; const val WAIT = "wait"; const val END = "end"
-        val MODES = listOf(OFF, FIRST, WAIT, END)
+        /** The first good link in the preferred audio language ([LinkLanguage]); another one only when the search found none. */
+        const val LANGUAGE = "language"
+        val MODES = listOf(OFF, FIRST, LANGUAGE, WAIT, END)
         /** Seconds the "Playing … in 3" countdown runs before an auto-play starts. */
         const val COUNTDOWN_SECONDS = 3
     }

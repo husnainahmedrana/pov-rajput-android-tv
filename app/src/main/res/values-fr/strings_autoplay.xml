@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ap_about">Ce qui se passe quand vous appuyez sur Lecture. Un bon lien démarre aussitôt, convient à cet appareil et respecte votre limite de lecture automatique. Si une langue audio préférée dans les liens est choisie, seuls les liens dans cette langue sont pris en premier.</string>
+    <string name="ap_off">Lecture ouvre la page des liens et vous choisissez le lien vous-même</string>
+    <string name="ap_first">Le démarrage le plus rapide. Lit le premier bon lien trouvé, même si un meilleur arrive ensuite</string>
+    <string name="ap_wait">Attend %1$s, puis lit le meilleur lien trouvé jusque-là. Sélectionnez pour régler la durée</string>
+    <string name="ap_end">Attend la fin de la recherche, puis lit le meilleur lien. Le démarrage le plus lent, mais le meilleur choix. Durée maximale de recherche : %1$s</string>
+    <string name="ap_first_language">Lit le premier bon lien avec audio en %1$s, votre langue audio préférée dans les liens</string>
+    <string name="ap_language">Premier lien avec audio en %1$s</string>
+    <string name="ap_language_none">Premier lien dans votre langue audio</string>
+    <string name="ap_language_short">Premier dans votre langue</string>
+    <string name="ap_language_about">Lit le premier bon lien dans votre langue audio préférée dès son arrivée. Si un lien échoue, le suivant dans cette langue est essayé. Les autres langues seulement si la recherche n\'en trouve aucun</string>
+    <string name="sa_row_hint">Ce que fait Lecture, la durée de recherche des liens et les sources de secours.</string>
+    <string name="sa_about">Ce qui se passe quand vous appuyez sur Lecture.</string>
+    <string name="sa_search_about">Quand la recherche de liens s\'arrête.</string>
+    <string name="sa_title">Recherche et lecture automatique</string>
+    <string name="sa_menu_about">Ce qui se passe quand vous appuyez sur Lecture, et comment les liens sont recherchés.</string>
+    <string name="sa_row_autoplay">Ce que Lecture lance tout seul, et dans quelle qualité.</string>
+    <string name="sa_row_limit">La lecture automatique ignore les liens trop lourds pour votre connexion.</string>
+    <string name="sa_row_search">Quand la recherche s\'arrête : son objectif et sa durée maximale.</string>
+</resources>
