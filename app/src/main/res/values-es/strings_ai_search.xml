@@ -23,4 +23,5 @@
     <string name="ai_hint">Describe una película o serie…</string>
     <string name="ai_not_saved">La clave aún no está guardada</string>
     <string name="ai_save_anyway">Guardar igualmente</string>
+    <string name="ai_checking_about">Comprobando tu clave con una pregunta. Puede tardar uno o dos minutos si la IA está ocupada. Si no funciona, prueba otro modelo.</string>
 </resources>

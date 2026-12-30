@@ -23,4 +23,5 @@
     <string name="ai_hint">Describe a movie or show…</string>
     <string name="ai_not_saved">The key isn\'t saved yet</string>
     <string name="ai_save_anyway">Save anyway</string>
+    <string name="ai_checking_about">Checking your key with one question. This can take a minute or two when the AI is busy. If it doesn\'t work, try another model.</string>
 </resources>

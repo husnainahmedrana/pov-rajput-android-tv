@@ -8537,13 +8537,21 @@ class MainActivity : Activity() {
                 dev.pov.tv.data.AiSearch.MODEL_KEY to setup.model, dev.pov.tv.data.AiSearch.ADDRESS_KEY to setup.address))
             aiSearchCache.clear(); toast(getString(R.string.ai_ready)); if (then != null) then() else refreshSettings()
         }
-        toast(getString(R.string.ai_thinking, if (setup.provider == dev.pov.tv.data.AiSearch.Provider.CUSTOM) setup.model else setup.provider.label))
+        // Stays until the answer: a slow or busy AI is asked again for a minute and more, and a passing message left the page
+        // looking as if nothing happened (Blunder_Mon, 2026-12-31).
+        var left = false
+        val waiting = PovAlertBuilder(this).setTitle(getString(R.string.ai_thinking, setup.model.ifBlank { setup.provider.label }))
+            .setMessage(getString(R.string.ai_checking_about))
+            .setNeutralButton(getString(R.string.ai_save_anyway)) { _, _ -> left = true; keep() }
+            .setNegativeButton(getString(R.string.t_cancel)) { _, _ -> left = true }
+            .setOnCancelListener { left = true }.show()
         worker.execute {
             val failure = try {
                 check(dev.pov.tv.data.AiSearch().ask(setup, "Inception").isNotEmpty()) { "The AI answered with no titles." }; null
             } catch (error: Exception) { error }
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed || left) return@runOnUiThread
+                waiting.dismiss()
                 if (failure == null) { keep(); return@runOnUiThread }
                 PovAlertBuilder(this).setTitle(getString(R.string.ai_not_saved)).setMessage(uiErrorMessage(failure))
                     .setPositiveButton(getString(R.string.t_try_again_2)) { _, _ -> saveAiSearch(setup, then) }

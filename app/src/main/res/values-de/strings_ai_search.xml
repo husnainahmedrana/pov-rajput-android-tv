@@ -23,4 +23,5 @@
     <string name="ai_hint">Beschreibe einen Film oder eine Serie…</string>
     <string name="ai_not_saved">Der Schlüssel ist noch nicht gespeichert</string>
     <string name="ai_save_anyway">Trotzdem speichern</string>
+    <string name="ai_checking_about">Dein Schlüssel wird mit einer Frage geprüft. Wenn die KI ausgelastet ist, kann das ein bis zwei Minuten dauern. Klappt es nicht, versuche ein anderes Modell.</string>
 </resources>

@@ -27,5 +27,5 @@
 
 ## Fixes
 
-- AI search keys: Nabrio now tells you why a key wasn't saved, and you can save it anyway.
+- AI search keys: Nabrio now shows that it's still checking your key and tells you why it wasn't saved. You can also save it anyway.
 - If Nabrio crashes or freezes, it offers to send a report the next time you open it (Android 11 and newer). Nothing is sent unless you select Send report.

@@ -23,4 +23,5 @@
     <string name="ai_hint">Beschrijf een film of serie…</string>
     <string name="ai_not_saved">De sleutel is nog niet opgeslagen</string>
     <string name="ai_save_anyway">Toch opslaan</string>
+    <string name="ai_checking_about">Je sleutel wordt gecontroleerd met één vraag. Dit kan een paar minuten duren als de AI het druk heeft. Lukt het niet, probeer dan een ander model.</string>
 </resources>

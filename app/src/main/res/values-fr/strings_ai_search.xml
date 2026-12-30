@@ -23,4 +23,5 @@
     <string name="ai_hint">Décris un film ou une série…</string>
     <string name="ai_not_saved">La clé n\'est pas encore enregistrée</string>
     <string name="ai_save_anyway">Enregistrer quand même</string>
+    <string name="ai_checking_about">Vérification de votre clé avec une question. Cela peut prendre une minute ou deux si l\'IA est occupée. Si cela ne marche pas, essayez un autre modèle.</string>
 </resources>
