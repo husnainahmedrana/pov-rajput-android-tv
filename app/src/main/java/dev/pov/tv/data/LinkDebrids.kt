@@ -23,7 +23,12 @@ class LinkDebrids internal constructor(
     private val now: () -> Long = System::nanoTime,
     private val pause: (Long) -> Unit = Thread::sleep
 ) {
-    constructor(store: SecureStore) : this({ store.get(DebridServices.credential(it)) }, { id, key -> store.put(DebridServices.credential(id), key) })
+    constructor(store: SecureStore) : this({ store.get(DebridServices.credential(it)) }, { id, key ->
+        val old = store.get(DebridServices.credential(id))
+        store.put(DebridServices.credential(id), key)
+        // Premiumize's news server signs in with the same key.
+        if (id == "premiumize") NewsProviders.renewPremiumizeKey(store, old, key)
+    })
 
     fun connected(service: String) = keyFor(service).isNotBlank()
 
@@ -258,8 +263,87 @@ class LinkDebrids internal constructor(
         }.sortedWith(compareBy({ !it.folder }, { it.name.lowercase() }))
     }
 
+    /** Premiumize's news server login: the account's customer ID, and its API key as the password. */
+    fun premiumizeNewsLogin(): Pair<String, String> {
+        val key = credential("premiumize")
+        val account = json(transport.get(premiumizeUrl("account/info", key), emptyMap()))
+        premiumizeOk(account)
+        val customer = account.optString("customer_id")
+        check(customer.isNotBlank()) { L10n.tr(R.string.t_the_debrid_service_returned_an_unreadable, "The debrid service returned an unreadable response.") }
+        return customer to key
+    }
+
+    /** The account's transfers by id: true ready, false still coming in, null failed. */
+    fun premiumizeTransfers(): Map<String, Boolean?> = premiumizeList(credential("premiumize")).associate { it.optString("id") to
+        when (it.optString("status")) { "finished", "seeding" -> true; in PM_FAILED -> null; else -> false } }
+
+    private fun premiumizeList(key: String): List<JSONObject> {
+        val response = json(transport.get(premiumizeUrl("transfer/list", key), emptyMap()))
+        premiumizeOk(response)
+        val list = response.optJSONArray("transfers") ?: return emptyList()
+        return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+    }
+
+    /** Gives Premiumize an NZB file to fetch; returns its transfer id. */
+    fun premiumizeAddNzb(nzb: ByteArray, name: String): String {
+        require(nzb.isNotEmpty() && nzb.size <= 24 * 1024 * 1024) { "Invalid NZB." }
+        val added = json(transport.upload(premiumizeUrl("transfer/create", credential("premiumize")), emptyMap(), "file", "${name.take(150)}.nzb", nzb))
+        val id = added.optString("id")
+        if (added.optString("status") != "success" || id.isBlank())
+            throw ApiException(0, "Premiumize: " + added.optString("message").ifBlank { L10n.tr(R.string.tc_premiumize_couldnt_get_this_release_choose_another_link, "Premiumize couldn't get this release. Choose another link.") }.take(160))
+        return id
+    }
+
+    /** Waits up to [waitMs] for an NZB's transfer [id], telling [waiting] how far it is; then the files it brought. */
+    fun premiumizeNzbFiles(id: String, waitMs: Long, waiting: (String, Int) -> Unit): List<DebridFile> {
+        val key = credential("premiumize"); val started = now(); var missed = 0; var polls = 0
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("cancelled")
+            // One lost answer, or a transfer that isn't listed yet, isn't the end of it.
+            val seen = try { premiumizeList(key).firstOrNull { it.optString("id") == id } }
+                catch (error: ApiException) { if (error.code == 401 || error.code == 403 || missed >= 4) throw error; null }
+            if (seen == null) {
+                if (++missed > 4) throw ApiException(404, L10n.tr(R.string.tc_premiumize_couldnt_get_this_release_choose_another_link, "Premiumize couldn't get this release. Choose another link."))
+                pause(2_000); continue
+            }
+            missed = 0
+            val message = seen.optString("message")
+            when (seen.optString("status")) {
+                "finished", "seeding" -> return premiumizeFiles(seen)
+                in PM_FAILED -> throw ApiException(0, L10n.tr(R.string.tc_premiumize_couldnt_get_this_release_choose_another_link, "Premiumize couldn't get this release. Choose another link.") +
+                    if (seen.isNull("message") || message.isBlank()) "" else " (${message.take(120)})")
+            }
+            val percent = ((seen.optDouble("progress", 0.0).takeIf { it.isFinite() } ?: 0.0) * 100).toInt().coerceIn(0, 100)
+            when {
+                PM_MOVING.containsMatchIn(message) -> waiting(L10n.tr(R.string.tc_moving_to_cloud_x, "%1\$s has it and is moving it to your cloud…", "Premiumize"), 100)
+                percent > 0 -> waiting(L10n.tr(R.string.tc_x_is_fetching, "%1\$s is fetching this release · %2\$s%%", "Premiumize", percent), percent)
+                else -> waiting(L10n.tr(R.string.tc_waiting_for_x, "Waiting for %1\$s…", "Premiumize"), -1)
+            }
+            if ((now() - started) / 1_000_000 > waitMs) throw ApiException(0, L10n.tr(R.string.tc_premiumize_is_still_getting_this_release_play_it,
+                "Premiumize is still getting this release. Play it with Premiumize again later and it carries on from there."))
+            pause(if (++polls < 10) 2_000 else 5_000)
+        }
+    }
+
+    /** The files of a finished transfer: a folder (with folders in it), or one file on its own. */
+    private fun premiumizeFiles(transfer: JSONObject): List<DebridFile> {
+        fun id(name: String) = if (transfer.isNull(name)) "" else transfer.optString(name)
+        val found = ArrayList<PremiumizeItem>()
+        fun read(folder: String, depth: Int) { premiumizeFolder(folder).forEach { if (!it.folder) found += it else if (depth < 3 && found.size < 500) read(it.id, depth + 1) } }
+        // A single file lies loose in the top folder (folder_id is empty then, or that folder): only that file is this transfer's.
+        val file = id("file_id")
+        if (file.isNotBlank()) {
+            val item = json(transport.get(premiumizeUrl("item/details?id=${Net.encode(file)}", credential("premiumize")), emptyMap()))
+            if (isHttps(item.optString("link"))) found += PremiumizeItem(file, item.optString("name"), false, item.optLong("size"), item.optString("link"))
+        } else if (id("folder_id").isNotBlank()) read(id("folder_id"), 0)
+        return found.mapIndexed { index, item -> DebridFile(index.toLong(), item.name, item.size, item.link) }
+    }
+
     private fun premiumize(key: String, hash: String): List<DebridFile>? {
         val response = json(transport.form("POST", premiumizeUrl("transfer/directdl", key), emptyMap(), listOf("src" to magnet(hash))))
+        // Only "service_unsupported" means not cached. It answers 200 to a refused key or a used-up limit too: say so.
+        if (response.optString("status") == "error" && response.optString("code") !in setOf("", "service_unsupported"))
+            throw ApiException(if (response.optString("code") == "authentication_failed") 401 else 0, "Premiumize: " + response.optString("message").ifBlank { response.optString("code") }.take(160))
         if (response.optString("status") != "success") return null
         val content = response.optJSONArray("content") ?: return null
         return (0 until content.length()).mapNotNull { content.optJSONObject(it) }.mapIndexed { index, file ->
@@ -307,9 +391,9 @@ class LinkDebrids internal constructor(
         return if (!ready) null else files.mapIndexed { index, file -> DebridFile(index.toLong(), file.optString("name"), file.optLong("size"), file.optString("downloadUrl")) }
     }
 
-    /** One look at a download: [ready] when it can play; [peers] null when the service doesn't say. */
+    /** One look at a download: [ready] when it can play; [peers] null when the service doesn't say; [line] replaces the text. */
     private class Look(val ready: PreparedSource.Links? = null, val percent: Int = -1, val moving: Boolean = false,
-                       val peers: Int? = null, val refused: Boolean = false)
+                       val peers: Int? = null, val refused: Boolean = false, val line: String? = null)
 
     /**
      * Downloads [source] on [service] (one of [WAITS]) and waits for it, for as long as it moves, telling [waiting] how
@@ -350,6 +434,7 @@ class LinkDebrids internal constructor(
                     percent = seen.percent.coerceAtMost(100); movedAt = now()
                     if (percent > 0) line = L10n.tr(R.string.tc_x_is_fetching, "%1\$s is fetching this release · %2\$s%%", name, percent)
                 }
+                seen.line?.let { line = it }
                 // A big file on a slow connection can take longer than the limit for one percent: its speed counts too.
                 if (seen.moving) movedAt = now()
                 if (seen.moving || seen.peers != 0) peersAt = now()
@@ -392,7 +477,7 @@ class LinkDebrids internal constructor(
                 .firstOrNull { it.optString("hash").equals(hash, true) && it.optString("status") !in RD_FAILED }?.optString("id")
         } catch (_: org.json.JSONException) { null } catch (error: ApiException) { if (error.code in setOf(401, 403, 429)) throw error; null }
         val id = listed?.takeIf(TORRENT_ID::matches)
-            ?: json(transport.form("POST", "$REAL_DEBRID/torrents/addMagnet", auth, listOf("magnet" to magnet(hash)))).optString("id")
+            ?: json(transport.form("POST", "$REAL_DEBRID/torrents/addMagnet", auth, listOf("magnet" to Magnets.download(hash, source.trackers)))).optString("id")
         check(TORRENT_ID.matches(id)) { L10n.tr(R.string.t_real_debrid_did_not_accept_this, "Real-Debrid did not accept this link.") }
         var started = false; var wantedIds = emptySet<Long>()
         try {
@@ -452,7 +537,7 @@ class LinkDebrids internal constructor(
 
     /** Adds the torrent to AllDebrid for good (a later cache check leaves it alone) and answers its id. */
     private fun allDebridKeep(key: String, hash: String): Long {
-        val magnet = allDebridData(transport.form("POST", "$ALL_DEBRID/v4/magnet/upload?agent=$AGENT", bearer(key), listOf("magnets[]" to hash)))
+        val magnet = allDebridData(transport.form("POST", "$ALL_DEBRID/v4/magnet/upload?agent=$AGENT", bearer(key), listOf("magnets[]" to Magnets.download(hash))))
             .optJSONArray("magnets")?.optJSONObject(0)
         check(magnet != null && !magnet.has("error")) {
             magnet?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let { "AllDebrid: $it" }
@@ -469,7 +554,7 @@ class LinkDebrids internal constructor(
     }
 
     private fun premiumizeDownload(key: String, hash: String, source: SourceItem, identity: PlaybackIdentity, waiting: (String, Int) -> Unit): PreparedSource.Links {
-        val added = json(transport.form("POST", premiumizeUrl("transfer/create", key), emptyMap(), listOf("src" to magnet(hash))))
+        val added = json(transport.form("POST", premiumizeUrl("transfer/create", key), emptyMap(), listOf("src" to Magnets.download(hash, source.trackers))))
         val id = added.optString("id")
         fun transfer(): JSONObject? {
             val list = json(transport.get(premiumizeUrl("transfer/list", key), emptyMap())).optJSONArray("transfers") ?: return null
@@ -486,11 +571,13 @@ class LinkDebrids internal constructor(
             transfer()?.let { seen ->
                 when (seen.optString("status")) {
                     "finished", "seeding" -> Look(premiumize(key, hash)?.let { links("premiumize", key, it, source, identity) })
-                    "error", "timeout", "banned", "deleted" -> failed("premiumize")
-                    // Progress is a fraction; any change of it is movement.
+                    in PM_FAILED -> failed("premiumize")
+                    // Progress is a fraction; any change of it is movement. Downloaded, it starts again at 0 for the
+                    // move to the cloud ("Moving to cloud", "Uploading file 1 of 1", "File 1 of 1: … uploaded").
                     else -> { val at = seen.optDouble("progress", 0.0).takeIf { it.isFinite() } ?: 0.0
                         val moved = at > before && at > 0; before = at
-                        Look(null, (at * 100).toInt(), moved) }
+                        Look(null, (at * 100).toInt(), moved, line = if (PM_MOVING.containsMatchIn(seen.optString("message")))
+                            L10n.tr(R.string.tc_moving_to_cloud_x, "%1\$s has it and is moving it to your cloud…", "Premiumize") else null) }
                 }
             }
         }
@@ -592,7 +679,7 @@ class LinkDebrids internal constructor(
         when (service) {
             "realdebrid" -> {
                 val auth = bearer(credential(service))
-                val id = json(transport.form("POST", "$REAL_DEBRID/torrents/addMagnet", auth, listOf("magnet" to magnet(value)))).optString("id")
+                val id = json(transport.form("POST", "$REAL_DEBRID/torrents/addMagnet", auth, listOf("magnet" to Magnets.download(value)))).optString("id")
                 check(TORRENT_ID.matches(id)) { refused(null) }
                 // Real-Debrid starts once the files are chosen, which it allows after it has read the torrent.
                 val info = waitFor(KEEP_WAIT_MS) { json(transport.get("$REAL_DEBRID/torrents/info/$id", auth)).takeIf { it.optString("status") != "magnet_conversion" } }
@@ -602,13 +689,13 @@ class LinkDebrids internal constructor(
             }
             "alldebrid" -> allDebridKeep(credential(service), value)
             "premiumize" -> {
-                val response = json(transport.form("POST", premiumizeUrl("transfer/create", credential(service)), emptyMap(), listOf("src" to magnet(value))))
+                val response = json(transport.form("POST", premiumizeUrl("transfer/create", credential(service)), emptyMap(), listOf("src" to Magnets.download(value))))
                 check(response.optString("status") == "success") { refused(response.optString("message")) }
             }
             "debridlink" -> debridLinkKeep(value)
             "deepbrid" -> deepbridKeep(value)
             // Torrin answers with the job: ready at once when it already had it, else downloading.
-            "torrin" -> json(transport.json("POST", "$TORRIN/api/jobs", bearer(credential(service)), JSONObject().put("magnet", magnet(value))))
+            "torrin" -> json(transport.json("POST", "$TORRIN/api/jobs", bearer(credential(service)), JSONObject().put("magnet", Magnets.download(value))))
             else -> error(L10n.tr(R.string.t_unknown_debrid_service, "Unknown debrid service."))
         }
     }
@@ -620,7 +707,7 @@ class LinkDebrids internal constructor(
     fun deepbridKeep(hash: String) {
         val value = hash.lowercase(Locale.ROOT)
         require(HASH.matches(value)) { "This source has no valid torrent hash." }
-        val added = json(transport.form("POST", "$DEEPBRID/torrents/add", bearer(credential("deepbrid")), listOf("magnet" to magnet(value))))
+        val added = json(transport.form("POST", "$DEEPBRID/torrents/add", bearer(credential("deepbrid")), listOf("magnet" to Magnets.download(value))))
         check(deepbridOk(added)) {
             added.optString("message").takeIf { it.isNotBlank() && it != "OK" }?.let { "Deepbrid: $it" }
                 ?: L10n.tr(R.string.t_deepbrid_did_not_take_this_torrent, "Deepbrid did not take this torrent.")
@@ -641,7 +728,7 @@ class LinkDebrids internal constructor(
             throw IllegalStateException(L10n.tr(R.string.tz_torrent_file_gone, "This link's .torrent is no longer on this device. Search again and pick it once more."))
         // A public torrent goes by its magnet; one the seedbox already holds is answered as it is, downloading or ready.
         val added = json(if (file != null) transport.upload("$DEBRID_LINK/seedbox/add", auth, "file", "$value.torrent", file)
-            else transport.json("POST", "$DEBRID_LINK/seedbox/add", auth, JSONObject().put("url", magnet(value)).put("async", true)))
+            else transport.json("POST", "$DEBRID_LINK/seedbox/add", auth, JSONObject().put("url", Magnets.download(value)).put("async", true)))
         check(added.optBoolean("success")) {
             added.optString("error").takeIf { it.isNotBlank() }?.let { "Debrid-Link: $it" }
                 ?: L10n.tr(R.string.tz_debridlink_refused, "Debrid-Link did not take this torrent.")
@@ -693,6 +780,8 @@ class LinkDebrids internal constructor(
     }
 
     companion object {
+        private val PM_FAILED = setOf("error", "timeout", "banned", "deleted")
+        private val PM_MOVING = Regex("(?i)^moving to cloud|^uploading file|\\buploaded\\s*$")
         /** Debrid-Link's answer (HTTP 422) to the bare hash of a torrent it doesn't have cached. */
         private const val NOT_CACHED = "notAddTorrent"
         /** A download that hasn't moved for this long isn't waited for any more. */

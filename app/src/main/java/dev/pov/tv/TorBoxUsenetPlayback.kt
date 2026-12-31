@@ -30,6 +30,9 @@ internal object TorBoxUsenetPlayback {
     /** Usenet links play through Offcloud (chosen, or connected without any news provider). */
     @Volatile var offcloud = false
         private set
+    /** Usenet links play through Premiumize (chosen in Settings), which fetches every release first. */
+    @Volatile var premiumize = false
+        private set
     private val cached = ConcurrentHashMap.newKeySet<String>()
 
     fun refresh(store: SecureStore, connected: List<String>) {
@@ -37,6 +40,7 @@ internal object TorBoxUsenetPlayback {
         offcloud = route == dev.pov.tv.data.UsenetRoute.OFFCLOUD
         active = route == dev.pov.tv.data.UsenetRoute.TORBOX && "torbox" in connected
         deepbrid = route == dev.pov.tv.data.UsenetRoute.DEEPBRID && "deepbrid" in connected
+        premiumize = route == dev.pov.tv.data.UsenetRoute.PREMIUMIZE
     }
 
     /**
@@ -75,6 +79,55 @@ internal object TorBoxUsenetPlayback {
         ready += address
         return playable.first { it.id == file.id }.url
     }
+    /** Premiumize Usenet: the NZB file is uploaded and the biggest video plays once Premiumize has fetched it. */
+    fun preparePremiumize(address: String, name: String, store: SecureStore, cache: File?, progress: (String) -> Unit, fetching: (String, Int) -> Unit): String {
+        val links = dev.pov.tv.data.LinkDebrids(store)
+        val id = premiumizeAdd(address, name, store, links, cache, progress)
+        val files = try { links.premiumizeNzbFiles(id, WAIT_MS, fetching) }
+            // Gone or failed: the next try sends it again.
+            catch (error: ApiException) { if (error.code == 404) forgetJob(address, store, PM_JOBS); throw error }
+        dev.pov.tv.data.Newznab.log("Premiumize NZB: ${files.size} files (${files.map { it.name.substringAfterLast('.', "").take(5) }.distinct().take(8)})")
+        val playable = files.filterNot { NOT_VIDEO.containsMatchIn(it.name) }
+        val file = TorBoxUsenet.pickFile(playable.map { dev.pov.tv.data.CloudFile(it.id, it.name, it.size) }, UsenetLinks.episode(address))
+            ?: throw ApiException(0, L10n.tr(R.string.tc_premiumize_found_no_playable_video_in_this_release, "Premiumize found no playable video in this release. Choose another link."))
+        readyPremiumize += address
+        return playable.first { it.id == file.id }.link
+    }
+
+    /** The transfer of this release: the one sent before while it is still there, else the NZB is fetched and sent. */
+    private fun premiumizeAdd(address: String, name: String, store: SecureStore, links: dev.pov.tv.data.LinkDebrids, cache: File?, progress: (String) -> Unit): String {
+        jobs(store, PM_JOBS).optString(linkKey(address)).takeIf { it.isNotBlank() }?.let { known -> if (links.premiumizeTransfers()[known] != null) return known }
+        progress(L10n.tr(R.string.t_getting_the_nzb, "Getting the NZB…"))
+        val nzb = UsenetPlayback.nzbFor(address, store, cache)
+        progress(L10n.tr(R.string.tc_sending_the_nzb_to_premiumize, "Sending the NZB to Premiumize…"))
+        return links.premiumizeAddNzb(nzb.toByteArray(Charsets.UTF_8), name).also { rememberJob(address, it, store, PM_JOBS) }
+    }
+
+    /** Hold OK → "Download on Premiumize": fetched there while the viewer goes on. */
+    fun keepOnPremiumize(address: String, name: String, store: SecureStore, cache: File?) {
+        premiumizeAdd(address, name, store, dev.pov.tv.data.LinkDebrids(store), cache) {}
+    }
+
+    /** Links whose release Nabrio sent to Premiumize before and that is ready there. */
+    private val readyPremiumize = ConcurrentHashMap.newKeySet<String>()
+    fun inPremiumize(address: String) = address in readyPremiumize
+
+    /** Asks Premiumize once about all links sent before (it can't say whether it could get any other release). */
+    fun checkPremiumize(addresses: List<String>, store: SecureStore) {
+        if ("premiumize" !in dev.pov.tv.data.DebridServices.connected(store)) { readyPremiumize.clear(); return }
+        val jobs = jobs(store, PM_JOBS)
+        if (jobs.length() == 0) return
+        val asked = addresses.filter(UsenetLinks::isNzb).distinct().mapNotNull { address -> jobs.optString(linkKey(address)).takeIf { it.isNotBlank() }?.let { address to it } }
+        if (asked.isEmpty()) return
+        // Never longer than this: the link list waits for it to finish. No answer in time changes nothing.
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "premiumize-check").apply { isDaemon = true } }
+        try {
+            val there = pool.submit(java.util.concurrent.Callable { dev.pov.tv.data.LinkDebrids(store).premiumizeTransfers() }).get(CHECK_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            asked.forEach { (address, id) -> if (there[id] == true) readyPremiumize += address else readyPremiumize -= address }
+        } finally { pool.shutdownNow() }
+    }
+    private const val PM_JOBS = "premiumize.usenet.jobs"
+
     private val NOT_VIDEO = Regex("(?i)\\.(rar|r\\d{2,3}|7z|zip|\\d{3}|par2|nfo|nzb|sfv|srr|srt|sub|idx|txt|jpe?g|png|exe|url)$")
     fun isCached(address: String) = active && address in cached
     /** TorBox is known to have it, whichever way Usenet links play. */
@@ -233,13 +286,16 @@ internal object TorBoxUsenetPlayback {
         }
     }
 
-    private fun rememberJob(address: String, id: Long, store: SecureStore) = synchronized(JOBS) {
-        val all = jobs(store); val key = linkKey(address)
+    private fun forgetJob(address: String, store: SecureStore, list: String) = synchronized(JOBS) {
+        store.put(list, jobs(store, list).apply { remove(linkKey(address)) }.toString()) }
+
+    private fun rememberJob(address: String, id: Any, store: SecureStore, list: String = JOBS) = synchronized(JOBS) {
+        val all = jobs(store, list); val key = linkKey(address)
         all.remove(key); all.put(key, id)
         while (all.length() > MAX_JOBS) all.remove(all.keys().next())
-        store.put(JOBS, all.toString())
+        store.put(list, all.toString())
     }
-    private fun jobs(store: SecureStore) = runCatching { org.json.JSONObject(store.get(JOBS)) }.getOrDefault(org.json.JSONObject())
+    private fun jobs(store: SecureStore, list: String = JOBS) = runCatching { org.json.JSONObject(store.get(list)) }.getOrDefault(org.json.JSONObject())
     private const val JOBS = "torbox.usenet.jobs"
     private const val MAX_JOBS = 100
 

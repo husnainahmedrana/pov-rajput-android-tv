@@ -48,8 +48,11 @@ class BackdropNavigationTest {
 
     @Test fun postersComeInTheCardsSizeWhateverSizeTheListNames() {
         val thumbnail = activity.javaClass.getDeclaredMethod("thumbnail", String::class.java, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
-        set("posterQuality", "")
         fun small(size: String, wide: Boolean = false) = thumbnail.invoke(activity, "https://image.tmdb.org/t/p/$size/a.jpg", wide)
+        // Nothing chosen: Fast.
+        assertEquals("https://image.tmdb.org/t/p/w185/a.jpg", small("w500"))
+        assertEquals("https://image.tmdb.org/t/p/w300/a.jpg", small("original", wide = true))
+        set("posterQuality", "")
         for (size in listOf("w600_and_h900_bestv2", "w500", "original", "w342")) assertEquals("https://image.tmdb.org/t/p/w342/a.jpg", small(size))
         assertEquals("https://image.tmdb.org/t/p/w185/a.jpg", small("w185"))
         assertEquals("https://image.tmdb.org/t/p/h632/a.jpg", small("h632"))

@@ -138,6 +138,8 @@ internal object SourceBadges {
             UsenetLinks.isNzb(source.directUrl) && TorBoxUsenetPlayback.deepbrid -> SourceBadge("DEEPBRID USENET", SourceBadgeTone.USENET)
             UsenetLinks.isNzb(source.directUrl) && TorBoxUsenetPlayback.offcloud && TorBoxUsenetPlayback.inOffcloud(source.directUrl) ->
                 SourceBadge("CACHED · OFFCLOUD USENET", SourceBadgeTone.CACHED)
+            UsenetLinks.isNzb(source.directUrl) && TorBoxUsenetPlayback.premiumize && TorBoxUsenetPlayback.inPremiumize(source.directUrl) ->
+                SourceBadge("CACHED · PREMIUMIZE USENET", SourceBadgeTone.CACHED)
             UsenetLinks.isNzb(source.directUrl) -> SourceBadge("USENET", SourceBadgeTone.USENET)
             // A link from one of the viewer's IPTV sources (a channel, or an IPTV film or episode).
             source.directUrl.isNotEmpty() && (source.providerId.startsWith("iptv-") || dev.pov.tv.data.Iptv.isIptvLink(source.directUrl)) ->
@@ -159,6 +161,7 @@ internal object SourceBadges {
     fun cachedOn(source: SourceItem): List<String> =
         // The viewer's own indexer links: the news provider they stream from, then the indexer.
         if (UsenetLinks.isNzb(source.directUrl)) listOfNotNull("offcloud".takeIf { TorBoxUsenetPlayback.offcloud && TorBoxUsenetPlayback.inOffcloud(source.directUrl) },
+            "premiumize".takeIf { TorBoxUsenetPlayback.premiumize && TorBoxUsenetPlayback.inPremiumize(source.directUrl) },
             "torbox".takeIf { TorBoxUsenetPlayback.isCached(source.directUrl) }, source.newsProvider.ifBlank { null },
             source.aggregator.ifBlank { null } ?: AddonBadges.indexer(source.indexer), AddonBadges.indexer(source.tracker)).distinct()
         else if (source.directUrl.isNotEmpty()) {

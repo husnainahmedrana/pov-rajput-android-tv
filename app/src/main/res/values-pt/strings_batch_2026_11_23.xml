@@ -43,8 +43,8 @@
     <string name="pq_fast">Rápida</string>
     <string name="pq_sharp">Nítida</string>
     <string name="pq_standard">Padrão</string>
-    <string name="pq_fast_detail">Rápida · imagens mais pequenas, carregam mais depressa</string>
-    <string name="pq_standard_detail">Padrão · equilibrada (predefinida)</string>
+    <string name="pq_fast_detail">Rápida · imagens mais pequenas, carregam mais depressa (predefinida)</string>
+    <string name="pq_standard_detail">Padrão · equilibrada</string>
     <string name="pq_sharp_detail">Nítida · imagens maiores, carregam mais devagar</string>
     <string name="pq_title">Qualidade dos posters</string>
     <string name="pq_row_detail">Imagens mais pequenas carregam mais depressa em ligações lentas</string>

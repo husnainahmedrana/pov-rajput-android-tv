@@ -43,8 +43,8 @@
     <string name="pq_fast">Snel</string>
     <string name="pq_sharp">Scherp</string>
     <string name="pq_standard">Standaard</string>
-    <string name="pq_fast_detail">Snel · kleinere afbeeldingen, laden het snelst</string>
-    <string name="pq_standard_detail">Standaard · gebalanceerd (standaard)</string>
+    <string name="pq_fast_detail">Snel · kleinere afbeeldingen, laden het snelst (standaard)</string>
+    <string name="pq_standard_detail">Standaard · gebalanceerd</string>
     <string name="pq_sharp_detail">Scherp · grotere afbeeldingen, laden trager</string>
     <string name="pq_title">Posterkwaliteit</string>
     <string name="pq_row_detail">Kleinere afbeeldingen laden sneller bij een trage verbinding</string>

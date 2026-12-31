@@ -43,8 +43,8 @@
     <string name="pq_fast">Schnell</string>
     <string name="pq_sharp">Scharf</string>
     <string name="pq_standard">Standard</string>
-    <string name="pq_fast_detail">Schnell · kleinere Bilder, laden am schnellsten</string>
-    <string name="pq_standard_detail">Standard · ausgewogen (Standard)</string>
+    <string name="pq_fast_detail">Schnell · kleinere Bilder, laden am schnellsten (Standard)</string>
+    <string name="pq_standard_detail">Standard · ausgewogen</string>
     <string name="pq_sharp_detail">Scharf · größere Bilder, laden langsamer</string>
     <string name="pq_title">Posterqualität</string>
     <string name="pq_row_detail">Kleinere Bilder laden bei langsamer Verbindung schneller</string>

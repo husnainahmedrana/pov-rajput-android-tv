@@ -43,8 +43,8 @@
     <string name="pq_fast">Rápida</string>
     <string name="pq_sharp">Nítida</string>
     <string name="pq_standard">Estándar</string>
-    <string name="pq_fast_detail">Rápida · imágenes más pequeñas, cargan antes</string>
-    <string name="pq_standard_detail">Estándar · equilibrada (predeterminada)</string>
+    <string name="pq_fast_detail">Rápida · imágenes más pequeñas, cargan antes (predeterminada)</string>
+    <string name="pq_standard_detail">Estándar · equilibrada</string>
     <string name="pq_sharp_detail">Nítida · imágenes más grandes, cargan más lento</string>
     <string name="pq_title">Calidad de pósteres</string>
     <string name="pq_row_detail">Las imágenes pequeñas cargan antes con conexiones lentas</string>

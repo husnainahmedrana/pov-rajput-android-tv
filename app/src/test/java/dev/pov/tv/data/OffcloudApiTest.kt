@@ -59,7 +59,8 @@ class OffcloudApiTest {
         val prepared = h.api.prepare(source, movie)
         assertEquals("Movie.mkv", prepared.files.single().name)
         assertEquals("https://files.example/Movie.mkv", prepared.files.single().url)
-        assertEquals("magnet:?xt=urn:btih:$hash", h.fields[h.calls.indexOf("POST cloud")]!!.getString("url"))
+        val url = h.fields[h.calls.indexOf("POST cloud")]!!.getString("url")
+        assertTrue(url, url.startsWith("magnet:?xt=urn:btih:$hash&tr=udp%3A%2F%2F"))
         assertEquals("transfer1", h.account.saved.getString(hash))
         assertTrue(h.api.owns(prepared))
     }

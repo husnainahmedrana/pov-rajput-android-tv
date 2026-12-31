@@ -141,7 +141,7 @@ internal object PlaybackSpeed : TransferListener {
         "usenetexpress" to "UE", "giganews" to "GN", "tweaknews" to "TN", "newsgroupninja" to "NN", "newsdemon" to "ND",
         "usenetserver" to "US", "pureusenet" to "PU", "viper" to "VP", "vipernews" to "VP", "thundernews" to "TH", "supernews" to "SN", "cheapnews" to "CN",
         "newsgroupdirect" to "NG", "sunnyusenet" to "SU", "xsnews" to "XS", "astraweb" to "AW", "fastusenet" to "FA", "usenetnow" to "UN",
-        "usenetprime" to "UP", "easyusenet" to "EU", "bulknews" to "BN", "xlned" to "XL", "123usenet" to "123", "hitnews" to "HN")
+        "usenetprime" to "UP", "easyusenet" to "EU", "bulknews" to "BN", "xlned" to "XL", "123usenet" to "123", "hitnews" to "HN", "premiumize" to "PM")
 
     /**
      * A news provider's short name for the speed line: the usual one for known providers ("Newshosting" → "NH"), else

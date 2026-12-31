@@ -43,8 +43,8 @@
     <string name="pq_fast">Veloce</string>
     <string name="pq_sharp">Nitida</string>
     <string name="pq_standard">Standard</string>
-    <string name="pq_fast_detail">Veloce · immagini più piccole, caricano prima</string>
-    <string name="pq_standard_detail">Standard · bilanciata (predefinita)</string>
+    <string name="pq_fast_detail">Veloce · immagini più piccole, caricano prima (predefinita)</string>
+    <string name="pq_standard_detail">Standard · bilanciata</string>
     <string name="pq_sharp_detail">Nitida · immagini più grandi, caricano più lentamente</string>
     <string name="pq_title">Qualità poster</string>
     <string name="pq_row_detail">Le immagini più piccole caricano prima con connessioni lente</string>

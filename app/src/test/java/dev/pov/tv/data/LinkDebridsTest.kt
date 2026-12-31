@@ -183,6 +183,76 @@ class LinkDebridsTest {
         assertTrue(uncached.calls.any { it.startsWith("GET https://api.alldebrid.com/v4/magnet/delete") && it.endsWith("id=8") })
     }
 
+    @Test fun `premiumize tells a refused key apart from a torrent it does not have cached`() {
+        val url = "POST https://www.premiumize.me/api/transfer/directdl"
+        assertNull(api(Fake(mapOf(url to """{"status":"error","message":"Unsupported link for direct download.","code":"service_unsupported"}"""))).prepare("premiumize", source, movie))
+        val refused = assertThrows(ApiException::class.java) {
+            api(Fake(mapOf(url to """{"status":"error","message":"Not logged in.","code":"authentication_failed"}"""))).prepare("premiumize", source, movie) }
+        assertEquals(401, refused.code)
+    }
+
+    @Test fun `premiumize download shows its progress, then the move to the cloud, then plays`() {
+        val states = listOf(""""status":"running","progress":0.47,"message":"16 MB/s from 31 peers"""", """"status":"running","progress":1,"message":"Moving to cloud"""",
+            """"status":"running","progress":0.53,"message":"File 1 of  1: 374.13 MB of 703.29 MB uploaded  """", """"status":"finished","progress":null,"message":null""")
+        var look = 0
+        val fake = object : LinkTransport by Fake(emptyMap()) {
+            override fun get(url: String, headers: Map<String, String>) = """{"status":"success","transfers":[{"id":"t1",${states[look++]}}]}"""
+            override fun form(method: String, url: String, headers: Map<String, String>, fields: List<Pair<String, String>>) =
+                if ("transfer/create" in url) """{"status":"success","id":"t1"}"""
+                else """{"status":"success","content":[{"path":"Movie/Movie.2024.1080p.mkv","size":4000000000,"link":"https://cdn.example/m.mkv"}]}"""
+        }
+        val lines = mutableListOf<String>()
+        val ready = LinkDebrids({ "key-12345678" }, { _, _ -> }, fake, now = { 0L }, pause = {}).download("premiumize", source, movie) { line, percent -> lines += "$percent $line" }
+        assertEquals(1, ready.files.size)
+        assertTrue(lines.any { it.startsWith("47 ") && "47%" in it })
+        assertTrue(lines.last(), "moving it to your cloud" in lines.last())
+    }
+
+    @Test fun `premiumize news login is the customer id and the key, and follows a new key`() {
+        val fake = Fake(mapOf("GET https://www.premiumize.me/api/account/info" to """{"status":"success","customer_id":"123456789"}"""))
+        assertEquals("123456789" to "key-12345678", api(fake).premiumizeNewsLogin())
+        val made = NewsProviders.withPremiumize(emptyList(), "123456789", "old-key")
+        assertEquals(listOf("usenet.premiumize.me"), made.map { it.host })
+        assertEquals(1, NewsProviders.withPremiumize(made, "123456789", "old-key").size)
+        assertEquals("new-key", NewsProviders.withNewPremiumizeKey(made, "old-key", "new-key")!!.single().password)
+        assertNull(NewsProviders.withNewPremiumizeKey(made, "other", "new-key"))
+        assertNull(NewsProviders.withNewPremiumizeKey(made, "old-key", ""))
+    }
+
+    private fun premiumizeNzb(vararg transfers: String) = object : LinkTransport by Fake(emptyMap()) {
+        var look = 0; val sent = mutableListOf<String>()
+        override fun upload(url: String, headers: Map<String, String>, field: String, fileName: String, bytes: ByteArray): String {
+            sent += "$field $fileName"; return """{"status":"success","id":"n1","type":"nzb"}""" }
+        override fun get(url: String, headers: Map<String, String>) = when {
+            "transfer/list" in url -> """{"status":"success","transfers":[{"id":"n1",${transfers[look++.coerceAtMost(transfers.size - 1)]}}]}"""
+            "id=sub" in url -> """{"status":"success","content":[{"id":"f1","name":"Movie.2024.1080p.mkv","type":"file","size":4000000000,"link":"https://cdn.example/m.mkv"}]}"""
+            "id=top" in url -> """{"status":"success","content":[{"id":"sub","name":"Movie","type":"folder"},{"id":"f2","name":"a.nfo","type":"file","size":10,"link":"https://cdn.example/a.nfo"}]}"""
+            "item/details" in url -> """{"id":"f9","name":"Single.mkv","size":5,"link":"https://cdn.example/s.mkv"}"""
+            else -> error(url)
+        }
+    }
+    private fun nzbApi(fake: LinkTransport) = LinkDebrids({ "key-12345678" }, { _, _ -> }, fake, now = { 0L }, pause = {})
+
+    @Test fun `premiumize fetches an nzb and gives the files in its folders`() {
+        val fake = premiumizeNzb(""""status":"running","progress":0,"message":"Grabbing..."""", """"status":"running","progress":0.25,"message":"25% of 4 GB"""",
+            """"status":"running","progress":0,"message":"Uploading file 1 of 1: ( 0 B of 32 KB total)"""", """"status":"finished","progress":null,"message":null,"folder_id":"top","file_id":null""")
+        val lines = mutableListOf<String>()
+        assertEquals("n1", nzbApi(fake).premiumizeAddNzb("<nzb/>".toByteArray(), "Movie"))
+        assertEquals(listOf("file Movie.nzb"), fake.sent)
+        val files = nzbApi(fake).premiumizeNzbFiles("n1", 60_000) { line, percent -> lines += "$percent $line" }
+        assertEquals(setOf("Movie.2024.1080p.mkv", "a.nfo"), files.map { it.name }.toSet())
+        assertTrue(lines[1].startsWith("25 ")); assertTrue("cloud" in lines[2])
+    }
+
+    @Test fun `premiumize nzb that came as one file, failed, or was removed`() {
+        val single = premiumizeNzb(""""status":"finished","folder_id":null,"file_id":"f9"""")
+        assertEquals("https://cdn.example/s.mkv", nzbApi(single).premiumizeNzbFiles("n1", 60_000) { _, _ -> }.single().link)
+        val failed = premiumizeNzb(""""status":"error","message":"Missing articles"""")
+        assertTrue("Missing articles" in assertThrows(ApiException::class.java) { nzbApi(failed).premiumizeNzbFiles("n1", 60_000) { _, _ -> } }.message!!)
+        assertEquals(mapOf("n1" to null), nzbApi(failed).premiumizeTransfers())
+        assertEquals(404, assertThrows(ApiException::class.java) { nzbApi(single).premiumizeNzbFiles("other", 60_000) { _, _ -> } }.code)
+    }
+
     @Test fun `premiumize answers the cache up front`() {
         val other = "b".repeat(40)
         val fake = Fake(mapOf("GET https://www.premiumize.me/api/cache/check" to """{"status":"success","response":[false,true]}"""))

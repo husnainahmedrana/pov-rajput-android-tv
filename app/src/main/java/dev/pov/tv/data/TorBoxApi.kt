@@ -450,7 +450,7 @@ class TorBoxApi internal constructor(
         val response = if (file != null) upload("$BASE/torrents/createtorrent", mapOf("seed" to "2", "allow_zip" to "false"),
             authorization(), mapOf("file" to ("${value.lowercase()}.torrent" to file)))
         else multipart("$BASE/torrents/createtorrent", mapOf(
-            "magnet" to "magnet:?xt=urn:btih:$value", "seed" to "3", "allow_zip" to "false"
+            "magnet" to Magnets.download(value), "seed" to "3", "allow_zip" to "false"
         ), authorization())
         val data = objectData(unwrap(response))
         return data.optLong("torrent_id", -1).takeIf { it >= 0 }

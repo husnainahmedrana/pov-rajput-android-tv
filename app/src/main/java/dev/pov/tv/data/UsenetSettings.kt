@@ -91,6 +91,23 @@ class NewsProviders(private val get: (String) -> String, private val put: (Strin
             if (old.isBlank() || old == new || providers.none { it.host == TORBOX_BETA.host && it.password == old }) null
             else providers.map { if (it.host == TORBOX_BETA.host && it.password == old) it.copy(password = new) else it }
 
+        /** Premiumize's news server, part of its premium: the customer ID and the API key sign in. It took 25 connections at once (2026-12-31). */
+        val PREMIUMIZE = Preset("Premiumize", "usenet.premiumize.me", 25)
+
+        /** [providers] with Premiumize's login added, or replaced where that server is already there. */
+        fun withPremiumize(providers: List<NewsProvider>, customer: String, key: String): List<NewsProvider> =
+            if (providers.any { it.host == PREMIUMIZE.host }) providers.map { if (it.host == PREMIUMIZE.host) it.copy(user = customer, password = key, enabled = true) else it }
+            else providers + create("Premiumize", PREMIUMIZE.host, PREMIUMIZE.port, true, customer, key, DEFAULT_CONNECTIONS, false)
+
+        /** Its password is the API key: [providers] with a replaced key, or null when none used the old one. */
+        fun withNewPremiumizeKey(providers: List<NewsProvider>, old: String, new: String): List<NewsProvider>? =
+            if (old.isBlank() || new.isBlank() || old == new || providers.none { it.host == PREMIUMIZE.host && it.password == old }) null
+            else providers.map { if (it.host == PREMIUMIZE.host && it.password == old) it.copy(password = new) else it }
+
+        fun renewPremiumizeKey(store: SecureStore, old: String, new: String) {
+            runCatching { val config = NewsProviders(store); withNewPremiumizeKey(config.load(), old, new)?.let(config::save) }
+        }
+
         /** [providers] with the TorBox news server's login added, or replaced where that server is already there. */
         fun withTorBox(providers: List<NewsProvider>, user: String, password: String): List<NewsProvider> =
             if (providers.any { it.host == TORBOX.host }) providers.map { if (it.host == TORBOX.host) it.copy(user = user, password = password) else it }
@@ -99,7 +116,7 @@ class NewsProviders(private val get: (String) -> String, private val put: (Strin
         /** Well-known providers' secure servers. Every field stays editable after picking one. */
         val PRESETS = listOf(
             Preset("Newshosting", "news.newshosting.com", 100), Preset("Easynews", "news.easynews.com", 60), Preset("Tweaknews (Newshosting deal)", "newshosting.tweaknews.eu", 40), Preset("Tweaknews (standalone)", "news.tweaknews.eu", 40),
-            Preset("Eweka", "news.eweka.nl", 50), Preset("UsenetServer", "news.usenetserver.com", 20), TORBOX, TORBOX_BETA, Preset("Giganews", "news.giganews.com", 100),
+            Preset("Eweka", "news.eweka.nl", 50), Preset("UsenetServer", "news.usenetserver.com", 20), TORBOX, TORBOX_BETA, PREMIUMIZE, Preset("Giganews", "news.giganews.com", 100),
             Preset("Frugal Usenet", "news.frugalusenet.com", 100), Preset("NewsDemon", "news.newsdemon.com", 50), Preset("Usenet.Farm", "news.usenet.farm", 40),
             Preset("UsenetExpress", "news.usenetexpress.com", 50), Preset("NewsgroupDirect", "news.newsgroupdirect.com", 100),
             Preset("Newsgroup Ninja", "news.newsgroup.ninja", 50), Preset("Supernews", "news.supernews.com", 30), Preset("Pure Usenet", "news.pureusenet.nl", 20),

@@ -113,6 +113,17 @@
     <string name="tc_quality_needs_pro">TorBox solo cambia la calidad con su plan Pro.</string>
     <string name="tc_torbox_beta_setup">¿Configurarlo con tu cuenta de TorBox conectada? Inicia sesión con tu correo y tu clave API de TorBox.</string>
     <string name="tc_torbox_beta_login">Usuario: tu correo de TorBox. Contraseña: tu clave API de TorBox.</string>
+    <string name="tc_premiumize_news_setup">¿Configurarlo con tu cuenta de Premiumize conectada? Inicia sesión con tu número de cliente y tu clave API.</string>
+    <string name="tc_premiumize_news_login">Usuario: tu número de cliente de Premiumize. Contraseña: tu clave API.</string>
+    <string name="tc_premiumize_news_added">Servidor de noticias de Premiumize añadido</string>
+    <string name="tc_moving_to_cloud_x">%1$s ya lo tiene y lo está moviendo a tu nube…</string>
+    <string name="tc_premiumize_cached">Premiumize (en caché)</string>
+    <string name="tc_premiumize_caches_it_first">Premiumize (primero lo guarda en caché)</string>
+    <string name="tc_premiumize_usenet_caches_it_first">Premiumize Usenet (primero lo guarda en caché)</string>
+    <string name="tc_sending_the_nzb_to_premiumize">Enviando el NZB a Premiumize…</string>
+    <string name="tc_premiumize_found_no_playable_video_in_this_release">Premiumize no encontró ningún vídeo reproducible. Elige otro enlace.</string>
+    <string name="tc_premiumize_couldnt_get_this_release_choose_another_link">Premiumize no pudo obtenerlo. Elige otro enlace.</string>
+    <string name="tc_premiumize_is_still_getting_this_release_play_it">Premiumize aún lo está obteniendo. Vuelve a reproducirlo con Premiumize más tarde y continuará desde ahí.</string>
     <string name="tc_transcoded">Transcodificado</string>
     <string name="tc_transcoding">Transcodificación de TorBox</string>
     <string name="tc_transcoding_hint">Para internet lento: TorBox reduce los vídeos grandes mientras los ves. Requiere TorBox Pro. Se pierden HDR y Dolby Vision.</string>

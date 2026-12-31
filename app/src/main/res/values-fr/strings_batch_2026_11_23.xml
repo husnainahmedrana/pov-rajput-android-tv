@@ -43,8 +43,8 @@
     <string name="pq_fast">Rapide</string>
     <string name="pq_sharp">Nette</string>
     <string name="pq_standard">Standard</string>
-    <string name="pq_fast_detail">Rapide · images plus petites, chargement plus rapide</string>
-    <string name="pq_standard_detail">Standard · équilibrée (par défaut)</string>
+    <string name="pq_fast_detail">Rapide · images plus petites, chargement plus rapide (par défaut)</string>
+    <string name="pq_standard_detail">Standard · équilibrée</string>
     <string name="pq_sharp_detail">Nette · images plus grandes, chargement plus lent</string>
     <string name="pq_title">Qualité des affiches</string>
     <string name="pq_row_detail">Des images plus petites se chargent plus vite sur une connexion lente</string>

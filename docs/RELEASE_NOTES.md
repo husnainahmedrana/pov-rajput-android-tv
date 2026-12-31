@@ -1,32 +1,22 @@
-# Nabrio 0.4.52
+# Nabrio 0.4.53
 
-**Pick links by language, and choose what Play starts.**
+**More with Premiumize, downloads on debrid that start better, and quicker posters.**
 
-## Links page (TV)
+## Premiumize
 
-- **Language flags:** see which audio languages were found, and select a flag to show only those links.
-- **New look:** the title's logo, flags, sources and number of links are easier to read.
-- Subtitle languages are less often mistaken for audio.
+- **Usenet server:** add Premiumize's news server with one press, using the account you already connected.
+- **Play Usenet links with Premiumize:** it downloads the release first, then plays it. You can also hold OK on a Usenet link and choose Premiumize.
+- Nabrio now tells you when Premiumize reports a problem, instead of saying the link isn't cached.
 
-## Search & auto-play
+## Debrid downloads
 
-- **Preferred audio language in links:** show links in your language first, or only those.
-- **First link in your audio language:** a new Auto-play choice.
-- **Quality to play first:** 4K, 1080p or 720p. If it isn't found, the next lower quality plays.
-- **Start over** now chooses the best link again.
+- **Download on …** finds peers better for torrents that aren't cached yet.
 
-## Settings
+## Home
 
-- Playback is now **Search & playback**, with a clearer menu. The search settings moved there from Sources.
+- **Posters now load faster by default.** For sharper pictures, choose Standard or Sharp in Settings → Home → Poster quality. If you use Standard, choose it again after this update.
+- TV, wide cards: the last row no longer stands alone. The row above it stays on screen.
 
-## Player
+## Phone
 
-- **The mini player is now off unless you turn it on:** Settings → Search & playback → Player screen & controls.
-- The mini player is steadier with mpv, and small videos play better on some TVs.
-- Smoother player buttons with mpv.
-
-## Fixes
-
-- AI search keys: Nabrio now shows that it's still checking your key and tells you why it wasn't saved. You can also save it anyway.
-- Usenet: a season pack is no longer grabbed again for each episode.
-- If Nabrio crashes or freezes, it offers to send a report the next time you open it (Android 11 and newer). Nothing is sent unless you select Send report.
+- The links page shows the title's logo instead of its name.

@@ -13,7 +13,9 @@ object UsenetRoute {
     const val DEEPBRID = "deepbrid"
     /** Offcloud has to fetch every release first (about a minute). */
     const val OFFCLOUD = "offcloud"
-    val CHOICES = listOf(NEWS, TORBOX, DEEPBRID, OFFCLOUD)
+    /** Premiumize too: it keeps no cache of NZBs (their support, 2026-12-30). */
+    const val PREMIUMIZE = "premiumize"
+    val CHOICES = listOf(NEWS, TORBOX, DEEPBRID, OFFCLOUD, PREMIUMIZE)
     fun get(store: SecureStore): String = store.get(KEY).takeIf { it in CHOICES } ?: NEWS
     /** What the links really play with: the chosen service while it is connected; without any news provider, Offcloud when connected. */
     fun playsWith(store: SecureStore): String {

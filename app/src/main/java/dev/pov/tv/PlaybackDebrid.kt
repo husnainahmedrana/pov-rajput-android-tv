@@ -19,6 +19,8 @@ internal object PlaybackDebrid {
     const val DEEPBRID_USENET = "deepbridusenet"
     /** An indexer's Usenet link played from Offcloud (NZB uploaded): Offcloud's logo and an OFFCLOUD USENET badge. */
     const val OFFCLOUD_USENET = "offcloudusenet"
+    /** An indexer's Usenet link played from Premiumize (NZB uploaded): Premiumize's logo and a PREMIUMIZE USENET badge. */
+    const val PREMIUMIZE_USENET = "premiumizeusenet"
     const val PENGUPLAY = AddonBadges.PENGUPLAY
     const val CNCVERSE = AddonBadges.CNCVERSE
     const val PLAVIO = AddonBadges.PLAVIO

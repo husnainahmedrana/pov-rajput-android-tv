@@ -96,7 +96,7 @@ class OffcloudApi internal constructor(
         synchronized(transferLock) {
             checkCurrent(key)
             if (synchronized(lock) { account.transfers().optString(value) }.isNotBlank()) return
-            val created = call("cloud", key, JSONObject().put("url", "magnet:?xt=urn:btih:$value")) as? JSONObject
+            val created = call("cloud", key, JSONObject().put("url", Magnets.download(value))) as? JSONObject
                 ?: throw IllegalStateException(L10n.tr(R.string.t_offcloud_did_not_return_a_transfer, "Offcloud did not return a transfer."))
             val id = created.optString("requestId")
             require(REQUEST_ID.matches(id)) { "Offcloud did not return a valid transfer identifier." }
@@ -211,7 +211,7 @@ class OffcloudApi internal constructor(
             checkCurrent(key)
             val existing = synchronized(lock) { account.transfers().optString(hash) }
             if (existing.isNotBlank()) existing else {
-                val created = call("cloud", key, JSONObject().put("url", "magnet:?xt=urn:btih:$hash")) as? JSONObject
+                val created = call("cloud", key, JSONObject().put("url", Magnets.download(hash, source.trackers))) as? JSONObject
                     ?: throw IllegalStateException(L10n.tr(R.string.t_offcloud_did_not_return_a_transfer, "Offcloud did not return a transfer."))
                 val id = created.optString("requestId")
                 require(REQUEST_ID.matches(id)) { "Offcloud did not return a valid transfer identifier." }

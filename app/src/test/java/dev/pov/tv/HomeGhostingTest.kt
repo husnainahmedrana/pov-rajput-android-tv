@@ -436,6 +436,33 @@ class HomeGhostingTest {
         assertEquals(Color.RED, pixel())
     }
 
+    /** Wide cards: the last shelf stood alone at the screen's foot, under an empty band. */
+    private fun lastShelf(height: Int): List<View> {
+        for (name in listOf("first", "above")) shelf(item(name))
+        val row = shelf(item("last"))
+        body.setPadding(0, 0, 0, 60)
+        for (index in 2..3) body.getChildAt(index).layoutParams.height = height
+        layout()
+        val card = row.getChildAt(0)
+        assertTrue(card.requestFocus())
+        withoutAnimations { call("placeFlixRow", card) }
+        return (1..3).map(body::getChildAt)
+    }
+
+    @Test fun lastShelfSharesTheScreenWithTheOneAbove() {
+        val (first, above, last) = lastShelf(140)
+        val line = 236
+        assertEquals(above.top - line, scroll.scrollY)   // where it stood with the shelf above selected
+        assertTrue(last.bottom - scroll.scrollY <= 540)
+        assertEquals(listOf(0f, 1f, 1f), listOf(first.alpha, above.alpha, last.alpha))
+    }
+
+    @Test fun lastShelfStandsAloneWhenBothDontFit() {
+        val (first, above, last) = lastShelf(200)
+        assertEquals(body.height - 540, scroll.scrollY)
+        assertEquals(listOf(0f, 0f, 1f), listOf(first.alpha, above.alpha, last.alpha))
+    }
+
     @Test fun visibleShelfIsOpaqueImmediatelyAndHiddenShelvesStayHidden() {
         shelf(item("above"))
         shelf(item("selected"))

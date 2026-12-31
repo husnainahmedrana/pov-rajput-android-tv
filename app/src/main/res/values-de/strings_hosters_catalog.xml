@@ -113,6 +113,17 @@
     <string name="tc_quality_needs_pro">TorBox ändert die Qualität nur mit dem Pro-Tarif.</string>
     <string name="tc_torbox_beta_setup">Mit deinem verbundenen TorBox-Konto einrichten? Die Anmeldung erfolgt mit deiner TorBox-E-Mail und deinem API-Schlüssel.</string>
     <string name="tc_torbox_beta_login">Benutzername: deine TorBox-E-Mail. Passwort: dein TorBox-API-Schlüssel.</string>
+    <string name="tc_premiumize_news_setup">Mit deinem verbundenen Premiumize-Konto einrichten? Die Anmeldung erfolgt mit deiner Kundennummer und deinem API-Schlüssel.</string>
+    <string name="tc_premiumize_news_login">Benutzername: deine Premiumize-Kundennummer. Passwort: dein API-Schlüssel.</string>
+    <string name="tc_premiumize_news_added">Premiumize-Newsserver hinzugefügt</string>
+    <string name="tc_moving_to_cloud_x">%1$s hat es geladen und verschiebt es in deine Cloud…</string>
+    <string name="tc_premiumize_cached">Premiumize (im Cache)</string>
+    <string name="tc_premiumize_caches_it_first">Premiumize (lädt es zuerst in den Cache)</string>
+    <string name="tc_premiumize_usenet_caches_it_first">Premiumize Usenet (lädt es zuerst in den Cache)</string>
+    <string name="tc_sending_the_nzb_to_premiumize">NZB wird an Premiumize gesendet…</string>
+    <string name="tc_premiumize_found_no_playable_video_in_this_release">Premiumize fand kein abspielbares Video. Wähle einen anderen Link.</string>
+    <string name="tc_premiumize_couldnt_get_this_release_choose_another_link">Premiumize konnte dieses Release nicht laden. Wähle einen anderen Link.</string>
+    <string name="tc_premiumize_is_still_getting_this_release_play_it">Premiumize lädt dieses Release noch. Spiele es später erneut mit Premiumize ab, dann geht es dort weiter.</string>
     <string name="tc_transcoded">Transkodiert</string>
     <string name="tc_transcoding">TorBox-Transkodierung</string>
     <string name="tc_transcoding_hint">Für langsames Internet: TorBox verkleinert große Videos beim Ansehen. Benötigt TorBox Pro. HDR und Dolby Vision gehen verloren.</string>
